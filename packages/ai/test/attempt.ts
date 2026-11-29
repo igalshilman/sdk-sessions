@@ -6,12 +6,13 @@
 // The driver also cancels their invocations, which no driver here does (the
 // sessions package's wire tests observe it): what an attempt asks to cancel
 // itself (`ctx.cancel`) is recorded.
+import { randomUUID } from 'node:crypto';
 import * as restate from '@restatedev/sessions';
 import { type AttemptHost, contextOf } from '@restatedev/sessions/internal';
 import { type AttemptOptions, sqlAttempt } from '@restatedev/sessions/test/support';
 
-/** Wait until `condition` holds, polling, or fail after `ms`. */
-export async function until(condition: () => boolean, what: string, ms = 10_000) {
+/** Wait until `condition` holds, polling, or fail after `ms`: by default within vitest's 5 s, so the wait is named. */
+export async function until(condition: () => boolean, what: string, ms = 4_000) {
   const deadline = Date.now() + ms;
   while (!condition()) {
     if (Date.now() >= deadline) throw new Error(`waited ${ms}ms for ${what}`);
@@ -32,11 +33,19 @@ export interface Call {
  * An attempt of a handler of `object`, whose calls and sends `route` answers:
  * `ctx`, and `view`, a view's context; `cancel`, Restate's cancellation of its
  * invocation, and `cancelled`, the invocations the attempt asked to cancel.
+ *
+ * Each attempt is a database of its own in this process: its service is
+ * `object`'s name with a suffix of its own, so its namespace in the process's
+ * page cache is too. An attempt a test killed goes on running, and its last
+ * commit fails at the fence; under one namespace (`<name>/k`, the same in every
+ * test of a file), a commit that fails after a later attempt opened refuses
+ * that attempt's next one ("another state flushed since this one opened"),
+ * which then fails, at a moment that depends on scheduling.
  */
 export function attempt(
   options: AttemptOptions & { object: { readonly name: string }; route?: (call: Call) => Promise<unknown> },
 ) {
-  const base = sqlAttempt(options);
+  const base = sqlAttempt({ service: `${options.object.name}-${randomUUID()}`, ...options });
   const route = (c: Call) => {
     if (!options.route) throw new Error(`no ${c.service} in this test`);
     return options.route({
