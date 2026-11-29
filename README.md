@@ -11,6 +11,8 @@ TypeScript SDK, and integrations of agent frameworks with it:
   agent framework in a session's database: pi, LangGraph and OpenCode, each
   used through its own API in a handler of yours.
 
+The documentation, in the order a developer needs it, starts at [`docs/README.md`](docs/README.md).
+
 If you are new to this, start with [the tutorial](packages/template/README.md).
 It builds a wallet one idea per file, from a plain virtual object up to an
 assistant on pi that keeps its conversation in a session object of its own,

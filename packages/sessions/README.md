@@ -7,6 +7,8 @@ state, so there is no database server to run, and you still get what
 Restate gives any virtual object: one writer per key, retries, and durable
 calls to other services.
 
+The documentation, from getting started to operations, starts at [`docs/README.md`](../../docs/README.md).
+
 Session handlers don't use Restate's journal replay. When an attempt fails,
 Restate runs the handler again from the start (the SDK calls this _explicit
 recovery_), and the handler continues from whatever it has committed to its

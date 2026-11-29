@@ -8,6 +8,8 @@ handler and to stop when it is cancelled. You write a plain
 integration, and use the framework as its own docs describe. The framework
 keeps its own history.
 
+The guide to these integrations, page by page, starts at [`docs/README.md`](../../docs/README.md).
+
 Each framework is an entry of its own. Every framework package is an
 optional peer dependency, so nothing is installed for you: install the
 packages of the entry you use, beside `@restatedev/sessions`.
