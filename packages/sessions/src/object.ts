@@ -26,6 +26,9 @@ import { holding, Scope, scopeOf } from './scope.ts';
 import { type Database, Attempt, type ObjectConfig, type SqlHost, withAttempt } from './session.ts';
 import type { AttemptDriver } from './driver.ts';
 
+/** A session object's request: the SDK's, with the number of the attempt, from 1. */
+export type SessionRequest = restate.Request & { readonly attempt: number };
+
 /**
  * The context of a session object's handler. A handler runs in attempts:
  * Restate starts a new one after a crash, a retryable error or a
@@ -36,8 +39,8 @@ import type { AttemptDriver } from './driver.ts';
 export interface SessionContext {
   /** The session's key. */
   readonly key: string;
-  /** The request: its id (the same on every attempt), headers, target, and the attempt's signal. */
-  readonly request: restate.Request;
+  /** The request: its id (the same on every attempt), headers, target, the attempt's number and signal. */
+  readonly request: SessionRequest;
   /**
    * The key's database. Each statement outside a transaction is its own
    * commit, and `db.transaction` groups several; a commit is durable when
@@ -67,6 +70,12 @@ export interface SessionContext {
    * own calls keep the attempt alive by themselves.
    */
   readonly working: Working;
+  /**
+   * Run `fn` inside a span `name`, shown in Restate's UI: the calls, sends and
+   * commits it makes are nested under it. It ends with `fn`, with its failure
+   * if it throws. On an attempt not served by Restate (a test's), just `fn`.
+   */
+  span<T>(name: string, fn: () => Promise<T>): Promise<T>;
 }
 
 /**
@@ -77,7 +86,7 @@ export interface SessionContext {
  */
 export interface ViewContext {
   readonly key: string;
-  readonly request: restate.Request;
+  readonly request: SessionRequest;
   readonly db: DatabaseReader;
   readonly rpc: Rpc;
   readonly cancel: Cancel;
@@ -138,9 +147,9 @@ type Runtime = { invocationEndPromise: SqlHost['invocationEndPromise']; defaultS
 /** What an attempt needs of the SDK's context: a test's fake has these. */
 export type AttemptContext = Pick<
   restate.ObjectContext,
-  'key' | 'request' | 'get' | 'set' | 'clear' | 'stateKeys' | 'run' | 'genericSend' | 'genericCall' | 'invocation'
+  'key' | 'get' | 'set' | 'clear' | 'stateKeys' | 'run' | 'genericSend' | 'genericCall' | 'invocation'
 > &
-  Runtime;
+  Runtime & { request(): SessionRequest };
 
 /** What an attempt's session needs of the SDK's context `ctx`. */
 export function host(
@@ -283,11 +292,20 @@ export function contextOf(
           cancel,
           // An attempt the SDK serves (a test's) has nothing to keep alive.
           working: workingOf(ctx) ?? ((fn) => (async () => fn())()),
+          span: spanOf(ctx),
         },
     scope,
   );
   return Object.freeze(context);
 }
+
+/** The `span` of a handler's context over the SDK's context `ctx`: just `fn` on an attempt not served by Restate (a test's). */
+const spanOf =
+  (ctx: object): SessionContext['span'] =>
+  (name, fn) => {
+    const driver = driverOf(ctx);
+    return driver === undefined ? fn() : driver.inSpan(name, fn);
+  };
 
 /** The `working` of an attempt on the VM's context `ctx` (`handler.ts`); none on the SDK's. */
 const workingOf = (ctx: object): Working | undefined => (ctx as { working?: Working }).working;
@@ -620,14 +638,4 @@ export function sendSignal(
 /** Resolves once every action the attempt of `ctx` made before it is applied by Restate. */
 export function flush(ctx: SessionContext | ViewContext): Promise<void> {
   return driverOfContext(ctx, 'flush').flushActions();
-}
-
-/**
- * Run `fn` inside a span `name`, shown in Restate's UI: the calls, sends and
- * commits it makes are nested under it. It ends with `fn`, with its failure if
- * it throws. On an attempt not served by Restate (a test's), just `fn`.
- */
-export function span<T>(ctx: SessionContext | ViewContext, name: string, fn: () => Promise<T>): Promise<T> {
-  const driver = driverOf(scopeOfHandler(ctx as SessionContext, 'span').sdk);
-  return driver === undefined ? fn() : driver.inSpan(name, fn);
 }

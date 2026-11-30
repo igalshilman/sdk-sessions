@@ -86,7 +86,7 @@ test('a send takes its options with the target, and a no-input handler none', as
   ]);
 });
 
-test('a context has the key, the request, the database, calls, cancel and working; a view no sends or working, and reads only', async () => {
+test('a context has the key, the request, the database, calls, cancel, working and span; a view no sends, working or span, and reads only', async () => {
   const map = new Map<string, Uint8Array>();
   assert.deepEqual(await invoke(account, 'contexts', fakeContext({ map, service: 'account' })), [
     'cancel',
@@ -101,7 +101,7 @@ test('a context has the key, the request, the database, calls, cancel and workin
     views: { db: async (ctx) => Object.keys(ctx.db).toSorted() },
   });
   assert.deepEqual(await invoke(seen, 'keys', fakeContext({ map, service: 'seen' })), {
-    ctx: ['cancel', 'db', 'key', 'request', 'rpc', 'send', 'working'],
+    ctx: ['cancel', 'db', 'key', 'request', 'rpc', 'send', 'span', 'working'],
     db: ['execute', 'get', 'query', 'transaction', 'values'],
   });
   assert.deepEqual(await invoke(seen, 'db', fakeContext({ map, service: 'seen' })), ['get', 'query', 'values']);
@@ -379,7 +379,7 @@ test("calls: a typed one takes its handler's serdes; a literal one JSON, or thos
   const made: restate.GenericCall<unknown, unknown>[] = [];
   const sdk = {
     key: 'k',
-    request: () => ({ id: 'inv', target: { service: 'caller', key: 'k', handler: 'call' } }),
+    request: () => ({ id: 'inv', target: { service: 'caller', key: 'k', handler: 'call' }, attempt: 1 }),
     genericCall: async (call: restate.GenericCall<unknown, unknown>) => {
       made.push(call);
       return null;

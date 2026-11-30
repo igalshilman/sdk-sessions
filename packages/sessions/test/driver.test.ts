@@ -263,7 +263,7 @@ describe('an attempt on the explicit recovery protocol', () => {
     expect(request.target.service).toBe('Probe');
     expect(String(request.target)).toBe('Probe/thekey/run');
     expect(request.id).toBe('inv_test');
-    expect((request as { attempt?: number }).attempt).toBe(1);
+    expect(request.attempt).toBe(1);
     expect(request.attemptHeaders.get('content-type')).toContain('explicitrecovery.v1');
     expect(request.attemptCompletedSignal.aborted).toBe(false);
     r.attempt.notifyInputClosed();

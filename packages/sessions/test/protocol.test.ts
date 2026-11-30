@@ -6,22 +6,13 @@
 // checks every message against the protocol: `settle` fails on a violation.
 import { describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
-import {
-  attach,
-  flush,
-  invocationState,
-  readSignal,
-  rideCommit,
-  sendSignal,
-  span,
-} from '@restatedev/sessions/internal';
+import { attach, flush, invocationState, readSignal, rideCommit, sendSignal } from '@restatedev/sessions/internal';
 import { goAway, serveSession } from '../src/handler.ts';
 import { HEAD_KEY } from '../src/object.ts';
 import { FakeRuntime } from './fake.ts';
 import { output, outcome, pause, restateSide, run, type SideOptions, TYPE } from './side.ts';
 import { ACTION, members, num, RECORD, str } from './wire.ts';
 
-const attemptOf = (ctx: restate.SessionContext) => (ctx.request as { attempt?: number }).attempt;
 const bytes = (text: string) => new TextEncoder().encode(text);
 const text = (value: Uint8Array | null) => (value === null ? null : new TextDecoder().decode(value));
 
@@ -38,7 +29,7 @@ const ledger = restate.sessionObject({
         await tx.execute('INSERT INTO entries (body) VALUES (?)', [body]);
         tx.send({ service: 'Mailer', key: ctx.key, handler: 'notify', input: body });
       });
-      return attemptOf(ctx);
+      return ctx.request.attempt;
     },
     /** A transaction that only sends: its commit writes nothing. */
     onlySends: async (ctx: restate.SessionContext) => {
@@ -67,20 +58,20 @@ const ledger = restate.sessionObject({
         input: 'card',
         idempotencyKey: `${ctx.request.id}/charge`,
       });
-      return `${answer} on attempt ${attemptOf(ctx)}`;
+      return `${answer} on attempt ${ctx.request.attempt}`;
     },
     /** Commits a row once, whichever attempt it is on, and works outside Restate until let go. */
     once: async (ctx: restate.SessionContext) => {
       const done = await ctx.db.get('SELECT 1 FROM entries WHERE body = ?', ['once']);
       if (done === undefined) await ctx.db.execute("INSERT INTO entries (body) VALUES ('once')");
-      if (attemptOf(ctx) === 1) await new Promise<void>((resolve) => (goOn = resolve));
-      return attemptOf(ctx);
+      if (ctx.request.attempt === 1) await new Promise<void>((resolve) => (goOn = resolve));
+      return ctx.request.attempt;
     },
     /** Waits for the signal `approval`, then commits what it carried. */
     approve: async (ctx: restate.SessionContext) => {
       const approval = text(await readSignal(ctx, 'approval'));
       await ctx.db.execute('INSERT INTO entries (body) VALUES (?)', [`approval:${approval}`]);
-      return `${approval} on attempt ${attemptOf(ctx)}`;
+      return `${approval} on attempt ${ctx.request.attempt}`;
     },
     /** Signals another invocation, and waits until Restate applied it. */
     notify: async (ctx: restate.SessionContext, target: string) => {
@@ -148,14 +139,14 @@ const ledger = restate.sessionObject({
         await flush(ctx);
         await new Promise(() => {});
       }
-      return `${text(await state.get('step'))} on attempt ${attemptOf(ctx)}`;
+      return `${text(await state.get('step'))} on attempt ${ctx.request.attempt}`;
     },
     /** A call held by the test: a cancellation lands while it is under way. */
     held: async (ctx: restate.SessionContext) =>
       ctx.rpc({ service: 'Payments', key: ctx.key, handler: 'slow', input: 'x' }),
     /** A span with a call inside, and a transaction (a span itself) with its commit inside. */
     spans: async (ctx: restate.SessionContext) => {
-      const answer = await span(ctx, 'asking', () =>
+      const answer = await ctx.span('asking', () =>
         ctx.rpc<string>({ service: 'Oracle', key: 'k1', handler: 'answer', input: 'q' }),
       );
       await ctx.db.transaction(async (tx) => {

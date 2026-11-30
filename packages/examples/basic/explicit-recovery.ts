@@ -16,11 +16,9 @@
  */
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as restate from '@restatedev/sessions';
-import { flush, invocationState, readSignal, sendSignal, span } from '@restatedev/sessions/internal';
+import { flush, invocationState, readSignal, sendSignal } from '@restatedev/sessions/internal';
 
 const text = (bytes: Uint8Array | null) => (bytes === null ? null : new TextDecoder().decode(bytes));
-/** `ctx.request.attempt`: the number of the attempt, from 1, a field of this protocol's. */
-const attemptOf = (ctx: restate.SessionContext) => (ctx.request as { attempt?: number }).attempt;
 
 const oracle = restate.sessionObject({
   name: 'TsOracle',
@@ -63,17 +61,17 @@ const ledger = restate.sessionObject({
         tx.send({ service: 'TsMailer', key: ctx.key, handler: 'notify', input: body });
       });
       const row = await ctx.db.get<{ n: number }>('SELECT count(*) AS n FROM entries');
-      return { count: row?.n ?? 0, attempt: attemptOf(ctx) };
+      return { count: row?.n ?? 0, attempt: ctx.request.attempt };
     },
     /** Waits for the signal `approval` (index 0), then records its payload. */
     approve: async (ctx) => {
       const approval = text(await readSignal(ctx, 'approval'));
       await ctx.db.execute('INSERT INTO entries (body) VALUES (?)', [`approval:${approval}`]);
-      return { approval, attempt: attemptOf(ctx) };
+      return { approval, attempt: ctx.request.attempt };
     },
     /** Calls TsOracle/answer with an idempotency key, so a later attempt reaches the same call. */
     ask: async (ctx, question: string) => {
-      const answer = await span(ctx, 'asking the oracle', () =>
+      const answer = await ctx.span('asking the oracle', () =>
         ctx.rpc<string>({
           service: 'TsOracle',
           key: ctx.key,
@@ -83,7 +81,7 @@ const ledger = restate.sessionObject({
         }),
       );
       await ctx.db.execute('INSERT INTO entries (body) VALUES (?)', [`answer:${answer}`]);
-      return { answer, attempt: attemptOf(ctx) };
+      return { answer, attempt: ctx.request.attempt };
     },
     /** Invocation state across attempts: attempt 1 records a step, flushes, then waits on nothing. */
     progress: async (ctx) => {
@@ -93,7 +91,7 @@ const ledger = restate.sessionObject({
         await flush(ctx);
         await new Promise(() => {});
       }
-      return { step: text(await state.get('step')), attempt: attemptOf(ctx) };
+      return { step: text(await state.get('step')), attempt: ctx.request.attempt };
     },
     /** Works outside Restate for `seconds`, heartbeating (`ctx.working`): never shut down meanwhile. */
     beat: async (ctx, seconds: number) => {

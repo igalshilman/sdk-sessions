@@ -44,6 +44,5 @@ export {
   readSignal,
   sendSignal,
   flush,
-  span,
   type InvocationState,
 } from './object.ts';

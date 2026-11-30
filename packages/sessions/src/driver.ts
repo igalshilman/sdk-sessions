@@ -28,6 +28,7 @@
 // `ShutdownMessage` (`goAway`).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as restate from '@restatedev/restate-sdk';
+import type { SessionRequest } from './object.ts';
 import {
   invalidInput,
   isShutDown,
@@ -851,7 +852,7 @@ export class AttemptDriver {
   }
 
   /** The invocation's request, as a handler's `ctx.request` has it. */
-  request(attemptHeaders: ReadonlyMap<string, string | string[] | undefined> = new Map()): restate.Request {
+  request(attemptHeaders: ReadonlyMap<string, string | string[] | undefined> = new Map()): SessionRequest {
     const input = this.input();
     const target = {
       service: this.options.service,
@@ -873,10 +874,9 @@ export class AttemptDriver {
       idempotencyKey: input.idempotencyKey,
       scope: input.scope,
       limitKey: input.limitKey,
-      // The number of this attempt, from 1: a field of this package's own.
       attempt: input.attempt,
       attemptCompletedSignal: this.aborter.signal,
-    } as unknown as restate.Request;
+    } as unknown as SessionRequest;
   }
 
   /** The handler ended with its output. */
