@@ -40,18 +40,27 @@ import {
   type VmScope,
 } from './vm.ts';
 
+/** Restate's inactivity timeout when neither the handler nor its object sets one: the server's default. */
+export const DEFAULT_INACTIVITY_TIMEOUT_MS = 60_000;
+
 /**
  * How often an attempt in `working` tells Restate it makes progress, in
- * milliseconds: RESTATE_SESSIONS_HEARTBEAT, or 20 seconds.
+ * milliseconds: RESTATE_SESSIONS_HEARTBEAT, or a third of the handler's
+ * inactivity timeout (`inactivityTimeoutMs`, a minute when it sets none).
  *
  * Restate shuts down an attempt it has heard nothing from for its inactivity
- * timeout, a minute by default, and 20 seconds is well inside that. A
- * deployment that shortens the timeout
- * (`RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT`) must shorten this with it.
+ * timeout, and a third of it leaves room for a late beat. A timeout set only
+ * on the server, or on the endpoint's default service options, is not seen
+ * here: a deployment that shortens it there must shorten this with it.
  */
-function heartbeatMs(): number {
+export function heartbeatMs(inactivityTimeoutMs?: number): number {
   const set = Number(process.env.RESTATE_SESSIONS_HEARTBEAT);
-  return Number.isFinite(set) && set > 0 ? set : 20_000;
+  if (Number.isFinite(set) && set > 0) return set;
+  const timeout =
+    inactivityTimeoutMs !== undefined && Number.isFinite(inactivityTimeoutMs) && inactivityTimeoutMs > 0
+      ? inactivityTimeoutMs
+      : DEFAULT_INACTIVITY_TIMEOUT_MS;
+  return Math.max(1, Math.floor(timeout / 3));
 }
 
 /**
@@ -161,6 +170,11 @@ export interface AttemptOptions {
    * the attempt does not fail its awaits or cancel its calls for it.
    */
   explicitCancellation?: boolean;
+  /**
+   * Restate's inactivity timeout for this handler, in milliseconds, as the
+   * handler or its object sets it: the heartbeat interval is a third of it.
+   */
+  inactivityTimeoutMs?: number;
 }
 
 /**
@@ -215,7 +229,7 @@ export class AttemptDriver {
   private runEvery = 0;
   /** When the run's next heartbeat is due. */
   private nextBeat = 0;
-  /** The heartbeat interval, read from the environment on first use. */
+  /** The heartbeat interval, worked out on first use (see {@link heartbeatMs}). */
   private beatEvery: number | undefined;
   /** When the attempt last wrote to Restate, which restarts Restate's inactivity timer. */
   private wroteAt = Date.now();
@@ -771,7 +785,10 @@ export class AttemptDriver {
    * otherwise the scopes the database opens for each of its calls would each
    * send one.
    */
-  async working<T>(fn: () => T | Promise<T>, everyMs = (this.beatEvery ??= heartbeatMs())): Promise<T> {
+  async working<T>(
+    fn: () => T | Promise<T>,
+    everyMs = (this.beatEvery ??= heartbeatMs(this.options.inactivityTimeoutMs)),
+  ): Promise<T> {
     if (this.scopes++ === 0) this.startHeartbeats(everyMs);
     try {
       return await fn();

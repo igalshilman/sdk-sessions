@@ -16,7 +16,12 @@
 //     },
 //   });
 import * as restate from '@restatedev/restate-sdk';
-import type { Serde, VirtualObjectDefinition } from '@restatedev/restate-sdk-core';
+import {
+  type Duration,
+  millisOrDurationToMillis,
+  type Serde,
+  type VirtualObjectDefinition,
+} from '@restatedev/restate-sdk-core';
 import { type CallOptions, type Rpc, rpcOf, type Send, sendOf, type Target } from './calls.ts';
 import type { DatabaseReader, Store, Working } from './database.ts';
 import { ensureOf, ensuring, Schema, type Step } from './schema.ts';
@@ -64,10 +69,11 @@ export interface SessionContext {
    * down: it suspends on the calls it waits for, and a new attempt runs the
    * handler from the start when one answers (or at once, if it waits for
    * none). So a wait of days holds no process, and work cut off that way is
-   * done again. Inside it, the attempt sends a heartbeat every 20 seconds
-   * (`RESTATE_SESSIONS_HEARTBEAT`, in milliseconds), whatever it waits for:
-   * keep a long wait on Restate (a call, a signal) out of it. The database's
-   * own calls keep the attempt alive by themselves.
+   * done again. Inside it, the attempt sends a heartbeat every third of the
+   * handler's inactivity timeout (20 seconds by default;
+   * `RESTATE_SESSIONS_HEARTBEAT`, in milliseconds, overrides it), whatever it
+   * waits for: keep a long wait on Restate (a call, a signal) out of it. The
+   * database's own calls keep the attempt alive by themselves.
    */
   readonly working: Working;
   /**
@@ -193,6 +199,8 @@ interface HandlerEntry {
   outputSerde: Serde<unknown>;
   /** The handler option of the same name: which errors end the invocation rather than retrying. */
   asTerminalError?: (error: unknown) => Error | undefined;
+  /** Restate's inactivity timeout, in milliseconds, as the handler or else its object sets it. */
+  inactivityTimeoutMs?: number;
   object: ObjectState;
 }
 
@@ -210,12 +218,13 @@ export function handlerEntry(
       inputSerde: Serde<unknown>;
       outputSerde: Serde<unknown>;
       asTerminalError?: (error: unknown) => Error | undefined;
+      inactivityTimeoutMs?: number;
     }
   | undefined {
   const entry = OBJECT.of(definition)?.entries.get(name);
   if (entry === undefined) return undefined;
-  const { view, explicit, inputSerde, outputSerde, asTerminalError } = entry;
-  return { view, explicit, inputSerde, outputSerde, asTerminalError };
+  const { view, explicit, inputSerde, outputSerde, asTerminalError, inactivityTimeoutMs } = entry;
+  return { view, explicit, inputSerde, outputSerde, asTerminalError, inactivityTimeoutMs };
 }
 
 /** Whether `definition` is a session object: it has handlers this package runs. */
@@ -372,11 +381,22 @@ export function invoke(definition: { name: string }, name: string, ctx: AttemptC
   return attempt(entry, ctx, input);
 }
 
+/** An inactivity timeout of the SDK's options, in milliseconds. */
+const timeoutMs = (timeout: Duration | number | undefined) =>
+  timeout === undefined ? undefined : millisOrDurationToMillis(timeout);
+
 /** Whether `value` is a handler of the SDK's already. */
 const isSdkHandler = (value: object) => Object.getOwnPropertySymbols(value).some((s) => s.description === 'Handler');
 
 /** The SDK's handler of entry `name` of `object`. */
-function handlerOf(objectName: string, name: string, entry: unknown, view: boolean, object: ObjectState) {
+function handlerOf(
+  objectName: string,
+  name: string,
+  entry: unknown,
+  view: boolean,
+  object: ObjectState,
+  objectTimeout: Duration | number | undefined,
+) {
   const [fn, options] =
     typeof entry === 'function'
       ? [entry, {}]
@@ -408,6 +428,7 @@ function handlerOf(objectName: string, name: string, entry: unknown, view: boole
     inputSerde: serdes.input ?? (restate.serde.json as Serde<unknown>),
     outputSerde: serdes.output ?? (restate.serde.json as Serde<unknown>),
     asTerminalError: serdes.asTerminalError,
+    inactivityTimeoutMs: timeoutMs(opts.inactivityTimeout ?? objectTimeout),
     object,
   };
   const sdk = wrap(objectName, name) as never;
@@ -463,7 +484,7 @@ export function sessionObject<
     [true, views],
   ] as const) {
     for (const [key, value] of Object.entries(map)) {
-      const { handler, entry } = handlerOf(name, key, value, view, object);
+      const { handler, entry } = handlerOf(name, key, value, view, object, options?.inactivityTimeout);
       sdkHandlers[key] = handler;
       entries.set(key, entry);
     }

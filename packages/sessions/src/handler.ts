@@ -87,6 +87,7 @@ export async function serveSession(definition: { name: string }, name: string, s
     handler: name,
     shared: entry.view,
     explicitCancellation: entry.explicit,
+    inactivityTimeoutMs: entry.inactivityTimeoutMs,
   });
   // The database's store acts on the VM from the runtime's thread, in the
   // addon; this is how it asks for the tick that writes what it sent.

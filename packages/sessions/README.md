@@ -150,7 +150,8 @@ waits for nothing starts again at once.
 
 Work of the handler's own that may take longer than that, such as a model's
 request, runs in `ctx.working`. While it runs, the attempt sends Restate a
-heartbeat every 20 seconds, whatever else it waits for:
+heartbeat every third of the handler's inactivity timeout (20 seconds, for
+the default minute), whatever else it waits for:
 
 ```ts
 const reply = await ctx.working(() => model.generate(prompt));
@@ -565,9 +566,13 @@ storage in the session's database.
   runs from the start: when a call it waits for answers, or at once if it
   waits for none. Only work in `ctx.working`
   ([long work outside Restate](#long-work-outside-restate)) and the
-  database's own calls keep an attempt alive, with a heartbeat every 20
-  seconds (`RESTATE_SESSIONS_HEARTBEAT`, in milliseconds). A deployment that
-  shortens Restate's inactivity timeout must shorten this with it.
+  database's own calls keep an attempt alive, with a heartbeat every third
+  of the inactivity timeout that the handler, or else its object, sets in
+  its options (a minute when neither does).
+  `RESTATE_SESSIONS_HEARTBEAT`, in milliseconds, overrides the interval. A
+  timeout set only on the server, through the admin API, or in the
+  endpoint's default service options is not seen by the SDK: a deployment
+  that shortens it there must shorten the interval with it.
 - **One round trip per commit.** Every commit waits for Restate to apply its
   atomic group, a round trip to the runtime. Statements that commit one by
   one pay it each time, so group them in a transaction.

@@ -4,7 +4,7 @@
 // Restate — falls out of the VM here: an action returns a handle, and the
 // tick settles the promise of that handle.
 import { describe, expect, it, vi } from 'vitest';
-import { AttemptDriver, AttemptShutDown } from '../src/driver.ts';
+import { AttemptDriver, AttemptShutDown, heartbeatMs } from '../src/driver.ts';
 import { drain, messages, startedVm, TYPE, types } from './vm-support.ts';
 
 /** An attempt over a started VM, with the bytes it writes, and the fake runtime behind it. */
@@ -327,6 +327,25 @@ describe('an attempt on the explicit recovery protocol', () => {
       await working;
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('heartbeats every third of the inactivity timeout, unless the environment sets the interval', () => {
+    const before = process.env.RESTATE_SESSIONS_HEARTBEAT;
+    try {
+      delete process.env.RESTATE_SESSIONS_HEARTBEAT;
+      // Unset, the timeout is Restate's default: a minute.
+      expect(heartbeatMs()).toBe(20_000);
+      expect(heartbeatMs(9_000)).toBe(3_000);
+      expect(heartbeatMs(0)).toBe(20_000);
+      process.env.RESTATE_SESSIONS_HEARTBEAT = '750';
+      expect(heartbeatMs(9_000)).toBe(750);
+      expect(heartbeatMs()).toBe(750);
+      process.env.RESTATE_SESSIONS_HEARTBEAT = 'soon';
+      expect(heartbeatMs(9_000)).toBe(3_000);
+    } finally {
+      if (before === undefined) delete process.env.RESTATE_SESSIONS_HEARTBEAT;
+      else process.env.RESTATE_SESSIONS_HEARTBEAT = before;
     }
   });
 

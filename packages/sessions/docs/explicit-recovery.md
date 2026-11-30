@@ -194,7 +194,8 @@ has no runs, and shuts an attempt down whenever its inactivity timeout passes
 with nothing heard, so a model request longer than the timeout would restart
 the attempt forever.
 
-The rule here: heartbeat every 20 seconds while a `ctx.working(fn)` scope is
+The rule here: heartbeat every third of the handler's inactivity timeout (20
+seconds, for the default minute) while a `ctx.working(fn)` scope is
 open, **whatever the attempt waits for**, and never outside one. The handler
 says which of its work must not be cut off (a model's request); everything
 else is shut down at the inactivity timeout, which is the right outcome for a
@@ -349,9 +350,11 @@ several e2e scripts do not start at all (`@opencode/util` uses `await using`).
 The first end-to-end run failed here. 20 seconds is well inside Restate's
 default inactivity timeout of a minute, but the test shortens the timeout to 3
 seconds to stay quick, and the first heartbeat would have come long after the
-attempt was shut down. `RESTATE_SESSIONS_HEARTBEAT` (milliseconds) sets it; a
-deployment that shortens
-`RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT` must shorten this with it.
+attempt was shut down. The interval is now a third of the inactivity timeout
+the handler or its object sets (a minute when neither does), and
+`RESTATE_SESSIONS_HEARTBEAT` (milliseconds) overrides it. A timeout the SDK
+does not see (`RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT`, the admin API,
+the endpoint's default service options) needs the override.
 
 ### 9. A write of an attempt that ended is dropped, not thrown
 
