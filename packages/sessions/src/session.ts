@@ -94,11 +94,6 @@ export interface SqlHost {
    * attempt has it (`driver.ts`), the SDK's context does not.
    */
   readonly working?: Working;
-  /**
-   * Run `fn` inside a span `name`, shown in Restate's UI, with the actions it
-   * makes nested under it: the VM's attempt has it (`driver.ts`).
-   */
-  readonly span?: <T>(name: string, fn: () => Promise<T>) => Promise<T>;
   /** The span the code running now is inside of, if any: the VM's attempt has it. */
   readonly currentSpan?: () => number | undefined;
   genericSend(send: restate.GenericSend<Uint8Array>): unknown;
@@ -572,11 +567,8 @@ export class Attempt {
         this.riders.size > 0
           ? this.asked(() => this.transaction((tx) => tx.execute(statement, params)))
           : base.execute(statement, params),
-      // A transaction of the handler's is a span in Restate's UI, with its commit inside.
-      transaction: (body) =>
-        this.asked(() =>
-          ctx.span === undefined ? this.transaction(body) : ctx.span('transaction', () => this.transaction(body)),
-        ),
+      // A transaction opens no span: its commit is inside the span the handler's code is in, if any (`commitSends`).
+      transaction: (body) => this.asked(() => this.transaction(body)),
     };
     ensuring(this.db, (schemas) => this.asked(() => this.call((db) => this.ensureSchemas(db, schemas))));
     ATTEMPT.on(this.db, this);

@@ -460,8 +460,10 @@ That can't work here, because a later attempt makes different reads,
 depending on what the page cache holds. The explicit recovery protocol has
 no journal: every attempt runs the handler again from the start against the
 state as it is, and Restate records what each attempt did for its UI
-(attempts, calls, commits and spans; a `db.transaction` is a span with its
-commit inside). Recovery is then up to the storage:
+(attempts, calls, commits and spans; a `db.transaction` opens no span of
+its own, and its commit is inside the `ctx.span` it runs in, if any, so
+`ctx.span('save', () => ctx.db.transaction(...))` shows it as one).
+Recovery is then up to the storage:
 opening the database reads the head, so a commit the crashed attempt didn't
 finish is as if it never started.
 

@@ -80,6 +80,10 @@ export interface SessionContext {
    * Run `fn` inside a span `name`, shown in Restate's UI: the calls, sends and
    * commits it makes are nested under it. It ends with `fn`, with its failure
    * if it throws. On an attempt not served by Restate (a test's), just `fn`.
+   * A `db.transaction` opens no span of its own: its commit is inside the
+   * span it runs in, if any. To show a transaction as a span, wrap it:
+   *
+   *   await ctx.span('save', () => ctx.db.transaction(async (tx) => { … }));
    */
   span<T>(name: string, fn: () => Promise<T>): Promise<T>;
 }
@@ -178,7 +182,7 @@ export function host(
     vm: (ctx as { vm?: SqlHost['vm'] }).vm,
     takeCancellation: (ctx as { takeCancellation?: SqlHost['takeCancellation'] }).takeCancellation,
     working: workingOf(ctx),
-    ...spansOf(ctx),
+    ...currentSpanOf(ctx),
     genericSend: (send) => ctx.genericSend(send),
   };
 }
@@ -322,11 +326,10 @@ const workingOf = (ctx: object): Working | undefined => (ctx as { working?: Work
 /** The attempt's driver behind the VM's context `ctx` (`handler.ts`); none on a test's. */
 const driverOf = (ctx: object): AttemptDriver | undefined => (ctx as { driver?: AttemptDriver }).driver;
 
-/** The spans of the VM's attempt behind `ctx`, as the session's host takes them; none on a test's. */
-function spansOf(ctx: object): Pick<SqlHost, 'span' | 'currentSpan'> {
+/** The current span of the VM's attempt behind `ctx`, as the session's host takes it; none on a test's. */
+function currentSpanOf(ctx: object): Pick<SqlHost, 'currentSpan'> {
   const driver = driverOf(ctx);
-  if (driver === undefined) return {};
-  return { span: (name, fn) => driver.inSpan(name, fn), currentSpan: () => driver.currentSpan };
+  return driver === undefined ? {} : { currentSpan: () => driver.currentSpan };
 }
 
 /** {@link Cancel} over the SDK's context `ctx`. */

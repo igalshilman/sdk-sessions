@@ -170,13 +170,18 @@ const ledger = restate.sessionObject({
     /** A call the test holds: a cancellation lands while it is under way. */
     held: async (ctx: restate.SessionContext) =>
       ctx.rpc({ service: 'Payments', key: ctx.key, handler: 'slow', input: 'x' }),
-    /** A span with a call inside, and a transaction (a span itself) with its commit inside. */
+    /** A span with a call inside, a span with a transaction inside, and a transaction in no span. */
     spans: async (ctx: restate.SessionContext) => {
       const answer = await ctx.span('asking', () =>
         ctx.rpc<string>({ service: 'Oracle', key: 'k1', handler: 'answer', input: 'q' }),
       );
+      await ctx.span('saving', () =>
+        ctx.db.transaction(async (tx) => {
+          await tx.execute('INSERT INTO entries (body) VALUES (?)', [answer]);
+        }),
+      );
       await ctx.db.transaction(async (tx) => {
-        await tx.execute('INSERT INTO entries (body) VALUES (?)', [answer]);
+        await tx.execute("INSERT INTO entries (body) VALUES ('outside')");
       });
       return answer;
     },
@@ -397,15 +402,23 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     expect(await entries('l')).toEqual([]);
   });
 
-  it('spans nest what is done inside them: a call in a span, a commit in a transaction', async () => {
+  it('spans nest what is done inside them; a transaction opens none, and its commit is in the span it runs in', async () => {
     expect((await call('Ledger/m/spans')).body).toBe('42');
+    expect(await entries('m')).toEqual(['42', 'outside']);
     const record = await events(await invocationOf('Ledger', 'm', 'spans'));
     const starts = record.filter((e) => e.ty === 'SpanStarted');
-    expect(starts.map((s) => s.name)).toEqual(['asking', 'transaction']);
-    const [asking, transaction] = starts.map((s) => s.span_id);
+    expect(starts.map((s) => s.name)).toEqual(['asking', 'saving']);
+    const [asking, saving] = starts.map((s) => s.span_id);
     const calls = recorded(record, 'Call');
     expect(calls.map((c) => [c.name, c.parent_span_id])).toEqual([['Oracle/answer', asking]]);
-    expect(recorded(record, 'AtomicGroup').at(-1)!.parent_span_id).toBe(transaction);
-    expect(record.filter((e) => e.ty === 'SpanEnded').map((e) => e.span_id)).toEqual([asking, transaction]);
+    // The schema's commit as the session opens, the transaction's in `saving`,
+    // and the one in no span: neither of the last two opened a span.
+    const groups = recorded(record, 'AtomicGroup');
+    expect(groups.map((g) => [g.name, g.parent_span_id ?? null])).toEqual([
+      ['commit', null],
+      ['commit', saving],
+      ['commit', null],
+    ]);
+    expect(record.filter((e) => e.ty === 'SpanEnded').map((e) => e.span_id)).toEqual([asking, saving]);
   });
 });
