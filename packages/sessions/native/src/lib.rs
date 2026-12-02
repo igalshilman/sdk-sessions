@@ -9,9 +9,6 @@
 // `node` and `vm` call Node-API, which a test binary has nothing to link to:
 // they are not built for the tests, and what they decide is in modules that are.
 mod call;
-// The core's fake runtime, for this package's tests (feature `fake_runtime`).
-#[cfg(all(not(test), feature = "fake_runtime"))]
-mod fake_runtime;
 #[cfg(not(test))]
 mod node;
 #[cfg(not(test))]

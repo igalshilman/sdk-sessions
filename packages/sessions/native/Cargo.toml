@@ -39,13 +39,6 @@ restate-sdk-shared-core = { path = "../../../../sdk-shared-core", version = "8.7
 futures = "0.3"
 bytes = "1.10"
 
-[features]
-# The core's fake Restate runtime of the explicit recovery protocol, bound as
-# `FakeRuntime`: the tests drive attempts with it (`test/side.ts`). `pnpm build`
-# and `pnpm build:debug` turn it on; the shipped addon (`pnpm build:dist`) has
-# none.
-fake_runtime = ["restate-sdk-shared-core/__fake_runtime"]
-
 [lints.rust]
 # Public is what the crate root exports; anything else says how far it reaches.
 unreachable_pub = "warn"

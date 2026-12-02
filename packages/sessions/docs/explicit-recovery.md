@@ -182,8 +182,8 @@ true for every request and refused all of them, signed or not. The first
 version of the check only asserted that an _unsigned_ request gets a 401, and
 an unsigned request is refused before any signature is read, so it passed
 against a deployment that would have answered 401 to everything — `connect`
-included. `packages/e2e/identity.ts` now signs with a key made for the run and
-asserts the half that can only pass for the right reason: a signed invocation
+included. A check of the verifier has to sign with a key made for the run and
+assert the half that can only pass for the right reason: a signed invocation
 runs and answers. A refusal-only test of a verifier proves nothing.
 
 ### 6. A heartbeat inside `ctx.working`, and only there

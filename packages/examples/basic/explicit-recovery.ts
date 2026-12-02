@@ -104,7 +104,7 @@ const ledger = restate.sessionObject({
       await flush(ctx);
       return 'notified';
     },
-    /** Waits on nothing, never heartbeating: Restate restarts it, then treats the idle restarts as failures. */
+    /** Waits on nothing, never heartbeating: Restate shuts it down and restarts it at every inactivity timeout, for as long as it runs. Not a failure: the retry policy never stops it. */
     stuck: async () => {
       await new Promise(() => {});
       return 'never';
