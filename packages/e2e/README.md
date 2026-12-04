@@ -12,9 +12,12 @@ server, are in its `test/` directory (`pnpm test` at the root runs them all).
   signals, invocation state, spans, malformed ids, a refused send), a saga's
   compensation, transactions under a cancellation, and the endpoint
   (discovery, a path prefix, 415, request signatures). The image is
-  `RESTATE_IMAGE`, by default `localhost/restatedev/restate:session-objects`,
-  which `just docker-local-fedora` builds in the runtime's repository (tag it
-  so). Without Docker (or Podman's socket) or the image, the tests are skipped.
+  `RESTATE_IMAGE`, by default `ghcr.io/restatedev/restate:session-objects-protocol`
+  (pulled if missing), which the runtime's "Build Docker image" workflow
+  builds from its `session-objects-protocol` branch; for a local build, run
+  `just docker-local-fedora` in the runtime's repository and point
+  `RESTATE_IMAGE` at it. Without Docker (or Podman's socket) or the image,
+  the tests are skipped.
 - [`crash.ts`](crash.ts): the agents of
   [`@restatedev/agents`'s tests](../agents/test) and the sessions of
   [`@restatedev/sessions`'s](../sessions/test) (the ledger, the shop, and the bank

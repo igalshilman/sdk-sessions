@@ -1,6 +1,6 @@
 // The e2e tests that run a Restate server in a container (`test/`): the image
-// `RESTATE_IMAGE` names, by default the one `just docker-local-fedora` builds
-// in the runtime's repository and tags `localhost/restatedev/restate:session-objects`.
+// `RESTATE_IMAGE` names, by default ghcr.io/restatedev/restate:session-objects-protocol
+// (pulled if missing), built from the runtime's `session-objects-protocol` branch.
 // Docker, or Podman's socket, must be reachable; without it, or without the
 // image, every test is skipped. `pnpm --filter e2e test:e2e`.
 import { defineConfig } from 'vitest/config';

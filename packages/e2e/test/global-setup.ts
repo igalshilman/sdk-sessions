@@ -24,7 +24,9 @@ declare module 'vitest' {
   }
 }
 
-const IMAGE = process.env.RESTATE_IMAGE ?? 'localhost/restatedev/restate:session-objects';
+// The runtime's `session-objects-protocol` branch, which the runtime's "Build Docker image"
+// workflow publishes: no released server has the explicit recovery protocol yet.
+const IMAGE = process.env.RESTATE_IMAGE ?? 'ghcr.io/restatedev/restate:session-objects-protocol';
 const INACTIVITY_MS = 3000;
 
 /** base58, as a `publickeyv1_` key is encoded: a leading zero byte is a `1`. */
@@ -50,11 +52,16 @@ export default async function setup(project: TestProject): Promise<(() => Promis
     project.provide('restate', { skip: `no container runtime: ${(error as Error).message}` });
     return undefined;
   }
-  if (!(await client.image.exists(ImageName.fromString(IMAGE)))) {
-    project.provide('restate', {
-      skip: `no image ${IMAGE}: build it with \`just docker-local-fedora\` in the runtime's repository, or set RESTATE_IMAGE`,
-    });
-    return undefined;
+  const imageName = ImageName.fromString(IMAGE);
+  if (!(await client.image.exists(imageName))) {
+    try {
+      await client.image.pull(imageName);
+    } catch (error) {
+      project.provide('restate', {
+        skip: `no image ${IMAGE} (${(error as Error).message}): set RESTATE_IMAGE to another`,
+      });
+      return undefined;
+    }
   }
 
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
