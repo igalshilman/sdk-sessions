@@ -142,8 +142,7 @@ describe('a call that answered', () => {
     ['the built-in LangGraph loop', () => langgraph.chat({ model: new Planned({}), tools: tools() })],
     ['a LangGraph graph of your own', () => langgraph.chat({ graph: ownGraph() })],
     ['DeepSeek', () => (deepseekPlanned(), deepseek.chat({ tools: tools() }))],
-    ['pi', () => pi.chat({ tools: tools(), commits: 'each' })],
-    ['pi with `commits: effects`', () => pi.chat({ tools: tools(), commits: 'effects' })],
+    ['pi', () => pi.chat({ tools: tools() })],
   ];
 
   it.each(AGENTS)('is recorded when the commit stores its result: %s', async (_name, chat) => {

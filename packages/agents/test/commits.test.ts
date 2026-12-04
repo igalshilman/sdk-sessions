@@ -386,29 +386,19 @@ describe('a commit cancelled as it waits for Restate', () => {
 });
 
 /** The commits of a key's second turn of `r` model requests with one tool call each round, on `object`'s agent. */
-const second = async (commits: 'each' | 'effects', r: number, object?: { readonly name: string }) =>
-  (await costs(pi.chat({ tools: tools(), commits }), r, 1, { object }))[1]!.commits;
+const second = async (r: number, object?: { readonly name: string }) =>
+  (await costs(pi.chat({ tools: tools() }), r, 1, { object }))[1]!.commits;
 
 describe("a pi turn's commits", () => {
   // Not followed: no publishes to wait for, and no one to steer it.
   const unwatched = pi.agent({ name: 'unwatched', background: true });
 
   it('are 30 for 4 requests and 3 tool calls, a commit each: pi stores each step in several', async () => {
-    expect(await second('each', 4, unwatched)).toBe(30);
+    expect(await second(4, unwatched)).toBe(30);
   });
 
-  it('are 10 with `effects`: the turn opens, each effect starts (4 requests, 3 tools), the answer, the turn closes', async () => {
-    expect(await second('effects', 4, unwatched)).toBe(10);
-  });
-
-  it('are 13 with `effects` in a turn that is followed: a publish after each round reads what was steered to it', async () => {
-    expect(await second('each', 4)).toBe(30);
-    expect(await second('effects', 4)).toBe(13);
-  });
-
-  it('are fewer with `effects` whatever the length of the turn', async () => {
-    for (const r of [1, 2, 3])
-      expect(await second('effects', r, unwatched)).toBeLessThan(await second('each', r, unwatched));
+  it('are as many in a turn that is followed', async () => {
+    expect(await second(4)).toBe(30);
   });
 });
 
@@ -433,29 +423,11 @@ describe("a turn's Restate calls", () => {
     },
   );
 
-  it('are one commit each, before the call, in pi too, with `commits: each`', async () => {
-    const unwatched = pi.agent({ name: 'unwatched-calls-each', background: true });
-    const plain = (await costs(pi.chat({ tools: tools(), commits: 'each' }), 4, 1, { object: unwatched }))[1]!.commits;
-    const restated = (
-      await costs(pi.chat({ tools: restateTools(), commits: 'each' }), 4, 1, { object: unwatched, route: answered })
-    )[1]!.commits;
-    expect(restated - plain).toBe(3);
-  });
-
-  // `commits: 'effects'` holds pi's commits in one transaction until the next effect starts, and a record's first
-  // write is written after what is held (`flushHeld`): the batches are those of a turn of plain tools, and each
-  // call adds its record's commit, before the call. The call's answered and settled ride the batch that stores its
-  // result.
-  it('are one commit each, before the call, in pi with `commits: effects`: the batches are the same', async () => {
-    const unwatched = pi.agent({ name: 'unwatched-calls-effects', background: true });
-    const plain = (await costs(pi.chat({ tools: tools(), commits: 'effects' }), 4, 1, { object: unwatched }))[1]!
+  it('are one commit each, before the call, in pi too', async () => {
+    const unwatched = pi.agent({ name: 'unwatched-calls', background: true });
+    const plain = (await costs(pi.chat({ tools: tools() }), 4, 1, { object: unwatched }))[1]!.commits;
+    const restated = (await costs(pi.chat({ tools: restateTools() }), 4, 1, { object: unwatched, route: answered }))[1]!
       .commits;
-    const restated = (
-      await costs(pi.chat({ tools: restateTools(), commits: 'effects' }), 4, 1, {
-        object: unwatched,
-        route: answered,
-      })
-    )[1]!.commits;
     expect(restated - plain).toBe(3);
   });
 });

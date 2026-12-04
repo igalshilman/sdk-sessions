@@ -217,17 +217,17 @@ describe('what is held back before anything visible (holding)', () => {
     await flushHeld(ctx);
     expect(flushed).toEqual([]);
     holding(ctx, hold('conversation'));
-    holding(ctx, hold('pi'), 'pi');
+    holding(ctx, hold('deepseek'), 'deepseek');
     await flushHeld(ctx);
-    expect(flushed).toEqual(['conversation', 'pi']);
+    expect(flushed).toEqual(['conversation', 'deepseek']);
     // The same slot: replaced, as one slot was before.
     flushed.length = 0;
     holding(ctx, hold('conversation again'));
     await flushHeld(ctx);
-    expect(flushed).toEqual(['conversation again', 'pi']);
+    expect(flushed).toEqual(['conversation again', 'deepseek']);
     // A slot released: the other stays.
     flushed.length = 0;
-    holding(ctx, undefined, 'pi');
+    holding(ctx, undefined, 'deepseek');
     await flushHeld(ctx);
     expect(flushed).toEqual(['conversation again']);
   });
@@ -238,7 +238,7 @@ describe('what is held back before anything visible (holding)', () => {
     holding(ctx, async () => {
       throw new Error('cannot write');
     });
-    holding(ctx, async () => void flushed.push('pi'), 'pi');
+    holding(ctx, async () => void flushed.push('deepseek'), 'deepseek');
     await expect(flushHeld(ctx)).rejects.toThrow('cannot write');
     expect(flushed).toEqual([]);
   });
