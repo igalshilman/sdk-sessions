@@ -76,9 +76,10 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
 - [`leak.ts`](leak.ts): an attempt's VM is freed once the attempt ends,
   without a Restate server: the test drives the VM in its own process
   (`pnpm --filter e2e leak`).
-- [`suspensions.ts`](suspensions.ts): what `concurrency` and `crash` ask
-  Restate at their end: whether it suspended an invocation on its cancel
-  signal alone, which only a cancellation resumes. `concurrency` gives its
+- [`suspensions.ts`](suspensions.ts): what `concurrency`, `crash` and `turns`
+  ask Restate at their end: whether it left an invocation suspended, which
+  would wait for a result nothing is left to send; and, for `turns`, what woke
+  each suspended invocation (the attempt record). `concurrency` gives its
   server an inactivity timeout of its own (1 second). `crash` passes its
   environment to the server unchanged, so a short timeout set there reaches
   it:

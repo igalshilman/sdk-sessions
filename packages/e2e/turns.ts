@@ -37,8 +37,8 @@
 // check on its own key; within a framework the checks run one after another
 // (a service's scripted model and its record are its process's). Killing
 // Restate stops everything, so that check (11) runs first, for the three at
-// once. The suite ends by asking Restate whether it suspended an invocation on
-// its cancel signal alone (suspensions.ts).
+// once. The suite ends by asking Restate whether it left an invocation
+// suspended (suspensions.ts).
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { mkdtempSync, openSync } from 'node:fs';
@@ -65,7 +65,7 @@ import {
   sleep,
   until,
 } from './turn-support.ts';
-import { assertNoneSuspendedOnCancellationAlone, suspensions } from './suspensions.ts';
+import { assertNoneLeftSuspended, suspensions } from './suspensions.ts';
 
 /** Restate's inactivity timeout, ms. */
 const INACTIVITY = 3000;
@@ -406,8 +406,8 @@ async function toolSuspends(fw: Framework) {
       answerOf(await sent.reply, 'the turn');
       const suspended = await suspensionsOf(sent.id);
       assert.ok(
-        suspended.length > 0 && suspended.every((s) => !s.onCancellationAlone),
-        `a suspension on the call: ${JSON.stringify(suspended)}`,
+        suspended.length > 0 && suspended.every((s) => s.wokenBy === 'result'),
+        `suspended, and woken by the call's result: ${JSON.stringify(suspended)}`,
       );
       assert.ok((await attempts(fw, sent.id)) >= 2, 'resumed by a new attempt');
     } else {
@@ -921,9 +921,13 @@ for (const fw of frameworks) {
 
 await restateKilled();
 await Promise.all(frameworks.map(checks));
-await checkOf(undefined, '[S-11, S-24] Restate suspended no invocation on its cancel signal alone', async () => {
-  await assertNoneSuspendedOnCancellationAlone(ADMIN);
-});
+await checkOf(
+  undefined,
+  '[S-11, A-6] every invocation Restate suspended was woken again: none is left suspended',
+  async () => {
+    await assertNoneLeftSuspended(ADMIN);
+  },
+);
 
 const took = Math.round((Date.now() - started) / 1000);
 console.log(
