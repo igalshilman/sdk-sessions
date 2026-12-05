@@ -14,6 +14,11 @@ install `@earendil-works/pi-durable` `~1.7.0`, `@earendil-works/pi-ai`
 `~1.7.0` and `@earendil-works/chord` `~1.7.0` beside `@restatedev/sessions`,
 so that your code and the integration share them.
 
+pi's providers read the model's key from the environment of the process that
+serves the session object, not from Restate: `openaiProvider()` reads
+`OPENAI_API_KEY`, and each other provider of `@earendil-works/pi-ai` its own
+variable ([the model's key](../../docs/agents/pi.md#the-models-key)).
+
 A handler is not replayed: a retried attempt runs from its first line,
 against what the database holds. What the integration settles:
 
@@ -77,7 +82,12 @@ history: (ctx) => pi(ctx, ({ messages }) => messages()),
 `BACKGROUND_CONTEXT`). `tools(ctx)` is called once per invocation, with its
 `ctx`, and its tools are installed in the invocation's registry as one
 extension, `withPi.tools`. A tool decided per call can also be installed in
-the closure, in its `registry`. The closure gets, fresh for each invocation:
+the closure, in its `registry`. `agent` (the model, the instructions, …) is
+what a key's conversation is created with, by its first `ask`; a
+conversation that exists keeps its own, and pi's `configure` on the root,
+through `harness()`, changes it
+([the agent of a conversation](../../docs/agents/pi.md#the-agent-of-a-conversation)).
+The closure gets, fresh for each invocation:
 
 - `registry`: pi's registry, the option's tools in it; install more before the first `ask` or `harness()`.
 - `ask(message, { requestId })`: a turn of the root conversation, submitted to pi under `requestId` (default: the
@@ -90,18 +100,24 @@ Exported types: `PiOptions`, `Pi`, `AskOptions`.
 From the first `ask` or `harness()`, pi may run a tool call a crash cut off.
 `ask` submits the message under its request id, so a retry waits for the
 same run. One id is one submission, as pi keeps them: in one attempt, a
-second `ask` under the same id (the default included) gets the first's
-answer, and its message is not stored, so a second turn in one invocation
-passes another `requestId`; across attempts the same id is the retry; across
+second `ask` under an id the conversation holds (the default id twice, in
+one closure or in closures of any factories, or one explicit id twice) gets
+the first's answer, or the first's `unanswered: …` error, and stores
+nothing, so a second turn in one invocation passes another `requestId`;
+across attempts the same id is the retry; across
 invocations an id the conversation holds returns that submission's answer,
 which makes a message under an id of the caller's own idempotent. A run that
 does not end `done` is a `TerminalError` whose message names pi's reason
 only (`unanswered: model_error`); the provider's message, which can echo what
-the request carried, is on the span `withPi.ask` in Restate's UI. Two turns
-in one invocation
+the request carried, is on the span `withPi.ask` in Restate's UI, which ends
+with `unanswered: <reason>: <detail>`. A tool that throws, a `TerminalError`
+included, does not end the turn: pi answers the call with an error result
+the model sees, and the run goes on. A background compaction pi started that
+is still running when the closure ends is aborted, and the next turn runs it
+again ([limits](../../docs/agents/limits.md)). Two turns in one invocation
 ([`pi-teller.ts`](../examples/docs/pi-teller.ts)):
 
-````ts
+```ts
 confirm: (ctx, message: string) =>
   pi(ctx, async ({ ask }) => {
     const answer = await ask(message);
@@ -110,8 +126,9 @@ confirm: (ctx, message: string) =>
     });
     return { answer, check };
   }),
-``` `messages()` reads through a read-only
-Harness, which runs nothing, unless this invocation has opened pi for
+```
+
+`messages()` reads through a read-only Harness, which runs nothing, unless this invocation has opened pi for
 writing; on a key never written it commits pi's storage migrations. `harness()` keeps model requests and tool calls alive
 and stops them on a cancellation (`keptModels`, `keptTools`), sets
 `restartLimit: Infinity` unless your `settings` give one (pi parks work after
@@ -171,4 +188,3 @@ packages. `test/slow.ts` is a session object whose model takes
 `SLOW_TOOL_SECONDS` (in `ctx.suspendable` with `SLOW_TOOL_SUSPENDS=1`) or
 that works `SLOW_WORK_SECONDS`, for a real server (give `PORT`;
 `NO_KEEPALIVE=1` turns the keep-alive off).
-````

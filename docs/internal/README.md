@@ -8,14 +8,13 @@
 > is. Nothing here is an API you can call today.
 
 > **Two packages, one name.** The package `@restatedev/agents` of this branch, in `packages/agents` with its pages in
-> `docs/agents/`, is the pi integration (`withPi`, `@restatedev/agents/pi`). It took that name in the commit that
-> added this note; in the commits from `57886b34` up to that one, `3cc91b8f` among them, it was called
-> `@restatedev/ai`, in `packages/ai` (its pages, once written, in `docs/ai/`). "The agents layer", and
-> `@restatedev/agents` in this record's prose, are the older package of that name, removed by `57886b34`, whose
-> directory was also `packages/agents`. `@restatedev/ai` names the integrations package as it was named at the commit
-> cited, and a `<hash>:<path>` keeps the path it had at that commit (`packages/ai` existed then). Where the record
-> speaks of today's package it says "the pi integration"; the bare paths and commands of a checklist name today's
-> tree.
+> `docs/agents/`, is the pi integration (`withPi`, `@restatedev/agents/pi`). It took that name after `3cc91b8f`; in the
+> commits from `57886b34` up to the rename, `3cc91b8f` among them, it was called `@restatedev/ai`, in `packages/ai` (its
+> pages, once written, in `docs/ai/`). "The agents layer", and `@restatedev/agents` in this record's prose, are the
+> older package of that name, removed by `57886b34`, whose directory was also `packages/agents`. `@restatedev/ai` names
+> the integrations package as it was named at the commit cited, and a `<hash>:<path>` keeps the path it had at that
+> commit (`packages/ai` existed then). Where the record speaks of today's package it says "the pi integration"; the bare
+> paths and commands of a checklist name today's tree.
 
 A bare file name (`conversation.ts`, `object.ts`) in the layer's pages is under `packages/agents/src/` at `6bee9fec`;
 files of the session SDK are named with their full path. "The first-release tree" is the tree the layer's pages were

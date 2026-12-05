@@ -1,6 +1,6 @@
 # Test coverage
 
-What is tested where. How to run each suite is in the [README](CONTRIBUTING.md) and in
+What is tested where. How to run each suite is in [`CONTRIBUTING.md`](CONTRIBUTING.md) and in
 [`packages/e2e`](packages/e2e/README.md). Which test observes each rule of the specification is
 [section 8 of `docs/semantics.md`](docs/semantics.md#8-where-each-rule-is-tested), generated from the tests' titles.
 

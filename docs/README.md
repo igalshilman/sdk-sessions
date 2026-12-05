@@ -42,4 +42,5 @@ These pages tell you how to build on session objects (`@restatedev/sessions`) an
 - The package READMEs: [`@restatedev/sessions`](../packages/sessions/README.md) and
   [`@restatedev/agents`](../packages/agents/README.md), and the addon's
   [storage](../packages/sessions/native/README.md).
-- [`internal/`](internal/README.md): internal design notes, not documentation of an API you can call.
+- [`internal/`](internal/README.md): the design record of code removed on the way to this version, kept so that each
+  piece can be brought back; not documentation of an API you can call.

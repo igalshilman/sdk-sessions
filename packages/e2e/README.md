@@ -31,7 +31,8 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   builds from its `session-objects-protocol` branch; for a local build, run
   `just docker-local-fedora` in the runtime's repository and point
   `RESTATE_IMAGE` at it. Without Docker (or Podman's socket) or the image,
-  the tests are skipped.
+  the run fails under CI (`CI` set), since a run whose every test is skipped
+  would pass; elsewhere it warns and skips every test.
 - [`crash.ts`](crash.ts): the sessions of
   [`@restatedev/sessions`'s tests](../sessions/test) (the ledger, the shop, and
   the bank of one account per key), through crashes: the services abort at

@@ -10,16 +10,21 @@ Each one is a file you run with Node (24 or later), from here, after
 | [`notes.ts`](basic/notes.ts) | SQL in a virtual object, with `ctx.db`                                                            |
 | [`pi.ts`](basic/pi.ts)       | pi-durable on a session object, with a tool that moves money in another object (`OPENAI_API_KEY`) |
 
-The pi example uses pi's own API, with [`@restatedev/agents`](../agents/README.md)
-for its storage and for what a turn needs to survive a crash and to stop.
-It has a `chat` handler that answers a message once per invocation, and a
-`history` handler that reads pi's own history back. A model request or a
-tool, the tool's call to the other object included, keeps the attempt alive
-while it runs; the tool awaits that call in `ctx.suspendable`, so the
-invocation may suspend on it instead. A cancelled invocation stops
-its turn: the model request or the tool's call in flight is aborted at
-once, what the framework stores as it stops is stored, and the next message
-is answered with one model request.
+The pi example uses pi's own API, with
+[`@restatedev/agents`](../agents/README.md) for its storage and for what a
+turn needs to survive a crash and to stop. It has a `chat` handler that
+answers a message once per invocation, and a `history` handler that reads
+pi's own history back: the user's and the assistant's messages with their
+text, and each tool the assistant called (pi's system prompt and the tools'
+results are left out). The tool moves money through another session object,
+`books`, whose view `moves` lists the moves it recorded, one per transfer
+however often the turn was retried. A model request or a tool, the tool's
+call to the other object included, keeps the attempt alive while it runs;
+the tool awaits that call in `ctx.suspendable`, so the invocation may
+suspend on it instead. A cancelled invocation stops its turn: the model
+request or the tool's call in flight is aborted at once, what the framework
+stores as it stops is stored, and the next message is answered with one
+model request.
 
 ## Run an example
 
