@@ -146,12 +146,17 @@ describe("an attempt's scopes", () => {
     expect(stop.alive).toBe(0);
   });
 
-  it('[S-26] outside any scope, a suspendable just runs its function and changes no count', async () => {
+  it('[S-26] outside any scope, a suspendable just runs its function, once, and pauses nothing: an open scope it is not inside counts on', async () => {
     let alive = 0;
     const stop = new Stop(() => alive++);
+    // Open, but in no async context and found by no locator: it does not enclose the call.
+    const open = stop.open();
+    let runs = 0;
     let during = -1;
-    expect(await stop.suspendable(async () => ((during = stop.alive), 'ran'))).toBe('ran');
-    expect([during, stop.alive, alive]).toEqual([0, 0, 0]);
+    expect(await stop.suspendable(async () => ((during = stop.alive), ++runs, 'ran'))).toBe('ran');
+    expect([runs, during, stop.alive, alive]).toEqual([1, 1, 1, 1]);
+    open.release();
+    expect(stop.alive).toBe(0);
   });
 
   it('[S-26] two at once in one scope: it counts again only once both have settled', async () => {

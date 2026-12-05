@@ -47,6 +47,9 @@ const see = (key: string, what: Record<string, unknown>) => {
 const located = new Map<string, Scope>();
 locateScopes(() => (located.size === 1 ? [...located.values()][0] : undefined));
 
+/** The calls a handler started and left, neither awaited nor caught, by key: a test looks at them afterwards. */
+const left = new Map<string, Promise<unknown>>();
+
 /** Keys whose handler reached the point where the test acts. */
 const ready = new Set<string>();
 /** Keys whose first attempt's function has settled. */
@@ -292,9 +295,14 @@ const sem = restate.sessionObject({
       }
       return `attempt ${ctx.request.attempt}`;
     },
-    /** Starts a call it neither awaits nor catches, and returns: the call rejects at the attempt's end, unhandled by it. */
+    /**
+     * Starts a call it neither awaits nor catches, and returns: the call rejects at the attempt's end, unhandled by
+     * it. It keeps the call in `left`, and what `attemptCompletedSignal` aborted with in `seen`.
+     */
     startsAndReturns: async (ctx: restate.SessionContext) => {
-      void slow(ctx);
+      left.set(ctx.key, slow(ctx));
+      const completed = ctx.request.attemptCompletedSignal;
+      completed.addEventListener('abort', () => see(ctx.key, { end: completed.reason as Error }), { once: true });
       return 'returned';
     },
     /** A send with a delay given as a Duration. */
@@ -520,18 +528,36 @@ describe.skipIf(skip)('the semantics of a session handler, against a Restate ser
       expect(await attach(victim)).toMatchObject({ status: 200, body: 'alive' });
     });
 
-    it('[S-12] a handler that starts a call and returns answers; the call rejects at the end, and nothing is left unhandled', async () => {
-      // vitest fails the run on an unhandled rejection in this process.
-      expect((await call('Sem/s2/startsAndReturns')).body).toBe('returned');
-      await until('the held call', () => held.has('SemSlow/s2'));
-      await sleep(500);
+    it("[S-12] a handler that starts a call and returns answers; the call rejects at the end with the end's error, and its rejection, which the handler never handles, is not reported unhandled", async () => {
+      const unhandled: unknown[] = [];
+      const report = (reason: unknown) => void unhandled.push(reason);
+      process.on('unhandledRejection', report);
+      try {
+        expect((await call('Sem/s2/startsAndReturns')).body).toBe('returned');
+        await until('the held call', () => held.has('SemSlow/s2'));
+        await until("the attempt's end", () => seen.has('s2'));
+        // Node reports a rejection nobody handled once the microtasks after it have run: well before this.
+        await sleep(200);
+        const { end } = seen.get('s2')![0] as { end: Error };
+        expect(end.name).toBe('AttemptShutDown');
+        await expect(left.get('s2')).rejects.toBe(end);
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', report);
+      }
     });
 
-    it('[S-30] a send takes its delay as a Duration: the callee is scheduled, and runs after it', async () => {
+    it('[S-30] a send takes its delay as a Duration: the callee is scheduled 2 s after it was sent, and runs after it', async () => {
       expect((await call('Sem/s3/delayedSend')).body).toBe('sent');
       const id = await invocationOf('Sem', 's3', 'delayedSend');
-      const [callee] = await made(id, 'SemEcho/s3/echo');
+      const [callee, ...more] = await query<{ status: string; created_at: string; scheduled_start_at: string | null }>(
+        `SELECT status, created_at, scheduled_start_at FROM sys_invocation WHERE invoked_by_id = '${id}' AND target = 'SemEcho/s3/echo'`,
+      );
+      expect(more).toEqual([]);
       expect(callee?.status).toBe('scheduled');
+      const delay = Date.parse(callee!.scheduled_start_at!) - Date.parse(callee!.created_at);
+      expect(delay).toBeGreaterThanOrEqual(1_900);
+      expect(delay).toBeLessThan(2_600);
       await until('the delayed callee', async () => (await made(id, 'SemEcho/s3/echo'))[0]?.status === 'completed');
     });
 
