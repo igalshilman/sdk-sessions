@@ -10,20 +10,25 @@ calls to other services.
 The documentation, from getting started to operations, starts at [`docs/README.md`](../../docs/README.md).
 
 Session handlers don't use Restate's journal replay. When an attempt fails,
-Restate runs the handler again from the start (the SDK calls this _explicit
-recovery_), and the handler continues from whatever it has committed to its
-database. The storage that makes this safe is a Rust addon in
+Restate runs the handler again from the start (_explicit recovery_), and the
+handler continues from whatever it has committed to its database. The storage that makes this safe is a Rust addon in
 [`native/`](native/README.md), built on Turso's SQLite-compatible engine.
 
-It runs on a released Restate server and the published SDK, version 1.18.2,
-which it pins ([why](#concurrent-awaits)). See
-[the requirements](../../README.md#requirements).
+It runs beside the published SDK, version 1.18.2, which it pins
+([why](#concurrent-awaits)). See [the requirements](../../README.md#requirements).
 
-A session object needs a Restate that speaks **service protocol v7 or later**.
-Its VM accepts no less, and an invocation that negotiates an older protocol
-is refused with a 415 that says so. Journaled services and
-virtual objects are unaffected: they are the SDK's, at any version it
-supports.
+A session object runs on Restate's **explicit recovery protocol**, version 1
+(content type `application/vnd.restate.invocation.explicitrecovery.v1`), over
+HTTP/2 only. No released Restate serves it yet: it needs the runtime image
+`ghcr.io/restatedev/restate:session-objects-protocol`, with the experimental
+flag on (`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`). This
+package serves discovery itself, as manifest v6: every session object's
+handler is declared with `protocolFamily: EXPLICIT_RECOVERY`, beside the
+protocol's range (`explicitRecoveryProtocol`); a Restate that takes no
+manifest v6 is told it is too old. An invocation of a session object on
+another protocol is answered 415. Journaled services and virtual objects are
+unaffected: they are the SDK's, at any version it supports, and keep its
+protocol range in the manifest.
 
 ```ts
 import * as restate from '@restatedev/sessions';
@@ -117,7 +122,7 @@ attempt:
 ```ts
 interface SessionContext {
   readonly key: string;
-  readonly request: restate.Request; // id (the same on every attempt), headers, target...
+  readonly request: SessionRequest; // id (the same on every attempt), attempt (1 for the first), headers, target...
   readonly db: Database;
   readonly rpc: Rpc;
   readonly send: Send;
@@ -125,11 +130,12 @@ interface SessionContext {
   working<T>(fn: () => T | Promise<T>): Promise<T>; // keep the attempt alive while fn runs
   stoppable<T>(fn: (signal: AbortSignal) => T | Promise<T>): Promise<T>; // the same, with a stop signal
   suspendable<T>(fn: () => T | Promise<T>): Promise<T>; // the scopes around fn stop keeping the attempt alive
+  span<T>(name: string, fn: () => Promise<T>): Promise<T>; // fn's calls, sends and commits nested in a span of Restate's UI
 }
 
 interface ViewContext {
   readonly key: string;
-  readonly request: restate.Request;
+  readonly request: SessionRequest;
   readonly db: DatabaseReader;
   readonly rpc: Rpc;
   readonly cancel: Cancel;
@@ -150,8 +156,10 @@ waits for nothing starts again at once.
 
 Work of the handler's own that may take longer than that, such as a model's
 request, runs in `ctx.working` or `ctx.stoppable`. While it runs, the
-attempt sends Restate a heartbeat whenever it has been silent for 20 seconds
-(`RESTATE_SESSIONS_HEARTBEAT`, in milliseconds), whatever else it waits for.
+attempt sends Restate a heartbeat whenever it has been silent for a third of
+the handler's inactivity timeout (20 seconds for the default minute;
+`RESTATE_SESSIONS_HEARTBEAT`, in milliseconds, overrides it), whatever else
+it waits for.
 The two differ in how the work stops:
 
 - `ctx.working(fn)` only keeps the attempt alive. `fn` gets no signal and
@@ -368,7 +376,8 @@ that in the key, or use no key.
 
 `ctx.cancel(invocationId)` cancels an invocation, as Restate's admin API
 does. It is made at once and not awaited. Handlers and views both have it.
-An id that does not start with `inv` throws a `TerminalError` at once.
+An id that is not an invocation id throws a `TerminalError` (400) at once,
+and nothing is sent.
 A view that cancels its own object's running handler is a Stop button: the
 handler is cancelled, and the next message waiting for the key runs.
 
@@ -443,12 +452,11 @@ included, so a framework's tool needs no scope of its own.
 
 A transaction whose body awaits something else (a `ctx.rpc`) that a
 cancellation reaches fails with it and rolls back, unless the body catches
-it. A retry of a cancelled invocation, after a crash, gets the cancellation
-at its first `ctx.db` call or `ctx.rpc`; the open that makes what the crash
-left in the outbox is the session's own, and is not failed. No attempt
-follows a cancelled one, so as an attempt ends, a session that a failure
-ended is opened again, which makes what the outbox holds and empties it.
-Once Restate has shut an attempt down, a cancellation owed to the handler is
+it. A retry of a cancelled invocation, after a crash or a suspension, gets
+the cancellation at its first `ctx.db` call or `ctx.rpc`; the database's
+open is the session's own, and is not failed. An invocation suspended after
+its attempt learned of the cancellation is woken only by a result it waited
+for, not by the cancellation again. Once Restate has shut an attempt down, a cancellation owed to the handler is
 not delivered: a `ctx.rpc` then fails with the attempt's end, the first
 `ctx.db` call on the session the end closed with a plain `Error` ("the
 database is closed") and the next with the attempt's end, and the next
@@ -478,8 +486,8 @@ attempt gets the cancellation.
 
 ## Sends in a transaction
 
-A send made with `tx.send` goes out right after its transaction commits, and
-never if it rolls back:
+A send made with `tx.send` goes out with its transaction's commit, and never
+if it rolls back:
 
 ```ts
 ctx.db.transaction(async (tx) => {
@@ -489,31 +497,17 @@ ctx.db.transaction(async (tx) => {
 });
 ```
 
-The sends are stored in the transaction's commit, in a record called
-`outbox` next to the tables. The attempt makes them right after the
-commit's writes, before it waits for them to be stored (Restate stores an
-attempt's commands in order, so they are stored only if the commit is), each
-with the idempotency key `transaction/<id>/<index>` (or the send's own key),
-where `<id>` is a random id of the transaction. Then, before `transaction()`
-resolves, a second commit empties the outbox. Restate stores an attempt's
-commands in order, so the sends are stored by the time that commit is. An
-attempt that Restate shuts down later, while it waits days for an approval
-for example, leaves the next attempt nothing to send again, long after the
-keys expired.
+The sends are part of the transaction's commit: the commit is one atomic
+group of the protocol, with the pages and the head first and the sends after
+them, and Restate applies all of it or none of it. So a send goes out exactly
+when its rows are stored, once, with no idempotency key of this package's
+making and nothing to remember across a crash. A transaction that writes
+nothing (its body only sends) makes its sends in a group of their own, and
+`transaction()` resolves once Restate applied it. A delay counts from the
+commit. A send Restate would refuse (an empty idempotency key) fails the
+commit with a `TerminalError` (400), and the group is dropped with its rows.
 
-If an attempt ends between the two commits, the sends stay in the outbox.
-The next exclusive attempt opens the database when it starts, and sends them
-again with the same keys and whatever remains of their delays, counted from
-the end of the transaction's body (the send the commit itself makes counts
-its delay from the commit). Restate drops a send whose key it has already seen. So
-every send of a committed transaction is made once, even if no later attempt
-uses the database, and the sends of a transaction that rolled back or was
-lost are never made.
-
-A transaction without sends costs nothing extra; one with sends costs one
-more commit. If the sends fail after the commit because the attempt was
-replaced, `transaction()` rejects even though it committed: that attempt is
-over, and the next one makes them.
+A transaction with sends costs nothing extra: they ride its commit.
 
 A send doesn't return an invocation id. When you need a call's result, make
 the call before the transaction, with an idempotency key of its own, and
@@ -524,27 +518,25 @@ record its outcome in the transaction. The shop's `Orders` does this, and its
 
 **Where the data lives.** The database is stored in the object's state,
 under the keys `v22/head`, `v22/tail/…`, `v22/manifest/…` and `v22/pack/…`.
-The addon reads and writes them as the attempt's own state commands, and a
-write that must be stored before the database goes on asks Restate to ack
-it. Handlers and views can't reach any other state key, since a session has
+The addon reads and writes them as the attempt's own state actions,
+recorded as nothing: Restate's UI shows none of the pages. Handlers and views can't reach any other state key, since a session has
 no key/value state of its own.
 
 **Reads and writes.** A read is a state read. It goes to the runtime unless
 this attempt wrote the key or the invocation started with it. An invocation
 starts with only the database's head (`state: { preload: ['v22/head'] }`):
 its open's first read needs no round trip, and it doesn't start by loading
-every page. On service protocol v8, a read that goes to the runtime is an
-ephemeral get, which the journal doesn't record; on v7, which Restate 1.8
-negotiates, it is a lazy get, recorded in the journal with its value. A
+every page. The protocol has no journal: nothing records a read. A
 write or a clear is a state write, and returns at once. Restate keeps an
 attempt's writes and sends in the order they were made, so a crash can lose
 the last ones, but never a write without those before it.
 
 **Commits.** A transaction writes the pages it changed, and its records, as
 one tail entry under a key of its own. Then it writes the head, which points
-to that entry; this is the commit point. The head's write asks Restate for
-an ack, which Restate gives only once the writes before it are stored, and
-the commit waits for that ack, so a commit is one round trip. Whatever a
+to that entry; this is the commit point. The tail entry, the head and the
+transaction's sends are one atomic group, whose result the commit waits
+for, so a commit is one round trip. A commit larger than 8 MiB writes what
+exceeds that first, as plain writes nothing names until the head does. Whatever a
 crash keeps, the stored head only points to tail entries and checkpoints
 that are stored too. Now and then, a commit first folds the tail into a
 checkpoint (see the state's architecture, `src/state/docs/ARCHITECTURE.md`
@@ -593,10 +585,13 @@ is not a size fails every open with its message.
 **No journal replay.** On a retry or a resume, the SDK normally replays the
 journal: each operation returns its recorded result, and must match it.
 That can't work here, because a later attempt makes different reads,
-depending on what the page cache holds. With explicit recovery
-(`restate.internal.explicitRecovery()`, which every session handler and view
-has), the attempt skips the recorded journal, and the handler runs again
-from the start against the state as it is. Recovery is then up to the storage:
+depending on what the page cache holds. The explicit recovery protocol has
+no journal: every attempt runs the handler again from the start against the
+state as it is, and Restate records what each attempt did for its UI
+(attempts, calls, commits and spans; a `db.transaction` opens no span of
+its own, and its commit is inside the `ctx.span` it runs in, if any, so
+`ctx.span('save', () => ctx.db.transaction(...))` shows it as one).
+Recovery is then up to the storage:
 opening the database reads the head, so a commit the crashed attempt didn't
 finish is as if it never started.
 
@@ -618,10 +613,10 @@ own, and lets only one of them wait for the server at a time
 `awaitNext already pending`, and it is retried forever.
 
 A session object does not run on that VM. It runs on shared-core's
-`ExplicitRecoveryVM`, the state machine for handlers that are never replayed
-([`docs/explicit-recovery.md`](docs/explicit-recovery.md)): a command returns
-a notification handle, results come back in any order, and the driver settles
-each promise as its handle is notified. There is no single await point to
+`CoreExplicitRecoveryVM`, the state machine of the explicit recovery protocol
+([`docs/explicit-recovery.md`](docs/explicit-recovery.md)): an action returns
+a notification handle, results come back as notifications, and the driver
+settles each promise as its handle is notified. There is no single await point to
 contend for, so a handler awaits whatever it likes.
 
 `src/endpoint.ts` routes a session object's invocation there, by patching
@@ -697,33 +692,28 @@ storage in the session's database.
 
 ## Caveats
 
-- **On protocol v7, every read is journaled with its value.** A state read
-  that goes to the runtime adds the value to the invocation's journal, so
-  reading pages costs log writes, and the page cache matters more than
-  usual. Restate 1.8 negotiates v7; on v8 such a read is ephemeral. A
-  completed invocation's journal, reads included, is kept for Restate's
-  default retention.
-- **The journal grows across attempts.** Entries an attempt skips stay, and
-  each attempt adds its own.
 - **A shutdown is a restart.** Restate shuts an attempt down once its
   inactivity timeout passes with nothing heard from it, and the next attempt
   runs from the start: when a call it waits for answers, or at once if it
   waits for none. Only work in `ctx.working` or `ctx.stoppable`
   ([long work outside Restate](#long-work-outside-restate)) and the
   database's own calls keep an attempt alive: it sends a heartbeat whenever
-  it has been silent for 20 seconds (`RESTATE_SESSIONS_HEARTBEAT`, in
-  milliseconds). A deployment that shortens Restate's inactivity timeout
-  must shorten this with it.
-- **One acked write per commit.** Every commit waits for Restate to ack its
-  head's write, a round trip to the runtime. Statements that commit one by
+  it has been silent for a third of the inactivity timeout that the handler,
+  or else its object, sets in its options (a minute when neither does).
+  `RESTATE_SESSIONS_HEARTBEAT`, in milliseconds, overrides the interval. A
+  timeout set only on the server, through the admin API, or in the
+  endpoint's default service options is not seen by the SDK: a deployment
+  that shortens it there must shorten the interval with it.
+- **One round trip per commit.** Every commit waits for Restate to apply its
+  atomic group, a round trip to the runtime. Statements that commit one by
   one pay it each time, so group them in a transaction.
 - **10 GiB per database.** A statement that would grow a key's database past
   that fails with SQLite's "database or disk is full", as an SQL error (a
   `TerminalError`), and `ctx.db` keeps working.
-- **Assumptions still to confirm with the runtime.** A state write's ack
-  comes only after the commands before it are stored (the sync). An
-  abandoned attempt's commands are never applied after a new attempt starts
-  (fencing). State that a lazy read returns is durable. The crash tests kill
+- **Assumptions still to confirm with the runtime.** An atomic group's
+  result comes only once it and everything before it are applied. An
+  abandoned attempt's actions are never applied after a new attempt starts
+  (fencing). State that a read returns is durable. The crash tests kill
   processes, so they check recovery, not durability across a machine crash.
 
 ## Not supported
@@ -744,8 +734,12 @@ storage in the session's database.
   their sends, views, SQL errors and lost writes.
 - [`native/`](native/README.md#build-and-test): the addon's tests
   (`pnpm --filter @restatedev/sessions test:rust`).
+- [`e2e/test/`](../e2e/test): against the runtime image, in a container
+  (`pnpm --filter e2e test:e2e`): attempts, keep-alive, the stop signal,
+  cancellation and suspension as [`docs/semantics.md`](../../docs/semantics.md)
+  states them, the protocol's record of each attempt, and the endpoint.
 - [`e2e/concurrency.ts`](../e2e/concurrency.ts) and
-  [`e2e/crash.ts`](../e2e/crash.ts): against a real server.
+  [`e2e/crash.ts`](../e2e/crash.ts): against the image's `restate-server`.
 
 [`test/support.ts`](test/support.ts) runs a handler's attempts over an
 in-memory copy of the object's state, through crashes and fencing.
@@ -767,7 +761,10 @@ in-memory copy of the object's state, through crashes and fencing.
   the types of `ctx.working`, `ctx.stoppable` and `ctx.suspendable`;
 - `AttemptDriver`, `Vm` and `AttemptShutDown`: an attempt driven on the
   explicit recovery VM, the VM, and the error an attempt Restate shut down
-  ends with;
+  ends with; `CONTENT_TYPE`, `refusedStatus`, `explicitRecoveryProtocolRange`,
+  `manifestV6` and `goAway`: the protocol's content type and versions, the
+  415 of another protocol, the discovery manifest, and the end of a
+  process's attempts on a SIGTERM;
 - `HEAD_KEY`: the state key of a database's head.
 
 It also has what a library that runs in the database can use: `Schema`
@@ -783,7 +780,11 @@ and what an integration of a framework can: `openScope` (a `ctx.stoppable`
 scope held open until it is released, for a framework's hooks; `pinned`, a
 `ctx.suspendable` inside it does not stop it), and `locateScopes` (to tell
 `ctx.suspendable` the scope a framework's hook opened apart from the work it
-keeps alive).
+keeps alive). Provisional, for libraries, from a context of an attempt on
+the VM: `invocationState` (state of the invocation's own, which every attempt
+of it finds), `readSignal` and `sendSignal` (signals addressed to an
+invocation, by name), and `flush` (resolves once every action before it is
+applied).
 
 Nothing is kept per process but the native page cache, and the wrapper the
 package installs on the SDK's endpoint class. What a session

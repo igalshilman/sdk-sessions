@@ -18,8 +18,9 @@ How to read it:
   are not given.
 - **Read:** names code outside this repository that a rule or an assumption
   rests on, as a package at the version installed or pinned, a file in it, and
-  a symbol: `restate-sdk-shared-core@8.7.3` (pinned in
-  `packages/sessions/native/Cargo.toml`), the SDK `@restatedev/restate-sdk@1.18.2`,
+  a symbol: `restate-sdk-shared-core@bfa0347` (the git revision
+  `packages/sessions/native/Cargo.toml` pins, version 8.7.4), the SDK
+  `@restatedev/restate-sdk@1.18.2`,
   and the frameworks at the versions in `packages/ai/package.json`'s
   `devDependencies`.
 - What this repository decides is a rule (S, T, C, U). What it relies on and
@@ -53,9 +54,10 @@ How to read it:
 - **Cancellation:** Restate cancelling the invocation (the admin API, or
   `ctx.cancel` of another invocation).
 - **Shutdown (of an attempt):** Restate closing the attempt's request stream
-  while the handler runs. The attempt is then over.
+  while the handler runs (or the process going away, which ends the attempt
+  the same way). The attempt is then over.
 - **Suspension:** a shutdown after which Restate keeps the invocation waiting
-  for a call's answer, holding no process.
+  for a result of the attempt (a call's answer, a signal), holding no process.
 - **Resumption:** the attempt Restate starts after a suspension.
 - **Terminal error:** a `TerminalError` (or a subclass, such as
   `CancelledError`) that ends the invocation with a failure.
@@ -63,6 +65,13 @@ How to read it:
   retries the invocation.
 
 ## 2. Sessions: attempts, keep-alive, cancellation, suspension
+
+A session object runs on Restate's explicit recovery protocol, version 1: the
+request's content type is
+`application/vnd.restate.invocation.explicitrecovery.v1`, and the VM is
+shared-core's `CoreExplicitRecoveryVM`. The protocol has no journal. An action
+returns a handle, its result comes back as a notification of that handle, and
+the driver settles the action's promise with it.
 
 ### Attempts
 
@@ -73,49 +82,56 @@ attempt is A-3, A-4 and A-6. Source: `packages/sessions/src/handler.ts`
 `serveSession`; `packages/sessions/src/object.ts` `invoke`.
 
 **S-2.** What an attempt finds of earlier attempts is the key's databases as
-committed: a commit whose head write Restate acked is there. An attempt does
-not get the results of calls an earlier attempt made. Not observed by a test:
-that a write after the last acked commit is not found (no test ends an attempt
-between a head write and its ack; the VM decides it).
-Source: `packages/sessions/src/session.ts` `Attempt.start`;
-`packages/sessions/src/database.ts` `openOnVm`. Read:
-`restate-sdk-shared-core@8.7.3` `src/explicit_recovery/mod.rs`
-`ExplicitRecoveryVM`.
+committed: a commit is one atomic group of the protocol (its pages, its head
+and its sends), and a commit whose group Restate applied is there. Nothing an
+earlier attempt sent or received is replayed: an attempt does not get the
+results of calls an earlier attempt made. Not observed by a test: that a
+commit whose group was not applied is not found (no test ends an attempt
+between a group and its result). Source: `packages/sessions/src/session.ts`
+`Attempt.start`; `packages/sessions/src/database.ts` `openOnVm`,
+`Connection.transaction`. Read: `restate-sdk-shared-core@bfa0347`
+`src/explicit_recovery/mod.rs` `ExplicitRecoveryVM`.
 
-**S-3.** `ctx.request.id` is the invocation id of the invocation's start
-message, unchanged. That it is the same on every attempt of an invocation and
-distinct between invocations is A-2. Source:
-`packages/sessions/src/driver.ts` `AttemptDriver.request`.
+**S-3.** `ctx.request.id` is the invocation id of the attempt's input,
+unchanged; `ctx.request.attempt` is the attempt's number, 1 for the first.
+That the id is the same on every attempt of an invocation and distinct
+between invocations is A-2. Source: `packages/sessions/src/driver.ts`
+`AttemptDriver.request`.
 
 **S-4.** A handler is registered as an exclusive handler of a virtual object,
-and a view as a shared one. That Restate runs one exclusive invocation per key
-at a time, and shared ones beside it, is A-1. Source:
-`packages/sessions/src/object.ts` `handlerOf`.
+and a view as a shared one, and discovery declares both on the explicit
+recovery protocol (`protocolFamily: EXPLICIT_RECOVERY`). That Restate runs one
+exclusive invocation per key at a time, and shared ones beside it, is A-1.
+Source: `packages/sessions/src/object.ts` `handlerOf`;
+`packages/sessions/src/endpoint.ts` `manifestV6`.
 
 **S-5.** A view's context has `key`, `request`, `db` (`query`, `get`,
 `values`), `rpc` and `cancel`, and nothing else: no `send`, `working`,
-`stoppable`, `suspendable`, `execute` or `transaction`. Its session runs
-`PRAGMA query_only = 1`, and the addon opens it as a reader, which refuses a
-write too: a writing statement through `query` fails with an `SqlError`
-(either alone refuses it), which reaches the view as a `TerminalError` (S-34).
-Schema steps a view applies stay in its session and are never stored. Source:
-`packages/sessions/src/object.ts` `contextOf`, `readerOf`;
-`packages/sessions/src/session.ts` `Attempt.start`;
-`packages/sessions/src/schema.ts` `apply`. Stated inexactly: see [section 7](#rules-this-document-states-inexactly).
+`stoppable`, `suspendable`, `span`, `execute` or `transaction`. Its session
+runs `PRAGMA query_only = 1`, and the addon opens it as a reader, which
+refuses a write too: a writing statement through `query` fails with an
+`SqlError` (either alone refuses it), which reaches the view as a
+`TerminalError` (S-34). Schema steps a view applies stay in its session and
+are never stored. Source: `packages/sessions/src/object.ts` `contextOf`,
+`readerOf`; `packages/sessions/src/session.ts` `Attempt.start`;
+`packages/sessions/src/schema.ts` `apply`. Stated inexactly: see
+[section 7](#rules-this-document-states-inexactly).
 
 **S-6.** A view reads one snapshot: the database head its session opens. The
-open reads the preloaded head (`sqlOptions`), so the snapshot is the head as of
-the invocation's start (A-12). A view that reads after the handlers made
-further checkpoints since that head fails with "is gone", a storage error,
-which is retried. Not observed by a test: the exact count, which shared-core
-sets at the owner's second checkpoint (the tests make many). Source: `packages/sessions/src/object.ts` `sqlOptions`. Read:
-`restate-sdk-shared-core@8.7.3` `src/state/tail.rs` `is gone`;
-`restate-sdk-shared-core@8.7.3` `src/state/store.rs` `due`.
+open reads the preloaded head (`sqlOptions`), which comes with the attempt's
+start, so the snapshot is the head as of the invocation's start (A-12). A
+view that reads after the handlers made further checkpoints since that head
+fails with "is gone", a storage error, which is retried. Not observed by a
+test: the exact count, which shared-core sets at the owner's second
+checkpoint (the tests make many). Source: `packages/sessions/src/object.ts`
+`sqlOptions`. Read: `restate-sdk-shared-core@bfa0347` `src/state/tail.rs`
+`is gone`; `restate-sdk-shared-core@bfa0347` `src/state/store.rs` `due`.
 
 **S-7.** An exclusive attempt opens the object's database as it starts, before
-the function uses it, and makes the sends a crash left in its outbox (S-32). A
-view, and a database from `database(ctx.db, name)`, open on their first call.
-Source: `packages/sessions/src/session.ts` `Attempt.openNow`, `Attempt.start`.
+the function uses it. A view, and a database from `database(ctx.db, name)`,
+open on their first call. The open makes no sends: a commit's sends are made
+with it (S-31). Source: `packages/sessions/src/session.ts` `Attempt.openNow`,
+`Attempt.start`.
 
 ### Keep-alive
 
@@ -128,29 +144,33 @@ synchronously from cached pages does not count. Source:
 `packages/sessions/src/database.ts` `Boundary.alive`, `Boundary.aliveNow`.
 
 **S-9.** The heartbeat interval is `RESTATE_SESSIONS_HEARTBEAT` in
-milliseconds if it is a positive number, else 20000, read once when the attempt
-starts. While the count is above 0, the driver writes a heartbeat whenever the
+milliseconds if it is a positive number; else a third of the handler's
+`inactivityTimeout`, else of its object's, else of a minute (20 s). It is
+worked out once, when the attempt starts. A timeout set only on the server,
+through the admin API or in the endpoint's default service options is not
+seen. While the count is above 0, the driver writes a heartbeat whenever the
 attempt has written nothing for a whole interval. When the count goes from 0
 to 1, it writes one at once if the attempt has been silent for an interval
 already, and otherwise waits a whole interval if the timer is not armed. So
 while the count is above 0, the attempt is never silent for twice the
 interval. Any output counts as not silent. Source:
 `packages/sessions/src/driver.ts` `heartbeatMs`, `AttemptDriver.startHeartbeats`,
-`AttemptDriver.beat`, `AttemptDriver.flush`.
+`AttemptDriver.beat`, `AttemptDriver.flush`; `packages/sessions/src/object.ts`
+`handlerOf`.
 
 **S-10.** While the count is 0, the attempt writes nothing of its own accord:
 a pending `ctx.rpc`, a timer, a promise or JavaScript work does not keep it
 alive. Source: `packages/sessions/src/driver.ts` `AttemptDriver.beat`.
 
 **S-11.** When Restate closes the request stream while the function runs (a
-shutdown, A-4), the VM writes a suspension on every completion still pending
-(such as each call's invocation id and result, awaited or not) and on the
-cancel signal unless the attempt already knows of a cancellation. With no completion
-pending it writes instead an error with retry delay 0, so the next attempt
-starts at once (A-14). Then it writes nothing more. Read in shared-core, not
-tested: a state read still unanswered on V7 is among the completions named.
-Source: `packages/sessions/src/driver.ts` `AttemptDriver.tick`. Read:
-`restate-sdk-shared-core@8.7.3` `src/explicit_recovery/vm/transitions/terminal.rs`
+shutdown, A-4), the VM writes `ShutdownMessage` at once, with the number of
+notifications the driver had taken, and then nothing more; an atomic group
+still open is dropped. The message names no result and no cancel signal:
+Restate decides what follows. With a result of the attempt outstanding (a
+call's answer, awaited or not; a signal it reads) it suspends the invocation
+(A-6); with none it starts the next attempt at once (A-14). Source:
+`packages/sessions/src/driver.ts` `AttemptDriver.tick`. Read:
+`restate-sdk-shared-core@bfa0347` `src/explicit_recovery/vm/transitions/terminal.rs`
 `HitShutdown`.
 
 **S-12.** An attempt ends at a shutdown (with `AttemptShutDown`), at a VM
@@ -161,7 +181,12 @@ result rejects with that error; then the stop signal aborts with it unless it
 aborted already, then `request.attemptCompletedSignal` aborts with it. The
 call, both signals and the end share the one error. Heartbeats stop and the
 database's waits in the addon fail too, in an order no test observes. The
-response ends one macrotask later, whether or not the function has settled. Source: `packages/sessions/src/driver.ts` `AttemptDriver.end`;
+response ends once the VM has written its last message and Restate has closed
+its side of the stream (A-5), whether or not the function has settled; on a
+SIGTERM at once, after an unasked `ShutdownMessage`; and if Restate never
+closes, `CLOSE_TIMEOUT_MS` after the function settled. Source:
+`packages/sessions/src/driver.ts` `AttemptDriver.end`,
+`AttemptDriver.whenClosable`, `AttemptDriver.goAway`;
 `packages/sessions/src/handler.ts` `serveSession`.
 
 **S-13.** The function keeps running after its attempt ended, until it
@@ -177,8 +202,8 @@ afterwards on an open session rejects with a plain `Error` ("the database is
 closed"), not `AttemptShutDown`, and retires the session; the next call opens
 a new session, whose open the VM refuses, and rejects with `AttemptShutDown`.
 Source: `packages/sessions/src/session.ts` `Session.track`, `Attempt.callNow`,
-`Attempt.current`; `packages/sessions/src/database.ts` `Sql.failure`,
-`stateWaitFailure`. Read: `restate-sdk-shared-core@8.7.3` `src/sql/mod.rs`
+`Attempt.start`; `packages/sessions/src/database.ts` `Sql.failure`,
+`stateWaitFailure`. Read: `restate-sdk-shared-core@bfa0347` `src/sql/mod.rs`
 `CLOSED`.
 
 ### The stop signal
@@ -194,12 +219,14 @@ attempt's end. Source: `packages/sessions/src/stop.ts` `Stop.cancel`,
 
 ### Cancellation
 
-**S-16.** The driver learns of a cancellation at a tick, from the VM's
-cancelled flag, which is also set by a cancellation an earlier attempt
-received. It handles one cancellation per attempt. Source:
+**S-16.** The driver learns of a cancellation at a tick: from the cancel
+signal, the notification of the reserved handle 1, or, for a cancellation
+that came before this attempt, from the attempt's start (the VM's cancelled
+flag). It handles one cancellation per attempt. Source:
 `packages/sessions/src/driver.ts` `AttemptDriver.tick`,
-`AttemptDriver.cancelled`. Read: `restate-sdk-shared-core@8.7.3`
-`src/explicit_recovery/vm/transitions/input.rs` `CANCEL_SIGNAL_ID`.
+`AttemptDriver.cancelled`. Read: `restate-sdk-shared-core@bfa0347` `src/lib.rs`
+`CANCEL_NOTIFICATION_HANDLE`; `restate-sdk-shared-core@bfa0347`
+`src/explicit_recovery/vm/mod.rs` `is_cancelled`.
 
 **S-17.** With the handler option `explicitCancellation: true`, a cancellation
 only aborts the stop signal: nothing rejects, no call is cancelled, nothing is
@@ -207,34 +234,37 @@ owed, and the function's own outcome ends the invocation. Source:
 `packages/sessions/src/driver.ts` `AttemptDriver.cancelled`;
 `packages/sessions/src/stop.ts` `Stop.cancel`.
 
-**S-18.** Without it, at a cancellation: every pending `ctx.rpc` result
-rejects with a `CancelledError` (invocation id promises still settle); the
-calls of S-23 are cancelled; the cancellation becomes _delivered_ if a result
-was rejected or a stoppable scope (`ctx.stoppable`, `openScope`, paused or
-not) is open, and _owed_ otherwise. Source: `packages/sessions/src/driver.ts`
-`AttemptDriver.cancelled`; `packages/sessions/src/stop.ts` `Stop.cancel`.
+**S-18.** Without it, at a cancellation: every pending wait on Restate (a
+`ctx.rpc` result; an invocation-state read, a signal read or a flush of the
+`internal` entry) rejects with a `CancelledError`, while a call's invocation
+id still settles; the calls of S-23 are cancelled; the cancellation becomes
+_delivered_ if a wait was rejected or a stoppable scope (`ctx.stoppable`,
+`openScope`, paused or not) is open, and _owed_ otherwise. Source:
+`packages/sessions/src/driver.ts` `AttemptDriver.cancelled`;
+`packages/sessions/src/stop.ts` `Stop.cancel`.
 
 **S-19.** An owed cancellation is delivered by the first of: the function's
 next `ctx.db` call (on `ctx.db` or a `database(ctx.db, name)`: a statement, a
 transaction, a schema ensure), which rejects with a `CancelledError` before it
-issues anything; its next `ctx.rpc`, which rejects with a `CancelledError` and
-is not made; the next stoppable scope to open (`ctx.stoppable`, `openScope`),
-whose signal is aborted from the start. Source: `packages/sessions/src/session.ts` `Attempt.asked`,
-`Attempt.askedNow`; `packages/sessions/src/driver.ts` `AttemptDriver.call`;
-`packages/sessions/src/stop.ts` `Stop.open`.
+issues anything; its next `ctx.rpc` or other wait on Restate (S-18), which
+rejects with a `CancelledError` and is not made; the next stoppable scope to
+open (`ctx.stoppable`, `openScope`), whose signal is aborted from the start.
+Source: `packages/sessions/src/session.ts` `Attempt.asked`,
+`Attempt.askedNow`; `packages/sessions/src/driver.ts` `AttemptDriver.call`,
+`AttemptDriver.issue`; `packages/sessions/src/stop.ts` `Stop.open`.
 
 **S-20.** A cancellation never fails `ctx.send`, `ctx.cancel`, `tx.send`, a
 `ctx.db` call already under way (a transaction already begun commits), or the
-session's own work: its open, the sends a crash left, emptying the outbox, the
-save at the end. A transaction body that awaits a `ctx.rpc` the cancellation
-rejects fails and rolls back unless it catches the error. Source:
+session's own work: its open, the object's schema, the save at the end. A
+transaction body that awaits a `ctx.rpc` the cancellation rejects fails and
+rolls back unless it catches the error. Source:
 `packages/sessions/src/driver.ts` `AttemptDriver.send`,
 `AttemptDriver.cancelled`; `packages/sessions/src/session.ts` `Attempt.asked`,
 `Attempt.start`, `Attempt.close`.
 
 **S-21.** A cancellation still owed when the attempt ends is dropped. The next
-attempt learns of it from the VM (S-16) before the function starts, and starts
-with it owed. Source: `packages/sessions/src/stop.ts` `Stop.end`;
+attempt learns of it from its start (S-16) before the function starts, and
+starts with it owed. Source: `packages/sessions/src/stop.ts` `Stop.end`;
 `packages/sessions/src/driver.ts` `AttemptDriver.tick`.
 
 **S-22.** Once a cancellation has been delivered, by any path, a function that
@@ -250,29 +280,30 @@ awaited or not. Each is cancelled by its invocation id; a call whose id has not
 arrived is waited for. Calls made after that moment, calls of earlier attempts
 and sends are not cancelled. If the attempt ends before a cancellation is
 issued, it is dropped. Not observable here: the driver writes the function's
-end only after these cancellations are issued (`AttemptDriver.tell` awaits
-them), but no test tells that order from the other (removing the wait fails
-none). Source: `packages/sessions/src/driver.ts`
-`AttemptDriver.cancelPreviousCalls`, `AttemptDriver.tell`;
+end only after these cancellations are issued (`serveSession` awaits them),
+but no test tells that order from the other. Source:
+`packages/sessions/src/driver.ts` `AttemptDriver.cancelPreviousCalls`;
 `packages/sessions/src/handler.ts` `serveSession`.
 
-**S-24.** A suspension names the cancel signal unless the attempt knew of a
-cancellation (S-11). So cancelling a suspended invocation starts its next
-attempt (A-6), which starts with the cancellation owed (S-21). The call it was
-suspended on is not cancelled (S-23). An invocation suspended by an attempt
-that knew of a cancellation stays suspended until a call answers. Read:
-`restate-sdk-shared-core@8.7.3` `src/explicit_recovery/vm/transitions/terminal.rs`
+**S-24.** A suspended invocation whose attempt had not learned of a
+cancellation is woken by one (A-6): its next attempt starts with the
+cancellation owed (S-21). The call it was suspended on is not cancelled
+(S-23). An invocation suspended by an attempt that had learned of the
+cancellation stays suspended until a result its attempt waited for arrives.
+Source: `packages/sessions/src/driver.ts` `AttemptDriver.tick`. Read:
+`restate-sdk-shared-core@bfa0347` `src/explicit_recovery/vm/transitions/terminal.rs`
 `HitShutdown`.
 
 ### Suspension
 
 **S-25.** An invocation suspends only if the keep-alive count stays 0 for
 Restate's whole inactivity timeout, so that the attempt writes nothing (A-4),
-and a completion is pending then (S-11). The count is 0 only while every open
-scope is closed or paused and no database call waits; a pinned scope is never
-paused. With no completion pending, the next attempt starts at once instead.
-Source: `packages/sessions/src/stop.ts` `Stop.suspendable`, `Scope.pausable`;
-`packages/sessions/src/driver.ts` `AttemptDriver.beat`.
+and a result of the attempt is outstanding then (S-11). The count is 0 only
+while every open scope is closed or paused and no database call waits; a
+pinned scope is never paused. With no result outstanding, the next attempt
+starts at once instead. Source: `packages/sessions/src/stop.ts`
+`Stop.suspendable`, `Scope.pausable`; `packages/sessions/src/driver.ts`
+`AttemptDriver.beat`.
 
 **S-26.** `ctx.suspendable(fn)` pauses, until `fn` settles, every open scope of
 the attempt that encloses the call and is not pinned. Enclosing scopes are the
@@ -293,10 +324,11 @@ is shut down after the inactivity timeout and the invocation suspends on it
 (S-25). Source: `packages/sessions/src/driver.ts` `AttemptDriver.beat`.
 
 **S-28.** After a suspension, the next attempt runs from the first line (S-1)
-when a named completion arrives or the invocation is cancelled (A-6).
-Everything before the wait runs again. A `ctx.rpc` without an idempotency key
-starts a new invocation; with one, it reaches the earlier invocation and gets
-its result (A-9). Source: `packages/sessions/src/handler.ts` `serveSession`.
+when a result its attempt waited for arrives (a call's answer, a signal) or
+the invocation is cancelled (S-24, A-6). Everything before the wait runs
+again. A `ctx.rpc` without an idempotency key starts a new invocation; with
+one, it reaches the earlier invocation and gets its result (A-9). Source:
+`packages/sessions/src/handler.ts` `serveSession`.
 
 ### Calls and sends across attempts
 
@@ -307,32 +339,32 @@ invocation. Source: `packages/sessions/src/calls.ts` `rpcOf`;
 
 **S-30.** `ctx.send` is made at once, on every attempt that reaches it, and
 returns nothing. With an idempotency key, Restate drops a repeat (A-9). After
-the attempt's end it is dropped. Nothing `ctx.send` passes is refused: its
-delay (milliseconds or a `Duration`) becomes a number, and the addon sends a
-negative one as 0. Source: `packages/sessions/src/driver.ts`
-`AttemptDriver.send`; `packages/sessions/native/src/vm.rs` `send`.
+the attempt's end it is dropped. Its delay (milliseconds or a `Duration`)
+becomes a number, and the addon makes it the time to invoke at, counting a
+negative one as 0. A value Restate would refuse (an empty idempotency key)
+throws a `TerminalError` of code 400 at once, and nothing is sent. Source:
+`packages/sessions/src/driver.ts` `AttemptDriver.send`, `AttemptDriver.act`;
+`packages/sessions/native/src/vm.rs` `invoke_at`.
 
-**S-31.** `tx.send` records a send. The sends are stored in the record `outbox`
-in the commit of the transaction's writes, and made between the commit's head
-write and the wait for its ack, each with the idempotency key
-`transaction/<random id>/<index>` unless it has its own. Before `transaction()`
-resolves, a second commit removes them from the outbox. A rollback makes none.
-A delayed send that its commit makes carries its delay unchanged, so Restate
-counts the delay from the commit; the outbox records its due time as the
-body's end plus the delay, which a send made again after a crash waits for
-(S-32). Source:
-`packages/sessions/src/session.ts` `Attempt.transaction`,
-`Attempt.commitOutbox`, `Attempt.flush`, `Sends.close`.
+**S-31.** `tx.send` records a send. A transaction's commit is one atomic group
+of the protocol, which carries its pages and head and, after them, its sends:
+Restate applies all of it or none of it. A send keeps its own idempotency key,
+if it has one, and gets none of this package's. A transaction that writes
+nothing makes its sends in a group of their own, and resolves once that is
+applied. A rollback makes none. A delayed send counts its delay from the
+commit. A send Restate would refuse (an empty idempotency key) fails the
+commit with a `TerminalError` (400), and the group is dropped with its rows.
+Without a VM (a test's store) the sends are made through the attempt's host
+right after the commit's writes. Source: `packages/sessions/src/session.ts`
+`Attempt.transaction`, `Attempt.commitSends`;
+`packages/sessions/src/database.ts` `OpenTransaction.commitWith`,
+`Connection.transaction`; `packages/sessions/native/src/node.rs`
+`Database.commit`.
 
-**S-32.** An exclusive attempt's open makes the sends left in the committed
-outbox, with the same keys and what remains of their delays (counted from the
-body's end, S-31), then empties it. Not observable: the save at the end
-empties the outbox too, and one whose session a failure ended opens it again
-to do so (`Attempt.save`); the open and the commit's second write leave it
-empty on every path a test could build. `tx.send` throws a
+**S-32.** A commit's sends are made with it (S-31), so nothing is left to make
+after a crash, and no attempt makes the sends of another. `tx.send` throws a
 `TerminalError` in a view, in a database from `database()`, and after the body
-settled. Source: `packages/sessions/src/session.ts` `Attempt.start`,
-`Attempt.close`, `Attempt.save`, `Attempt.make`, `refusedSend`.
+settled. Source: `packages/sessions/src/session.ts` `refusedSend`, `Sends`.
 
 ### How an attempt ends
 
@@ -342,17 +374,18 @@ non-terminal error that the `asTerminalError` option maps ends the invocation
 with that terminal error; a `TerminalError` (a `CancelledError` included) ends
 the invocation with its code (an integer 0 to 65535, else 500), message and
 metadata; any other error fails the attempt with its message, stack and
-`retryAfter` (milliseconds or a `Duration`, truncated to whole milliseconds
-by the SDK's `millisOrDurationToMillis`) as the retry delay, and Restate retries (A-3). Source: `packages/sessions/src/handler.ts`
-`endWith`; `packages/sessions/src/driver.ts` `AttemptDriver.endFailure`,
-`AttemptDriver.fail`.
+`retryAfter` (milliseconds or a `Duration`, rounded to whole milliseconds)
+as the retry delay, and Restate retries (A-3). Source:
+`packages/sessions/src/handler.ts` `endWith`; `packages/sessions/src/driver.ts`
+`AttemptDriver.endFailure`, `AttemptDriver.fail`.
 
 **S-34.** A `ctx.db` call that fails with an `SqlError` (SQL the engine
 rejects, a parameter that cannot bind, a call refused such as `ctx.db` inside a
 transaction body, a `COMMIT` in a body, a transaction left open, a column name
-twice) rejects with a `TerminalError` whose `cause` is the `SqlError`. A
-storage error rejects unchanged and is retryable. Neither the package's
-entry nor its `internal` entry exports `SqlError`. Source:
+twice) rejects with a `TerminalError` whose `cause` is the `SqlError`. A commit
+whose send Restate would refuse rejects with a `TerminalError` of code 400
+(S-31). A storage error rejects unchanged and is retryable. Neither the
+package's entry nor its `internal` entry exports `SqlError`. Source:
 `packages/sessions/src/session.ts` `handlerError`;
 `packages/sessions/src/database.ts` `Sql.failure`, `SqlError`.
 
@@ -363,12 +396,14 @@ failed save. A failed save fails a function that
 returned; so does a failed end of another database. Source:
 `packages/sessions/src/session.ts` `Attempt.end`, `Attempt.endSession`.
 
-**S-36.** `ctx.cancel(id)` throws a `TerminalError` at once for an id that does
-not start with `inv`. Otherwise it issues the cancellation at once, with the
-id as given (`inv_bad` is not refused), and returns nothing; after the
-attempt's end it is dropped. Source:
-`packages/sessions/src/object.ts` `contextOf`; `packages/sessions/src/driver.ts`
-`AttemptDriver.cancel`.
+**S-36.** `ctx.cancel(id)` issues the cancellation at once, with the id as
+given, and returns nothing; after the attempt's end it is dropped. An id that
+is not an invocation id in Restate's format (`order-7`, `inv_garbage`, the
+empty string) throws a `TerminalError` of code 400 at once, as the VM checks
+it, and nothing is sent. Source: `packages/sessions/src/object.ts`
+`contextOf`; `packages/sessions/src/driver.ts` `AttemptDriver.cancel`,
+`AttemptDriver.tell`. Read: `restate-sdk-shared-core@bfa0347`
+`src/explicit_recovery/mod.rs` `cmd_cancel_invocation`.
 
 **S-37.** `ctx.db` runs its calls one at a time in call order, also when they
 are awaited together. A transaction holds the database until it ends; a
@@ -377,12 +412,16 @@ started before the transaction, which the body then awaits, is not refused,
 and the two wait for each other forever. Source:
 `packages/sessions/src/database.ts` `Connection.serial`, `Connection.running`.
 
-**S-38.** An invocation on service protocol below V7 is answered 415 and never
-runs. Read, not tested: the SDK's discovery manifest still advertises
-`minProtocolVersion: 5` (`@restatedev/restate-sdk@1.18.2`
-`dist/endpoint/endpoint.js`). Input that cannot be deserialized ends the invocation with a
+**S-38.** An invocation whose content type is not that of the explicit
+recovery protocol, version 1 (another protocol family, or another version),
+is answered 415 and never runs. Discovery is answered with manifest v6, which
+declares the session objects' handlers on the explicit recovery protocol with
+its version range, and keeps the SDK's protocol range for its own services;
+an endpoint that would serve session objects over request/response is
+refused. Input that cannot be deserialized ends the invocation with a
 `TerminalError` of code 400. Source: `packages/sessions/src/handler.ts`
-`servedHere`, `deserialized`; `packages/sessions/src/endpoint.ts` `routing`.
+`serveSession`; `packages/sessions/src/vm.ts` `refusedStatus`;
+`packages/sessions/src/endpoint.ts` `manifestV6`.
 
 ## 3. Turn
 
@@ -874,6 +913,12 @@ false, and how we would notice.
 
 ### Restate
 
+The Restate this repository runs on serves the explicit recovery protocol,
+version 1: no released Restate does yet. It is the image
+`ghcr.io/restatedev/restate:session-objects-protocol`, with
+`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`; the
+assumptions below were read against it.
+
 **A-1.** Restate runs at most one exclusive invocation per key at a time, and
 one attempt of it at a time; shared handlers run beside it. Breaks: S-4, T-8,
 the database's one-writer rule (two writers corrupt it). Notice: the crash and
@@ -886,85 +931,94 @@ asking the model again (`turns.ts` checks 11 and 12).
 
 **A-3.** Restate retries an invocation whose attempt failed with a retryable
 error, after the retry delay the attempt gave or its retry policy's, and stops
-only as its retry policy says (in Restate 1.8, possibly pausing the invocation).
-Breaks: S-33, T-24 (a LangGraph model failure is retried forever or paused).
-Notice: invocations stuck in backing-off or paused. Not observed by a check:
-what Restate does once the policy gives up (the checks cancel such an
-invocation first).
+only as its retry policy says (possibly pausing the invocation). Breaks: S-33,
+T-24 (a LangGraph model failure is retried forever or paused). Notice:
+invocations stuck in backing-off or paused. Not observed by a check: what
+Restate does once the policy gives up (the checks cancel such an invocation
+first).
 
 **A-4.** Restate shuts an attempt down by closing its request stream once its
-inactivity timeout (`RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT`, default one
-minute) passes with no message from the deployment, and any message, a
-heartbeat included, restarts that timer. Breaks: S-9 to S-11, S-25, S-27: kept
-work would be cut off, or an invocation would never suspend. Notice:
-`explicit-recovery.ts` checks 4 to 7; `turns.ts` checks 1 and 2, which set the
-timeout to 3 s (the default of a minute is not observed).
+inactivity timeout (the handler's `inactivityTimeout`, else the server's
+`RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT`, default one minute) passes
+with no message from the deployment, and any message, a heartbeat included,
+restarts that timer. Breaks: S-9 to S-11, S-25, S-27: kept work would be cut
+off, or an invocation would never suspend. Notice: `explicit-recovery.ts`
+checks 4 to 7; `turns.ts` checks 1 and 2, and `test/semantics.test.ts`, which
+set the timeout to 3 s (the default of a minute is not observed).
 
-**A-5.** After it closes the stream, Restate waits up to its abort timeout
-(default one minute) for the response to end; the driver ends it one macrotask
-after the attempt's end, well inside that. Breaks: S-12 (an attempt Restate
-aborts instead of suspending). Notice: aborted attempts in Restate's log.
+**A-5.** After the attempt's last message Restate closes its side of the
+stream first, and the deployment closes its response after it; Restate waits
+up to its abort timeout (default one minute) for that. Breaks: S-12 (an
+attempt Restate aborts instead of ending). Notice: aborted attempts in
+Restate's log; `CLOSE_TIMEOUT_MS` reached in `serveSession`.
 
-**A-6.** A suspended invocation is resumed, with a new attempt, when a
-completion its suspension names arrives or, if it names the cancel signal, when
-the invocation is cancelled; the new attempt's earlier entries include a
-cancellation that arrived meanwhile. Breaks: S-24, S-28, C-7. Notice:
-`concurrency.ts` "a suspension resumes on the first of two pending operations";
-`turns.ts` checks 5 and 9.
+**A-6.** Restate decides what follows a shutdown. It suspends the invocation
+when a result of the attempt is outstanding (a call's answer, awaited or not;
+a signal it reads), and starts the next attempt at once when none is. A
+suspended invocation is woken by such a result, and by a cancellation unless
+the suspended attempt had learned of it; the next attempt's start says
+whether the invocation was cancelled. Breaks: S-11, S-24, S-28, C-7. Notice:
+`test/protocol.test.ts` (causes `wake_up` by `result`, `signal`, `cancel`),
+`test/semantics.test.ts` "[S-24][A-6] …"; `concurrency.ts` "a suspension
+resumes on the first of two pending operations"; `turns.ts` checks 5 and 9.
 
 **A-7.** Restate tells a running attempt of a cancellation with the cancel
-signal on its stream, and an attempt that starts after one with an entry among
-the earlier ones. Breaks: S-16, S-21. Notice: `concurrency.ts` "a cancellation
-reaches every pending operation".
+signal, a notification of the reserved handle 1, and an attempt that starts
+after one with the cancelled flag of its start. Breaks: S-16, S-21. Notice:
+`test/protocol.test.ts` "a suspended invocation wakes on its cancellation…";
+`concurrency.ts` "a cancellation reaches every pending operation".
 
 **A-8.** Cancelling an invocation by its id (`cancelInvocation`) makes Restate
 cancel it: a running callee gets a cancellation, and one that has ended is not
 affected. How the callee then ends is the callee's own semantics (S-22 for a
 session object). Breaks: C-6, S-36. Notice: a callee completing after its
-caller was cancelled (`turns.ts` check 7). Not observed by a check: that a
+caller was cancelled (`turns.ts` check 7; `test/protocol.test.ts` "a
+cancellation cancels the call under way…"). Not observed by a check: that a
 callee that has ended is not affected.
 
 **A-9.** A call or send with an idempotency key reaches the invocation an
 earlier call with that key started, whatever its input, for as long as Restate
 keeps the key (the target's idempotency retention, one day by default); keys
-are scoped to the target handler. Breaks: S-28 to S-31, U-2: a resumed tool
-would start a second callee, a send after the retention would be made again.
-Notice: `crash.ts` (ledger transfers made once); a callee invoked twice.
+are scoped to the target handler. Breaks: S-28 to S-30, U-2: a resumed tool
+would start a second callee. Notice: `test/protocol.test.ts` "a call that
+outlives its attempt…" (one callee); a callee invoked twice.
 
-**A-10.** Restate 1.8 negotiates service protocol V7 with this SDK, and V7 and
-V8 both ack a state write only after the commands before it are stored; an
-abandoned attempt's commands are never applied after a new attempt starts.
-Breaks: S-2, S-31, S-32 (a commit or a send could be lost or applied twice).
-Notice: `explicit-recovery.ts` check 1; `crash.ts`. Not observed by a check:
-that an abandoned attempt's commands are never applied after a new attempt
-started (the crash suite's balances would show it only if its faults happened
-to land there).
+**A-10.** Restate applies an atomic group whole or not at all, and sends its
+result only once it, and every action before it, is applied; an abandoned
+attempt's actions are never applied after a new attempt starts. Breaks: S-2,
+S-31 (a commit or its sends could be lost, applied in part, or applied twice).
+Notice: `test/protocol.test.ts` "runs a handler, commits its database and its
+send as one atomic group…"; `crash.ts`. Not observed by a check: that an
+abandoned attempt's actions are never applied after a new attempt started (the
+crash suite's balances would show it only if its faults happened to land
+there).
 
-**A-11.** Restate stores an attempt's commands in the order they were written.
-Breaks: S-31 (a send stored without its commit, or a commit without its
-sends). Notice: `crash.ts` ("every transfer between accounts is on both keys or
-on neither").
+**A-11.** Restate applies an attempt's actions in the order they were written.
+Breaks: S-2 (a commit's head applied before the pages it points to). Notice:
+`crash.ts` ("every transfer between accounts is on both keys or on neither").
 
-**A-12.** A preloaded state key (`v22/head`) is sent with the invocation's
-start as it was then, to shared handlers too. Breaks: S-6 (a view's snapshot
-would be the head at its first read, not at its start). Notice: a view reading
-rows committed after it started.
+**A-12.** A preloaded state key (`v22/head`) comes with the attempt's start as
+it was when the invocation started, to shared handlers too. Breaks: S-6 (a
+view's snapshot would be the head at its first read, not at its start).
+Notice: a view reading rows committed after it started (`concurrency.ts` "a
+view reads the database as of its start").
 
 **A-13.** A cancellation that arrives while an invocation waits for its retry
-is acted on only when the retry is due: Restate 1.8 does not start the next
+is acted on only when the retry is due: Restate does not start the next
 attempt at the cancellation, but when the retry delay has passed, and that
 attempt learns of the cancellation (A-7). Breaks: C-8's timing (a cancellation
 waits out the retry delay, which the error's `retryAfter` or the retry policy
 sets). Notice: `turns.ts` check 19, with a delay the error's `retryAfter`
 gives (8 s); with the retry policy's own backoff it is assumed the same, not
-observed.
+observed. Not re-observed on the explicit recovery runtime.
 
-**A-14.** An attempt that fails with retry delay 0 is retried at once and the
-retry is not counted against the retry policy. Breaks: S-11, U-8: an attempt
-with nothing pending, shut down repeatedly, would back off or pause. Notice:
-`explicit-recovery.ts` check 6 timing; growing retry counts. Not observed by a
-check: that such a retry is not counted against the policy (no check
-exhausts it).
+**A-14.** An attempt shut down with no result outstanding is restarted at
+once (outcome `restarted`, cause `restart`), and the restart is not counted
+against the retry policy. Breaks: S-11, U-8: an attempt with nothing pending,
+shut down repeatedly, would back off or pause. Notice: `test/protocol.test.ts`
+"a restarted attempt runs the handler again…"; `explicit-recovery.ts` check 6
+timing; growing retry counts. Not observed by a check: that such a restart is
+not counted against the policy (no check exhausts it).
 
 ### pi (`@earendil-works/pi-durable`, read at 1.7.0; `peerDependencies` allows `~1.7.0`)
 
@@ -1292,7 +1346,6 @@ machine's OpenCode logins in every key's state). Notice: rows in
 | T-6              | `messages()` writes the framework's tables on a key where they are missing or behind.                                                                                                                                      | Read without migrating, returning `[]` when the tables are missing.                                                                                                                       |
 | T-4              | Use after the closure ended is a plain `Error`, which Restate retries.                                                                                                                                                     | A `TerminalError`.                                                                                                                                                                        |
 | S-12             | After a handler's end is written, the stop signal and `attemptCompletedSignal` abort with `AttemptShutDown`, which names a shutdown.                                                                                       | A reason that names the attempt's normal end.                                                                                                                                             |
-| S-31, S-32       | A delayed `tx.send` made again after a crash waits for what remains of its delay counted from the body's end; the send its commit made counts from the commit.                                                             | Store the due time at the commit.                                                                                                                                                         |
 | T-37             | A LangGraph view whose session was reopened lacks the checkpointer's tables on a key whose stored database has none.                                                                                                       | Forget the saver's ensured schema when the session it ran on ends.                                                                                                                        |
 | S-37             | A `ctx.db` call from work started before a transaction, which its body awaits, deadlocks instead of being refused.                                                                                                         | Track the calls queued before the transaction, and refuse an await of one inside the body.                                                                                                |
 | C-3, C-10, A-43  | A cancellation after an OpenCode prompt was submitted and before OpenCode took it up leaves the prompt queued: the next invocation's turn asks the model the cancelled message first, alone.                               | Remove the queued prompt at the interrupt.                                                                                                                                                |
@@ -1337,8 +1390,8 @@ The table below is generated, not written: `packages/ai/test/semantics.test.ts`
 makes it from the ids this document defines and the tags of the tests. A tag
 is an id in square brackets at the start of a unit test's title in
 `packages/sessions/test` or `packages/ai/test` (several as `[S-3][T-1]`), or
-of a check's label in `packages/e2e/*.ts` (as `[S-3, T-1]`; `|` and `/` also
-separate ids). The test fails when a tag names an id this document does not
+of a real-server check: a label in `packages/e2e/*.ts` (as `[S-3, T-1]`; `|`
+and `/` also separate ids), or a test title in `packages/e2e/test/*.test.ts`. The test fails when a tag names an id this document does not
 define; when an id has neither a unit test nor a `not unit-testable` reason
 below, or neither a real-server check nor a `no real-server check` reason
 below (every id needs both, or a reason: S and A ids too); when a reason
@@ -1353,23 +1406,31 @@ makes. After changing a tag or a reason, refresh the table with
   is known not to. A tag on a real-server check means its assertions were read
   against the rule, since Restate cannot be mutated. A clause no test can show
   is written as such in the rule itself.
-- Unit tests are named by their path under `packages/`. The ai tests run
-  attempts without the VM (`packages/ai/test/attempt.ts` over
-  `packages/sessions/test/support.ts`), and their host cancels no callee.
-- Real-server checks are files of `packages/e2e`: `turns.ts`,
-  `explicit-recovery.ts`, `concurrency.ts` and `crash.ts` run in CI;
-  `real-model.ts` needs a model provider's key and is run by hand. A check's
-  label prints when it runs; `crash.ts`'s are its assertions' messages.
+- Unit tests are named by their path under `packages/`. They run attempts
+  without the VM and without Restate (`packages/sessions/test/support.ts`, and
+  `packages/ai/test/attempt.ts` over it), and their host cancels no callee. A
+  rule that needs the protocol's wire has no unit test: it is checked against
+  the runtime.
+- Real-server checks are files of `packages/e2e`: the vitest tests of
+  `test/*.test.ts` run against the runtime image in a container
+  (testcontainers, `pnpm --filter e2e test:e2e`); `turns.ts`,
+  `explicit-recovery.ts`, `concurrency.ts` and `crash.ts` start the image's
+  `restate-server` themselves. All run in CI; `real-model.ts` needs a model
+  provider's key and is run by hand. A check's label prints when it runs;
+  `crash.ts`'s are its assertions' messages.
 
 Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 `- <ids>: no real-server check: <reason>`), which the table repeats:
 
+- S-1, S-2, S-3, S-10, S-11, S-12, S-13, S-14, S-16, S-17, S-20, S-21, S-23, S-24, S-27, S-28, S-30, S-33: not unit-testable: decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`).
+- A-2, A-3, A-5, A-6, A-7, A-8, A-9, A-10, A-11, A-14, A-45: not unit-testable: what Restate does with an attempt's messages; no unit test has Restate.
+- A-35: not unit-testable: a deployment's heartbeat setting against Restate's inactivity timeout; the interval this package works out is S-9's, unit-tested.
+- A-42: not unit-testable: the durability of what Restate stores; no unit test has Restate.
+- A-44: not unit-testable: how promptly Restate answers the database's reads and commits; no unit test has Restate.
 - A-13: not unit-testable: when Restate starts the next attempt after a cancellation is Restate's, and no unit test has Restate; the repository's side, a retry that starts with the cancellation owed, is S-21's.
 - A-26: not unit-testable: what a model provider accepts; only a real provider shows it (`real-model.ts`).
 - A-37: not unit-testable: Restate's per-key queue; the repository's side, registering handlers as exclusive, is S-4's.
-- S-5, S-12, S-13, S-14, S-17, S-35: no real-server check: decided in the process by the driver and the session over the shared-core VM; the unit tests run that VM and play Restate's side of its wire, so what Restate would get is read there, and Restate decides nothing of it.
-- S-26: no real-server check: which scopes a `ctx.suspendable` pauses is the keep-alive count, in the process; its effect on Restate, a suspension, is S-25's, checked by `turns.ts` check 5.
-- S-38: no real-server check: Restate 1.8 negotiates V7 or V8 with this SDK (A-10), so no real server here offers a protocol below V7; the 400 of input that cannot be deserialized is the SDK's, unit-tested on the wire.
+- S-35: no real-server check: what the session does after the function settles (the other databases end, then the object's is saved) is decided in the process, and Restate sees only the commits; the unit tests run it over a store of their own.
 - T-1, T-3, T-4, T-5, T-9, T-10, T-17, T-18, T-19, T-20, T-27, T-31, T-35: no real-server check: decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself.
 - T-37: no real-server check: needs a view's session retired by a storage error, which a real server cannot be made to give a view on purpose; the unit test makes one by hand.
 - C-9, A-25: no real-server check: not written yet. pi's read inside `ask` follows the stored answer by a few microtasks, a window only the unit tests hold open; but a closure that waits after `ask` returns, with no scope open, holds the window open up to the inactivity timeout, so a check can be written.
@@ -1383,44 +1444,44 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 <!-- prettier-ignore -->
 | Id | Unit tests | Real-server checks | Not unit-testable | No real-server check |
 | --- | --- | --- | --- | --- |
-| S-1 | `sessions/test/semantics.test.ts` "a retry runs the function from its first line, with a new context, database and stop signal" | `concurrency.ts` "a retried attempt starts over, and reads what the one before committed"; `explicit-recovery.ts` "work outside working past the inactivity timeout is cut off, and the next attempt starts at once" |  |  |
-| S-2 | `sessions/test/semantics.test.ts` "a retry finds what earlier attempts committed, and gets none of their calls’ results: it makes the call again" | `concurrency.ts` "a retried attempt starts over, and reads what the one before committed"; `crash.ts` "the bank neither made nor lost money"; `explicit-recovery.ts` "work outside working past the inactivity timeout is cut off, and the next attempt starts at once" |  |  |
-| S-3 | `sessions/test/driver.test.ts` "the request names its target, and its signal aborts when the attempt ends"; `sessions/test/semantics.test.ts` "ctx.request.id is the start message’s invocation id, unchanged, on every attempt (this side)" | `turns.ts` "a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.request.id), asked once" |  |  |
-| S-4 | `sessions/test/semantics.test.ts` "a handler is registered as an exclusive handler of a virtual object, a view as a shared one (this side)" | `crash.ts` ": available …, sold …"; `turns.ts` "a second message sent while a turn runs is answered after it; the history holds both turns in order"; `turns.ts` "a history read while a turn runs answers at once (a view), without the running turn's answer"; `turns.ts` "a history read while a turn runs answers after the turn (a handler), with its answer" |  |  |
-| S-5 | `sessions/test/reader.test.ts` "refuses a write, which no attempt would keep"; `sessions/test/schema.test.ts` "reads a key never written as empty tables, in a shared handler, storing nothing"; `sessions/test/semantics.test.ts` "a view on a key never written reads the empty tables its schema makes, and stores nothing; a write through it fails with a TerminalError"; `sessions/test/session-object.test.ts` "a context has the key, the request, the database, calls, cancel, working and suspendable; a view no sends or working, and reads only"; `sessions/test/session-object.test.ts` "a view's write fails, rather than vanish" |  |  | decided in the process by the driver and the session over the shared-core VM; the unit tests run that VM and play Restate's side of its wire, so what Restate would get is read there, and Restate decides nothing of it. |
-| S-6 | `sessions/test/semantics.test.ts` "the object preloads the database head alone, and reads every other key lazily (this side)"; `sessions/test/semantics.test.ts` "a view reads the head its invocation started with, not one the handlers committed since (this side)"; `sessions/test/semantics.test.ts` "a view that reads after the handlers checkpointed past its head fails with "is gone", a storage error, retried" | `concurrency.ts` "a view reads the database as of its start: a commit made before its first read is not in it"; `crash.ts` ", read …: available …, out …"; `crash.ts` ": a view's two reads" |  |  |
-| S-7 | `sessions/test/semantics.test.ts` "an exclusive attempt opens its database as it starts; a view, and a database from database(), only on their first call"; `sessions/test/session-object.test.ts` "sends a crash left unmade go out as the next attempt starts, though it uses no database" | `crash.ts` "each transfer on both keys or neither" |  |  |
-| S-8 | `sessions/test/driver.test.ts` "heartbeats only inside working, whatever the attempt waits for"; `sessions/test/driver.test.ts` "closes a working scope whose work throws"; `sessions/test/semantics.test.ts` "the keep-alive count holds a database call that waits on Restate, and not one the session answers at once"; `sessions/test/stop.test.ts` "count while open, and tell the first one opening"; `sessions/test/suspendable.test.ts` "stops none of the scopes opened inside it: a call of the database there heartbeats while it waits on Restate" | `explicit-recovery.ts` "work in working past the inactivity timeout answers in one attempt: the heartbeat kept it alive"; `explicit-recovery.ts` "work in working beside an outstanding call answers in one attempt"; `turns.ts` "a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.request.id), asked once"; `turns.ts` "a tool's own work longer than the inactivity timeout runs once, in one attempt" |  |  |
-| S-9 | `sessions/test/driver.test.ts` "heartbeats only inside working, whatever the attempt waits for"; `sessions/test/driver.test.ts` "beats once the attempt was silent for an interval, though an earlier scope armed the timer, and never twice as long"; `sessions/test/driver.test.ts` "reads the heartbeat interval once, as the attempt starts"; `sessions/test/driver.test.ts` "beats after 20 s by default, also for a RESTATE_SESSIONS_HEARTBEAT that is no positive number, and twice that is under Restate’s default inactivity timeout"; `sessions/test/driver.test.ts` "opens a working scope right after writing without a heartbeat of its own" | `explicit-recovery.ts` "work in working past the inactivity timeout answers in one attempt: the heartbeat kept it alive"; `explicit-recovery.ts` "work in working beside an outstanding call answers in one attempt"; `turns.ts` "a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.request.id), asked once" |  |  |
-| S-10 | `sessions/test/driver.test.ts` "heartbeats only inside working, whatever the attempt waits for" | `explicit-recovery.ts` "work outside working past the inactivity timeout is cut off, and the next attempt starts at once"; `turns.ts` "without the keep-alive (NO_KEEPALIVE), the same request is cut off and made again" |  |  |
-| S-11 | `sessions/test/semantics.test.ts` "shut down with no completion pending, the attempt writes an error with retry delay 0, and nothing more (this side)"; `sessions/test/shutdown-cancel.test.ts` "suspends on the cancel signal too, while no cancellation has come"; `sessions/test/shutdown-cancel.test.ts` "suspends on the call alone once a cancellation came: waiting on it would resume at once" | `concurrency.ts` "a suspension resumes on the first of two pending operations"; `concurrency.ts` "Restate suspended no invocation on its cancel signal alone"; `explicit-recovery.ts` "work outside working past the inactivity timeout is cut off, and the next attempt starts at once"; `explicit-recovery.ts` "a wait on a call outside working suspends, and the next attempt starts when the call answers"; `turns.ts` "without the keep-alive (NO_KEEPALIVE), the same request is cut off and made again"; `turns.ts` "Restate suspended no invocation on its cancel signal alone" |  |  |
-| S-12 | `sessions/test/driver.test.ts` "the attempt Restate shuts down rejects everything still waiting"; `sessions/test/driver.test.ts` "the request names its target, and its signal aborts when the attempt ends"; `sessions/test/driver.test.ts` "a failed attempt writes an error and ends no invocation"; `sessions/test/handler.test.ts` "a handler that starts a call and returns leaves no unhandled rejection"; `sessions/test/semantics.test.ts` "at a shutdown the stop signal aborts before the request’s signal, all with the one error, and the response ends while the function still runs (this side)"; `sessions/test/semantics.test.ts` "after a retryable error was written, the stop signal and the request’s signal abort with AttemptFailed"; `sessions/test/semantics.test.ts` "after the function’s value was written, the stop signal and the request’s signal abort with AttemptShutDown"; `sessions/test/working-signal.test.ts` "aborts with the attempt’s end when Restate shuts the attempt down: nothing more is stored, nothing is answered" |  |  | decided in the process by the driver and the session over the shared-core VM; the unit tests run that VM and play Restate's side of its wire, so what Restate would get is read there, and Restate decides nothing of it. |
-| S-13 | `sessions/test/semantics.test.ts` "after the attempt’s end, ctx.send and ctx.cancel are dropped without an error, ctx.rpc rejects, and the return value writes nothing" |  |  | decided in the process by the driver and the session over the shared-core VM; the unit tests run that VM and play Restate's side of its wire, so what Restate would get is read there, and Restate decides nothing of it. |
-| S-14 | `sessions/test/handler.test.ts` "a read the attempt’s end fails as the session opens fails with AttemptShutDown"; `sessions/test/handler.test.ts` "a read the attempt’s end fails in a statement fails with AttemptShutDown"; `sessions/test/handler.test.ts` "a database opened after the attempt’s end fails with AttemptShutDown"; `sessions/test/semantics.test.ts` "after the attempt’s end, the first call on its open session fails with a plain Error, and the next with AttemptShutDown"; `sessions/test/transaction-cancel.test.ts` "4b: the commit's wait fails with AttemptShutDown, as a call's await does" |  |  | decided in the process by the driver and the session over the shared-core VM; the unit tests run that VM and play Restate's side of its wire, so what Restate would get is read there, and Restate decides nothing of it. |
-| S-15 | `sessions/test/stop.test.ts` "opened after the attempt’s end, has its signal aborted already, with the end"; `sessions/test/stop.test.ts` "a stoppable one takes the cancellation, and its signal aborts only while it is open"; `sessions/test/stop.test.ts` "the stop signal aborts once: after a cancellation the attempt’s end leaves its reason; ctx.stoppable hands that signal, which aborts after its function settled, where a released scope’s signal does not"; `sessions/test/working-signal.test.ts` "aborts at a cancellation; a stop is stored, and the failing handler ends as cancelled"; `sessions/test/working-signal.test.ts` "is aborted already for work that starts while a cancellation is owed: a retry of a cancelled invocation"; `sessions/test/working-signal.test.ts` "aborts with the attempt’s end when Restate shuts the attempt down: nothing more is stored, nothing is answered" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once" |  |  |
-| S-16 | `sessions/test/driver.test.ts` "takes the cancel signal in at a tick, and nothing suspends on it"; `sessions/test/driver.test.ts` "takes one cancellation per attempt: a call made after it was delivered is neither failed nor cancelled at later ticks"; `sessions/test/handler.test.ts` "a retry of a cancelled invocation fails its first call, and works after it" | `concurrency.ts` "a cancellation reaches every pending operation" |  |  |
-| S-17 | `sessions/test/driver.test.ts` "an explicit cancellation only aborts the stop signal, leaving the handler to stop its own work"; `sessions/test/working-signal.test.ts` "with explicitCancellation, aborts at a cancellation and does nothing else: the writes land, the handler’s end is its own"; `sessions/test/working-signal.test.ts` "with explicitCancellation, carries nothing to the next call: a write after keep-alive work lands"; `sessions/test/working-signal.test.ts` "with explicitCancellation, fails no await and cancels no call: a call in flight answers" |  |  | decided in the process by the driver and the session over the shared-core VM; the unit tests run that VM and play Restate's side of its wire, so what Restate would get is read there, and Restate decides nothing of it. |
-| S-18 | `sessions/test/driver.test.ts` "an implicit cancellation fails what waits on Restate, and cancels the calls in flight"; `sessions/test/driver.test.ts` "cancels a call whose invocation id arrives only after the cancellation: the id still settles, the result rejects"; `sessions/test/stop.test.ts` "a stoppable one takes the cancellation, and its signal aborts only while it is open"; `sessions/test/stop.test.ts` "a stoppable one a suspendable paused still takes the cancellation: delivered, not owed"; `sessions/test/working-signal.test.ts` "aborts at a cancellation; a stop is stored, and the failing handler ends as cancelled"; `sessions/test/working-signal.test.ts` "lets a handler that answers once it stopped answer: the cancellation was delivered"; `sessions/test/working-signal.test.ts` "reached by an await of Restate’s: a call in flight"; `sessions/test/working-signal.test.ts` "reached by a call it does not await: its next call of the database is then not failed" | `concurrency.ts` "a cancellation reaches every pending operation"; `turns.ts` "cancelled during a tool's call: ends cancelled at once, the callee cancelled, no request answered after; the next message is one request" |  |  |
-| S-19 | `sessions/test/cancellation.test.ts` "an owed one fails the next call of a database from database() before it asks the store anything; the call after works"; `sessions/test/cancellation.test.ts` "an owed one fails a schema ensure before it asks the store anything; the ensure after applies it"; `sessions/test/driver.test.ts` "a carried cancellation fails a new call before the call goes out"; `sessions/test/handler.test.ts` "a cancellation that lands on a commit in flight is delivered once, to the await after it"; `sessions/test/handler.test.ts` "a read that asks Restate nothing sees a carried cancellation too, once"; `sessions/test/handler.test.ts` "a carried cancellation fails the next call of the database before it writes or sends anything"; `sessions/test/handler.test.ts` "a retry's carried cancellation fails the call's result, not the id it makes first"; `sessions/test/transaction-cancel.test.ts` "3: a carried cancellation refuses the transaction before it begins; the next one commits"; `sessions/test/transaction-cancel.test.ts` "5b: a body that throws, with the signal carried into it: refused before it begins, and nothing else fails"; `sessions/test/working-signal.test.ts` "is aborted already for work that starts while a cancellation is owed: a retry of a cancelled invocation"; `sessions/test/working-signal.test.ts` "runs to its end, and is still cancelled: the next call fails with the cancellation"; `sessions/test/working-signal.test.ts` "reached by a call of its database" | `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it"; `turns.ts` "cancelled while it waits 8 s for a retry: Restate acts on the cancellation once the retry is due, and that attempt starts with it owed: its first database call ends it cancelled, the model never asked" |  |  |
-| S-20 | `sessions/test/handler.test.ts` "a cancellation does not fail a commit already under way: its head is out, and it lands"; `sessions/test/handler.test.ts` "a cancellation that lands on a commit in flight is delivered once, to the await after it"; `sessions/test/handler.test.ts` "a retry's carried cancellation fails the call's result, not the id it makes first"; `sessions/test/handler.test.ts` "a send does not swallow the cancellation the call after it is owed"; `sessions/test/transaction-cancel.test.ts` "2: the body awaits a call when the signal comes: the call is cancelled, and the transaction rolls back"; `sessions/test/transaction-cancel.test.ts` "2b: the body catches the cancellation and goes on: the transaction commits, with its send"; `sessions/test/working-signal.test.ts` "not by a send or a cancel of its own while the cancellation is owed: the next call of the database takes it" | `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it" |  |  |
-| S-21 | `sessions/test/handler.test.ts` "once the attempt is shut down, a carried cancellation is not delivered: the attempt is over"; `sessions/test/handler.test.ts` "a retry of a cancelled invocation fails its first call, and works after it"; `sessions/test/handler.test.ts` "a retry's carried cancellation fails the call's result, not the id it makes first"; `sessions/test/working-signal.test.ts` "is aborted already for work that starts while a cancellation is owed: a retry of a cancelled invocation"; `sessions/test/working-signal.test.ts` "reached in the attempt after a suspension: its first call of the database" | `turns.ts` "cancelled while suspended on a tool's call: ends cancelled; the callee runs on to its end (a known limit)"; `turns.ts` "cancelled while it waits 8 s for a retry: Restate acts on the cancellation once the retry is due, and that attempt starts with it owed: its first database call ends it cancelled, the model never asked" |  |  |
-| S-22 | `sessions/test/working-signal.test.ts` "aborts at a cancellation; a stop is stored, and the failing handler ends as cancelled"; `sessions/test/working-signal.test.ts` "lets a handler that answers once it stopped answer: the cancellation was delivered"; `sessions/test/working-signal.test.ts` "reached by a call of its database"; `sessions/test/working-signal.test.ts` "reached by an await of Restate’s: a call in flight"; `sessions/test/working-signal.test.ts` "but not one that failed before the cancellation arrived, though its stoppable work was still open"; `sessions/test/working-signal.test.ts` "reached in the attempt after a suspension: its first call of the database" | `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both" |  |  |
-| S-23 | `sessions/test/driver.test.ts` "cancels the calls it made, by the ids Restate gave them"; `sessions/test/driver.test.ts` "does not cancel a call that already answered"; `sessions/test/driver.test.ts` "cancels a call whose invocation id arrives only after the cancellation: the id still settles, the result rejects"; `sessions/test/driver.test.ts` "takes one cancellation per attempt: a call made after it was delivered is neither failed nor cancelled at later ticks"; `sessions/test/transaction-cancel.test.ts` "2: the body awaits a call when the signal comes: the call is cancelled, and the transaction rolls back"; `sessions/test/working-signal.test.ts` "reached by an await of Restate’s: a call in flight"; `sessions/test/working-signal.test.ts` "reached by a call it does not await: its next call of the database is then not failed" | `turns.ts` "cancelled during a tool's call: ends cancelled at once, the callee cancelled, no request answered after; the next message is one request" |  |  |
-| S-24 | `sessions/test/shutdown-cancel.test.ts` "suspends on the cancel signal too, while no cancellation has come"; `sessions/test/shutdown-cancel.test.ts` "suspends on the call alone once a cancellation came: waiting on it would resume at once"; `sessions/test/working-signal.test.ts` "reached in the attempt after a suspension: its first call of the database" | `concurrency.ts` "Restate suspended no invocation on its cancel signal alone"; `turns.ts` "cancelled while suspended on a tool's call: ends cancelled; the callee runs on to its end (a known limit)"; `turns.ts` "Restate suspended no invocation on its cancel signal alone" |  |  |
-| S-25 | `sessions/test/stop.test.ts` "a pinned one counts on through a suspendable inside it, where a plain one stops counting"; `sessions/test/suspendable.test.ts` "stops the scope around it heartbeating while it runs, and the scope heartbeats again after"; `sessions/test/suspendable.test.ts` "leaves the attempt alive while another scope works beside it"; `sessions/test/suspendable.test.ts` "does not stop a scope opened as one it does not stop" | `concurrency.ts` "a suspension resumes on the first of two pending operations"; `explicit-recovery.ts` "a wait on a call outside working suspends, and the next attempt starts when the call answers"; `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, resumed when it answers, one call, the model not asked again" |  |  |
-| S-26 | `sessions/test/stop.test.ts` "closed while a suspendable inside is pending, count neither twice down nor up again when it settles"; `sessions/test/stop.test.ts` "a pinned one counts on through a suspendable inside it, where a plain one stops counting"; `sessions/test/stop.test.ts` "a stoppable one a suspendable paused still takes the cancellation: delivered, not owed"; `sessions/test/stop.test.ts` "one opened by openScope is in no async context: without a locator, a suspendable pauses nothing"; `sessions/test/suspendable.test.ts` "stops the scope around it heartbeating while it runs, and the scope heartbeats again after"; `sessions/test/suspendable.test.ts` "two at once in one scope: the scope counts again only once both have settled"; `sessions/test/suspendable.test.ts` "leaves the attempt alive while another scope works beside it"; `sessions/test/suspendable.test.ts` "does nothing outside any scope: a scope beside it, which does not enclose it, heartbeats"; `sessions/test/suspendable.test.ts` "just runs its function outside any scope: the attempt is silent, and the call answers"; `sessions/test/suspendable.test.ts` "stops none of the scopes opened inside it: a ctx.working there heartbeats"; `sessions/test/suspendable.test.ts` "stops none of the scopes opened inside it: a call of the database there heartbeats while it waits on Restate"; `sessions/test/suspendable.test.ts` "does not stop a scope opened as one it does not stop"; `sessions/test/suspendable.test.ts` "leaves cancellation as it is: the stoppable scope it stopped gets its signal, and the handler ends as cancelled" |  |  | which scopes a `ctx.suspendable` pauses is the keep-alive count, in the process; its effect on Restate, a suspension, is S-25's, checked by `turns.ts` check 5. |
-| S-27 | `sessions/test/driver.test.ts` "heartbeats only inside working, whatever the attempt waits for"; `sessions/test/suspendable.test.ts` "just runs its function outside any scope: the attempt is silent, and the call answers" | `explicit-recovery.ts` "a wait on a call outside working suspends, and the next attempt starts when the call answers"; `turns.ts` "a tool's call outlasting the inactivity timeout, not in ctx.suspendable: running meanwhile, one call, one attempt"; `turns.ts` "a tool's call in ctx.suspendable: still running meanwhile (the turn's scope open), one call, one attempt" |  |  |
-| S-28 | `sessions/test/saga.test.ts` "h: shut down while reserve is outstanding: no compensation, and the next attempt resumes with the same key" | `concurrency.ts` "a suspension resumes on the first of two pending operations"; `crash.ts` "reserve invocations"; `explicit-recovery.ts` "a wait on a call outside working suspends, and the next attempt starts when the call answers"; `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, resumed when it answers, one call, the model not asked again" |  |  |
-| S-29 | `sessions/test/saga.test.ts` "h: shut down while reserve is outstanding: no compensation, and the next attempt resumes with the same key"; `sessions/test/semantics.test.ts` "ctx.rpc passes its idempotency key to the VM unchanged, one keyed client’s on each call, and makes up none, on every attempt (this side)"; `sessions/test/session-object.test.ts` "calls: typed, with options with the target; and literal" | `crash.ts` "reserve invocations"; `turns.ts` "two calls through one client with one idempotency key, the second's input another: one invocation of the callee, and the second gets the first's answer" |  |  |
-| S-30 | `sessions/test/handler.test.ts` "a send takes a Duration delay, not only milliseconds"; `sessions/test/semantics.test.ts` "after the attempt’s end, ctx.send and ctx.cancel are dropped without an error, ctx.rpc rejects, and the return value writes nothing"; `sessions/test/semantics.test.ts` "ctx.send is made at once on every attempt that reaches it, with its key unchanged; a negative delay is not refused (this side)" | `crash.ts` "each transfer on both keys or neither" |  |  |
-| S-31 | `sessions/test/semantics.test.ts` "tx.send is written after the commit’s head write and before the commit that empties the outbox, keyed by its transaction (this side)"; `sessions/test/semantics.test.ts` "tx.send is made before the commit waits for its ack: out while the transaction has not resolved"; `sessions/test/session-object.test.ts` "a handler commits, and its transaction sends once it committed"; `sessions/test/session-object.test.ts` "a transaction that rolls back sends nothing"; `sessions/test/transaction.test.ts` "sends once the transaction commits, each with a key of the transaction"; `sessions/test/transaction.test.ts` "sends nothing for a transaction rolled back"; `sessions/test/transaction.test.ts` "empties the outbox as soon as the sends are made, before the handler ends"; `sessions/test/transaction.test.ts` "a send made again after a crash waits for what remains of its delay, counted from the body’s end: not from tx.send, nor from the commit"; `sessions/test/transaction.test.ts` "a send its commit makes carries its delay unchanged: counted from when the commit makes it, not from the body’s end" | `concurrency.ts` "a transaction's sends reach their target"; `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it"; `crash.ts` "each transfer on both keys or neither" |  |  |
-| S-32 | `sessions/test/cancellation.test.ts` "leaves the outbox empty when the handler catches it and returns"; `sessions/test/cancellation.test.ts` "fails its first call, and makes the sends a crash left unmade as it ends"; `sessions/test/session-object.test.ts` "sends a crash left unmade go out as the next attempt starts, though it uses no database"; `sessions/test/transaction.test.ts` "sends again, with the same keys, what a crash after the commit lost"; `sessions/test/transaction.test.ts` "makes the sends of a commit that a cancellation interrupted, as the handler ends with the CancelledError"; `sessions/test/transaction.test.ts` "empties the outbox it sent again as it opens, before the handler ends"; `sessions/test/transaction.test.ts` "a send made again after a crash waits for what remains of its delay, counted from the body’s end: not from tx.send, nor from the commit"; `sessions/test/transaction.test.ts` "refuses a send in a transaction of a database from database(), with a TerminalError"; `sessions/test/transaction.test.ts` "refuses a send after the body" | `crash.ts` "each transfer on both keys or neither" |  |  |
-| S-33 | `sessions/test/driver.test.ts` "ends the handler with its terminal failure, and a code past the protocol’s as 500"; `sessions/test/driver.test.ts` "a failed attempt writes an error and ends no invocation"; `sessions/test/handler.test.ts` "a RetryableError fails the attempt with its retry delay, given as milliseconds or as a Duration"; `sessions/test/semantics.test.ts` "after a retryable error was written, the stop signal and the request’s signal abort with AttemptFailed"; `sessions/test/semantics.test.ts` "asTerminalError maps an error to the TerminalError it returns, a plain Error it returns to a TerminalError of code 500, and leaves the rest retryable"; `sessions/test/semantics.test.ts` "a retry delay is cut to whole milliseconds: 1234.6 is sent as 1234 (this side)" | `concurrency.ts` "a retried attempt starts over, and reads what the one before committed"; `concurrency.ts` "an SQL error that the handler fails with is terminal" |  |  |
-| S-34 | `sessions/test/errors.test.ts` "an SQL error of ctx.db is terminal, and the session goes on"; `sessions/test/errors.test.ts` "neither the package’s entry nor its internal entry exports SqlError"; `sessions/test/errors.test.ts` "an SQL error whose text names the attempt’s end is an SQL error all the same"; `sessions/test/errors.test.ts` "rows with a column named twice are terminal, in a handler and in a body"; `sessions/test/errors.test.ts` "an SQL error inside a transaction is terminal there, and the body's rethrowing it rolls back"; `sessions/test/errors.test.ts` "the body's own error passes as it is, and is retried"; `sessions/test/errors.test.ts` "a call to ctx.db, or a nested transaction, from inside a body is terminal"; `sessions/test/errors.test.ts` "a parameter the session cannot bind is terminal"; `sessions/test/errors.test.ts` "a statement that ends the transaction of a body is terminal, though it ends the session"; `sessions/test/errors.test.ts` "a transaction the handler left open is terminal: the failed save fails a handler that returned"; `sessions/test/errors.test.ts` "a storage error ends the session, and is retried"; `sessions/test/session-object.test.ts` "a view's write fails, rather than vanish" | `concurrency.ts` "a call to ctx.db inside a transaction is refused, with a terminal error"; `concurrency.ts` "an SQL error that the handler fails with is terminal" |  |  |
-| S-35 | `sessions/test/errors.test.ts` "a transaction the handler left open is terminal: the failed save fails a handler that returned"; `sessions/test/errors.test.ts` "the handler’s own error wins over a failed save"; `sessions/test/errors.test.ts` "a failed end of a database from database() fails a handler that returned" |  |  | decided in the process by the driver and the session over the shared-core VM; the unit tests run that VM and play Restate's side of its wire, so what Restate would get is read there, and Restate decides nothing of it. |
-| S-36 | `sessions/test/semantics.test.ts` "after the attempt’s end, ctx.send and ctx.cancel are dropped without an error, ctx.rpc rejects, and the return value writes nothing"; `sessions/test/semantics.test.ts` "ctx.cancel issues the cancellation at once by id, also of an id that only starts with inv, and throws a TerminalError for one that does not (this side)"; `sessions/test/session-object.test.ts` "a view cancels an invocation by its id; one that is no id fails for good"; `sessions/test/working-signal.test.ts` "not by a send or a cancel of its own while the cancellation is owed: the next call of the database takes it" | `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it" |  |  |
+| S-1 |  | `concurrency.ts` "a retried attempt starts over, and reads what the one before committed"; `explicit-recovery.ts` "work outside working past the inactivity timeout is cut off, and the next attempt starts at once"; `test/protocol.test.ts` "a restarted attempt runs the handler again from what is stored"; `test/semantics.test.ts` "a retry runs from the first line with a new context and database, finds what was committed, and makes the call again" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-2 |  | `concurrency.ts` "a retried attempt starts over, and reads what the one before committed"; `crash.ts` "the bank neither made nor lost money"; `explicit-recovery.ts` "work outside working past the inactivity timeout is cut off, and the next attempt starts at once"; `test/protocol.test.ts` "runs a handler, commits its database and its send as one atomic group, and answers"; `test/semantics.test.ts` "a retry runs from the first line with a new context and database, finds what was committed, and makes the call again" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-3 |  | `turns.ts` "a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.request.id), asked once"; `test/semantics.test.ts` "a retry runs from the first line with a new context and database, finds what was committed, and makes the call again" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-4 | `sessions/test/semantics.test.ts` "a handler is registered as an exclusive handler of a virtual object, a view as a shared one, both on the explicit recovery protocol" | `crash.ts` ": available …, sold …"; `turns.ts` "a second message sent while a turn runs is answered after it; the history holds both turns in order"; `turns.ts` "a history read while a turn runs answers at once (a view), without the running turn's answer"; `turns.ts` "a history read while a turn runs answers after the turn (a handler), with its answer"; `test/endpoint.test.ts` "declares the session objects on the explicit recovery protocol, and the SDK keeps its journaled services" |  |  |
+| S-5 | `sessions/test/reader.test.ts` "refuses a write, which no attempt would keep"; `sessions/test/schema.test.ts` "reads a key never written as empty tables, in a shared handler, storing nothing"; `sessions/test/session-object.test.ts` "a context has the key, the request, the database, calls, cancel, working, stoppable, suspendable and span; a view no sends, working or span, and reads only"; `sessions/test/session-object.test.ts` "a view's write fails, rather than vanish" | `test/semantics.test.ts` "a view reads empty tables on a key never written, and a write through it fails with a TerminalError" |  |  |
+| S-6 | `sessions/test/semantics.test.ts` "the object preloads the database head alone, and reads every other key lazily" | `concurrency.ts` "a view reads the database as of its start: a commit made before its first read is not in it"; `crash.ts` ", read …: available …, out …"; `crash.ts` ": a view's two reads" |  |  |
+| S-7 | `sessions/test/semantics.test.ts` "an exclusive attempt opens its database as it starts; a view, and a database from database(), only on their first call" | `crash.ts` "each transfer on both keys or neither" |  |  |
+| S-8 | `sessions/test/stop.test.ts` "count while open, and tell the first one opening" | `explicit-recovery.ts` "work in working past the inactivity timeout answers in one attempt: the heartbeat kept it alive"; `explicit-recovery.ts` "work in working beside an outstanding call answers in one attempt"; `turns.ts` "a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.request.id), asked once"; `turns.ts` "a tool's own work longer than the inactivity timeout runs once, in one attempt"; `test/semantics.test.ts` "work in ctx.working longer than the timeout answers in one attempt; outside it, the attempt is shut down and restarted" |  |  |
+| S-9 | `sessions/test/semantics.test.ts` "is a third of the handler’s inactivity timeout, else its object’s, else of a minute"; `sessions/test/semantics.test.ts` "RESTATE_SESSIONS_HEARTBEAT overrides it when it is a positive number, and only then" | `explicit-recovery.ts` "work in working past the inactivity timeout answers in one attempt: the heartbeat kept it alive"; `explicit-recovery.ts` "work in working beside an outstanding call answers in one attempt"; `turns.ts` "a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.request.id), asked once"; `test/semantics.test.ts` "work in ctx.working longer than the timeout answers in one attempt; outside it, the attempt is shut down and restarted" |  |  |
+| S-10 |  | `explicit-recovery.ts` "work outside working past the inactivity timeout is cut off, and the next attempt starts at once"; `turns.ts` "without the keep-alive (NO_KEEPALIVE), the same request is cut off and made again"; `test/semantics.test.ts` "work in ctx.working longer than the timeout answers in one attempt; outside it, the attempt is shut down and restarted" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-11 |  | `concurrency.ts` "a suspension resumes on the first of two pending operations"; `concurrency.ts` "Restate suspended no invocation on its cancel signal alone"; `explicit-recovery.ts` "work outside working past the inactivity timeout is cut off, and the next attempt starts at once"; `explicit-recovery.ts` "a wait on a call outside working suspends, and the next attempt starts when the call answers"; `turns.ts` "without the keep-alive (NO_KEEPALIVE), the same request is cut off and made again"; `turns.ts` "Restate suspended no invocation on its cancel signal alone"; `test/protocol.test.ts` "a call that outlives its attempt is answered to the next one, by its idempotency key"; `test/protocol.test.ts` "a restarted attempt runs the handler again from what is stored"; `test/semantics.test.ts` "the same call inside ctx.suspendable suspends; the answer starts the next attempt, which reaches it by its key"; `test/semantics.test.ts` "silent with a call it does not await still outstanding, the attempt is shut down and suspends; the result wakes the invocation" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-12 |  | `test/protocol.test.ts` "a SIGTERM ends the attempt with an unasked shutdown, and Restate restarts it at once"; `test/semantics.test.ts` "at a shutdown the stop signal aborts before the request’s signal, with the one error; afterwards rpc rejects with it, a send is dropped, a new scope is aborted, and the database is closed" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-13 |  | `test/semantics.test.ts` "at a shutdown the stop signal aborts before the request’s signal, with the one error; afterwards rpc rejects with it, a send is dropped, a new scope is aborted, and the database is closed" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-14 |  | `test/semantics.test.ts` "at a shutdown the stop signal aborts before the request’s signal, with the one error; afterwards rpc rejects with it, a send is dropped, a new scope is aborted, and the database is closed" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-15 | `sessions/test/stop.test.ts` "opened after the attempt’s end, has its signal aborted already, with the end"; `sessions/test/stop.test.ts` "a stoppable one takes the cancellation, and its signal aborts only while it is open"; `sessions/test/stop.test.ts` "the stop signal aborts once: after a cancellation the attempt’s end leaves its reason; ctx.stoppable hands that signal, which aborts after its function settled, where a released scope’s signal does not" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once"; `test/semantics.test.ts` "at a shutdown the stop signal aborts before the request’s signal, with the one error; afterwards rpc rejects with it, a send is dropped, a new scope is aborted, and the database is closed"; `test/semantics.test.ts` "the stop signal aborts with the CancelledError; the stop is stored, and a handler that then fails ends as cancelled" |  |  |
+| S-16 |  | `concurrency.ts` "a cancellation reaches every pending operation"; `test/protocol.test.ts` "a suspended invocation wakes on its cancellation, and the next attempt knows it from the start" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-17 |  | `test/semantics.test.ts` "with explicitCancellation the signal aborts and nothing else: the write and the call after it land, and the handler answers" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-18 | `sessions/test/stop.test.ts` "a stoppable one takes the cancellation, and its signal aborts only while it is open"; `sessions/test/stop.test.ts` "a stoppable one a suspendable paused still takes the cancellation: delivered, not owed" | `concurrency.ts` "a cancellation reaches every pending operation"; `turns.ts` "cancelled during a tool's call: ends cancelled at once, the callee cancelled, no request answered after; the next message is one request"; `test/protocol.test.ts` "a cancellation cancels the call under way and fails its await"; `test/saga.test.ts` "b: cancelled while reserve is pending: reserve is cancelled, released, and the invocation ends cancelled"; `test/semantics.test.ts` "the stop signal aborts with the CancelledError; the stop is stored, and a handler that then fails ends as cancelled"; `test/semantics.test.ts` "a handler that answers once its stoppable work stopped answers: the cancellation was delivered"; `test/semantics.test.ts` "a call the handler does not await takes the cancellation, and is cancelled: the next database call is not failed" |  |  |
+| S-19 | `sessions/test/cancellation.test.ts` "an owed one fails the next call of a database from database() before it asks the store anything; the call after works"; `sessions/test/cancellation.test.ts` "an owed one fails a schema ensure before it asks the store anything; the ensure after applies it" | `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it"; `turns.ts` "cancelled while it waits 8 s for a retry: Restate acts on the cancellation once the retry is due, and that attempt starts with it owed: its first database call ends it cancelled, the model never asked"; `test/saga.test.ts` "e: cancelled while working outside Restate: the next ctx.db call is refused, and it compensates from `started`"; `test/semantics.test.ts` "work in ctx.working runs to its end; the next database call fails with the CancelledError, the one after works, and the handler answers"; `test/semantics.test.ts` "a handler that fails after the cancellation reached it ends as cancelled, whatever it threw"; `test/transaction-cancel.test.ts` "3: a carried cancellation refuses the transaction before it begins; the next one commits"; `test/transaction-cancel.test.ts` "5b: a body that throws, with the signal carried into it: refused before it begins, and nothing else fails" |  |  |
+| S-20 |  | `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it"; `test/semantics.test.ts` "a send does not take an owed cancellation: the database call after it does"; `test/transaction-cancel.test.ts` "2: the body awaits a call when the signal comes: the call is cancelled, and the transaction rolls back"; `test/transaction-cancel.test.ts` "2b: the body catches the cancellation and goes on: the transaction commits, with its send" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-21 |  | `turns.ts` "cancelled while suspended on a tool's call: ends cancelled; the callee runs on to its end (a known limit)"; `turns.ts` "cancelled while it waits 8 s for a retry: Restate acts on the cancellation once the retry is due, and that attempt starts with it owed: its first database call ends it cancelled, the model never asked"; `test/protocol.test.ts` "a suspended invocation wakes on its cancellation, and the next attempt knows it from the start"; `test/saga.test.ts` "f: suspended in the middle of compensating: the next attempt, cancelled from its start, finishes it with the same keys"; `test/transaction-cancel.test.ts` "3: a carried cancellation refuses the transaction before it begins; the next one commits" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-22 | `sessions/test/semantics.test.ts` "once a cancellation was delivered, a handler that fails ends with a CancelledError, whatever it threw; one that returns answers" | `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both"; `test/semantics.test.ts` "the stop signal aborts with the CancelledError; the stop is stored, and a handler that then fails ends as cancelled"; `test/semantics.test.ts` "a handler that answers once its stoppable work stopped answers: the cancellation was delivered"; `test/semantics.test.ts` "work in ctx.working runs to its end; the next database call fails with the CancelledError, the one after works, and the handler answers"; `test/semantics.test.ts` "a handler that fails after the cancellation reached it ends as cancelled, whatever it threw" |  |  |
+| S-23 |  | `turns.ts` "cancelled during a tool's call: ends cancelled at once, the callee cancelled, no request answered after; the next message is one request"; `test/protocol.test.ts` "a cancellation cancels the call under way and fails its await"; `test/saga.test.ts` "b: cancelled while reserve is pending: reserve is cancelled, released, and the invocation ends cancelled"; `test/semantics.test.ts` "a call the handler does not await takes the cancellation, and is cancelled: the next database call is not failed"; `test/transaction-cancel.test.ts` "2: the body awaits a call when the signal comes: the call is cancelled, and the transaction rolls back" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-24 |  | `concurrency.ts` "Restate suspended no invocation on its cancel signal alone"; `turns.ts` "cancelled while suspended on a tool's call: ends cancelled; the callee runs on to its end (a known limit)"; `turns.ts` "Restate suspended no invocation on its cancel signal alone"; `test/protocol.test.ts` "a suspended invocation wakes on its cancellation, and the next attempt knows it from the start"; `test/saga.test.ts` "f: suspended in the middle of compensating: the next attempt, cancelled from its start, finishes it with the same keys"; `test/semantics.test.ts` "an invocation suspended by an attempt that knew of the cancellation stays suspended until a result its attempt waited for arrives" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-25 | `sessions/test/stop.test.ts` "a pinned one counts on through a suspendable inside it, where a plain one stops counting" | `concurrency.ts` "a suspension resumes on the first of two pending operations"; `explicit-recovery.ts` "a wait on a call outside working suspends, and the next attempt starts when the call answers"; `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, resumed when it answers, one call, the model not asked again"; `test/semantics.test.ts` "ctx.suspendable pauses an openScope scope only when a locator finds it, and never a pinned one"; `test/semantics.test.ts` "the same call inside ctx.suspendable suspends; the answer starts the next attempt, which reaches it by its key"; `test/semantics.test.ts` "silent with a call it does not await still outstanding, the attempt is shut down and suspends; the result wakes the invocation" |  |  |
+| S-26 | `sessions/test/stop.test.ts` "closed while a suspendable inside is pending, count neither twice down nor up again when it settles"; `sessions/test/stop.test.ts` "a pinned one counts on through a suspendable inside it, where a plain one stops counting"; `sessions/test/stop.test.ts` "a stoppable one a suspendable paused still takes the cancellation: delivered, not owed"; `sessions/test/stop.test.ts` "one opened by openScope is in no async context: without a locator, a suspendable pauses nothing" | `test/semantics.test.ts` "ctx.suspendable pauses an openScope scope only when a locator finds it, and never a pinned one"; `test/semantics.test.ts` "a scope opened inside ctx.suspendable keeps the attempt alive"; `test/semantics.test.ts` "the same call inside ctx.suspendable suspends; the answer starts the next attempt, which reaches it by its key" |  |  |
+| S-27 |  | `explicit-recovery.ts` "a wait on a call outside working suspends, and the next attempt starts when the call answers"; `turns.ts` "a tool's call outlasting the inactivity timeout, not in ctx.suspendable: running meanwhile, one call, one attempt"; `turns.ts` "a tool's call in ctx.suspendable: still running meanwhile (the turn's scope open), one call, one attempt"; `test/protocol.test.ts` "a call that outlives its attempt is answered to the next one, by its idempotency key"; `test/semantics.test.ts` "a call awaited inside ctx.working is kept alive past the timeout, and answers to the same attempt"; `test/semantics.test.ts` "the same call inside ctx.suspendable suspends; the answer starts the next attempt, which reaches it by its key" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-28 |  | `concurrency.ts` "a suspension resumes on the first of two pending operations"; `crash.ts` "reserve invocations"; `explicit-recovery.ts` "a wait on a call outside working suspends, and the next attempt starts when the call answers"; `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, resumed when it answers, one call, the model not asked again"; `test/protocol.test.ts` "a call that outlives its attempt is answered to the next one, by its idempotency key"; `test/protocol.test.ts` "a signal read suspends the invocation, the signal wakes it, and a signal sent by another invocation does too"; `test/saga.test.ts` "h: shut down while reserve is outstanding: no compensation, and the next attempt resumes with the same key"; `test/semantics.test.ts` "the same call inside ctx.suspendable suspends; the answer starts the next attempt, which reaches it by its key" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-29 | `sessions/test/session-object.test.ts` "calls: typed, with options with the target; and literal" | `crash.ts` "reserve invocations"; `turns.ts` "two calls through one client with one idempotency key, the second's input another: one invocation of the callee, and the second gets the first's answer"; `test/protocol.test.ts` "a call that outlives its attempt is answered to the next one, by its idempotency key"; `test/saga.test.ts` "h: shut down while reserve is outstanding: no compensation, and the next attempt resumes with the same key" |  |  |
+| S-30 |  | `crash.ts` "each transfer on both keys or neither"; `test/semantics.test.ts` "a send Restate would refuse throws a TerminalError of code 400 at once" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-31 | `sessions/test/session-object.test.ts` "a handler commits, and its transaction sends once it committed"; `sessions/test/session-object.test.ts` "a transaction that rolls back sends nothing"; `sessions/test/transaction.test.ts` "sends once the transaction commits, with no key of its own making, and keeps no table or record of them"; `sessions/test/transaction.test.ts` "sends nothing for a transaction rolled back"; `sessions/test/transaction.test.ts` "a send its commit makes carries its delay unchanged: counted from when the commit makes it, not from the body’s end" | `concurrency.ts` "a transaction's sends reach their target"; `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it"; `crash.ts` "each transfer on both keys or neither"; `test/protocol.test.ts` "runs a handler, commits its database and its send as one atomic group, and answers"; `test/protocol.test.ts` "a transaction that writes nothing sends in a group of its own"; `test/protocol.test.ts` "a send Restate would refuse fails its commit with a TerminalError, and the attempt goes on" |  |  |
+| S-32 | `sessions/test/transaction.test.ts` "makes them once: an attempt that resumes after them makes them no more"; `sessions/test/transaction.test.ts` "refuses a send in a transaction of a database from database(), with a TerminalError"; `sessions/test/transaction.test.ts` "refuses a send after the body" | `crash.ts` "each transfer on both keys or neither" |  |  |
+| S-33 |  | `concurrency.ts` "a retried attempt starts over, and reads what the one before committed"; `concurrency.ts` "an SQL error that the handler fails with is terminal"; `test/semantics.test.ts` "a retryable error with a retry delay fails the attempt, and Restate retries it"; `test/semantics.test.ts` "a TerminalError whose code the protocol cannot carry ends the invocation with 500" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without the VM, so these are checked against the runtime image (`test/*.test.ts`). |  |
+| S-34 | `sessions/test/errors.test.ts` "an SQL error of ctx.db is terminal, and the session goes on"; `sessions/test/errors.test.ts` "neither the package’s entry nor its internal entry exports SqlError"; `sessions/test/errors.test.ts` "an SQL error whose text names the attempt’s end is an SQL error all the same"; `sessions/test/errors.test.ts` "rows with a column named twice are terminal, in a handler and in a body"; `sessions/test/errors.test.ts` "an SQL error inside a transaction is terminal there, and the body's rethrowing it rolls back"; `sessions/test/errors.test.ts` "the body's own error passes as it is, and is retried"; `sessions/test/errors.test.ts` "a call to ctx.db, or a nested transaction, from inside a body is terminal"; `sessions/test/errors.test.ts` "a parameter the session cannot bind is terminal"; `sessions/test/errors.test.ts` "a statement that ends the transaction of a body is terminal, though it ends the session"; `sessions/test/errors.test.ts` "a transaction the handler left open is terminal: the failed save fails a handler that returned"; `sessions/test/errors.test.ts` "a storage error ends the session, and is retried"; `sessions/test/session-object.test.ts` "a view's write fails, rather than vanish" | `concurrency.ts` "a call to ctx.db inside a transaction is refused, with a terminal error"; `concurrency.ts` "an SQL error that the handler fails with is terminal"; `test/protocol.test.ts` "a send Restate would refuse fails its commit with a TerminalError, and the attempt goes on" |  |  |
+| S-35 | `sessions/test/errors.test.ts` "a transaction the handler left open is terminal: the failed save fails a handler that returned"; `sessions/test/errors.test.ts` "the handler’s own error wins over a failed save"; `sessions/test/errors.test.ts` "a failed end of a database from database() fails a handler that returned" |  |  | what the session does after the function settles (the other databases end, then the object's is saved) is decided in the process, and Restate sees only the commits; the unit tests run it over a store of their own. |
+| S-36 | `sessions/test/session-object.test.ts` "a view cancels an invocation by its id, as given" | `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it"; `test/protocol.test.ts` "a malformed invocation id is a terminal error the handler catches, and the attempt goes on" |  |  |
 | S-37 | `sessions/test/errors.test.ts` "a call to ctx.db, or a nested transaction, from inside a body is terminal"; `sessions/test/errors.test.ts` "a call of ctx.db from work started before a transaction is not refused inside its body: it waits for the transaction"; `sessions/test/promises.test.ts` "a call made behind a transaction runs after it, in the order it was made"; `sessions/test/ready-calls.test.ts` "ready, pending and ready calls made in one tick complete in call order"; `sessions/test/ready-calls.test.ts` "a call behind a transaction runs after it, whether the transaction was answered at once or not"; `sessions/test/ready-calls.test.ts` "every public call is a promise, ready or not, and they complete in call order"; `sessions/test/ready-calls.test.ts` "a query made right after a transaction runs after it, though its session was open and answered at once" | `concurrency.ts` "transactions started at once queue, and ctx.db sees both"; `concurrency.ts` "a call to ctx.db inside a transaction is refused, with a terminal error" |  |  |
-| S-38 | `sessions/test/endpoint.test.ts` "tells a Restate too old for the VM which it is, and refuses"; `sessions/test/handler.test.ts` "serves only the protocol versions the VM accepts"; `sessions/test/semantics.test.ts` "input that cannot be deserialized ends the invocation with a TerminalError of code 400, and the function never runs" |  |  | Restate 1.8 negotiates V7 or V8 with this SDK (A-10), so no real server here offers a protocol below V7; the 400 of input that cannot be deserialized is the SDK's, unit-tested on the wire. |
+| S-38 | `sessions/test/semantics.test.ts` "the manifest names the explicit recovery protocol’s range, and request/response is refused" | `test/endpoint.test.ts` "declares the session objects on the explicit recovery protocol, and the SDK keeps its journaled services"; `test/endpoint.test.ts` "answers 415 to a signed invocation of a session object on another protocol, and runs nothing"; `test/semantics.test.ts` "input that cannot be deserialized ends the invocation with a TerminalError of code 400" |  |  |
 | T-1 | `ai/test/langgraph.test.ts` "builds the app for each invocation, with its own context: a tool of one is not in the next"; `ai/test/opencode.test.ts` "hands each invocation its own plugins: a tool pushed in one is not in the next"; `ai/test/opencode.test.ts` "calls the `plugins` option once per invocation, with its ctx: each turn's tool is bound to its own"; `ai/test/opencode.test.ts` "takes plugins from the `plugins` option and the closure together"; `ai/test/opencode.test.ts` "calls the `plugins` option once per invocation, before the closure runs, also when the closure only reads or does nothing"; `ai/test/pi-rules.test.ts` "calls the `tools` option once per call, before the closure runs, also when the closure only reads"; `ai/test/pi.test.ts` "hands each invocation its own registry: a tool installed in one is not in the next"; `ai/test/pi.test.ts` "calls the `tools` option once per invocation, with its ctx: each turn's tool is bound to its own" |  |  | decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself. |
 | T-2 | `ai/test/langgraph.test.ts` "resumes a run its attempt died in, without asking the model again, continues the thread, and a view reads it"; `ai/test/opencode.test.ts` "finishes a turn its attempt died in by asking the model to continue, and continues it (%s)"; `ai/test/opencode.test.ts` "submits no second prompt on a retry of a request whose prompt is in the session, and answers its turn"; `ai/test/pi.test.ts` "answers a retried attempt of the same request without submitting the message again" | `real-model.ts` "a turn that uses the tool is answered; the callee ran once"; `turns.ts` "Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once"; `turns.ts` "the service killed during a model request and started again: the request is made again once, the turn answered, its message stored once" |  |  |
 | T-3 | `ai/test/langgraph.test.ts` "takes one ask per invocation: a second is a TerminalError, and asks nothing"; `ai/test/opencode.test.ts` "takes one ask per invocation: a second is a TerminalError, and asks nothing"; `ai/test/opencode.test.ts` "takes one ask per invocation whatever the first did: after a first that failed, a second is a TerminalError, and prompts nothing"; `ai/test/pi.test.ts` "takes one ask per invocation: a second is a TerminalError, and asks nothing" |  |  | decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself. |
@@ -1478,20 +1539,20 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 | U-6 | `ai/test/suspendable.test.ts` "is kept alive as ever while the call is pending, and answers with the call’s result" | `turns.ts` "a tool's call in ctx.suspendable: still running meanwhile (the turn's scope open), one call, one attempt" |  |  |
 | U-7 | `ai/test/langgraph.test.ts` "keeps model requests and tools alive, and the thread is stored"; `ai/test/langgraph.test.ts` "keeps the model request and the tool alive, and resumes a run its attempt died in from the stored steps"; `ai/test/opencode.test.ts` "finishes a turn its attempt died in by asking the model to continue, and continues it (%s)"; `ai/test/pi.test.ts` "finishes a turn its attempt died in, without asking the model again, and continues it"; `ai/test/pi.test.ts` "keeps harness()'s model requests and tool calls alive, with models and settings given %s"; `ai/test/pi.test.ts` "answers a tool turn, its tool installed in the closure, kept alive"; `ai/test/pi.test.ts` "answers a tool turn, its tool given by the `tools` option, kept alive"; `ai/test/suspendable.test.ts` "keeps its own work alive before the call and after it"; `ai/test/suspendable.test.ts` "is kept alive as ever while the call is pending, and answers with the call’s result"; `ai/test/tools.test.ts` "are both kept alive while they work, and a cancellation stops both"; `ai/test/tools.test.ts` "is kept alive when a node invokes it, and not when its function is called directly" | `turns.ts` "a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.request.id), asked once"; `turns.ts` "a tool's own work longer than the inactivity timeout runs once, in one attempt"; `turns.ts` "a tool's call outlasting the inactivity timeout, not in ctx.suspendable: running meanwhile, one call, one attempt" |  |  |
 | U-8 | `ai/test/pi-rules.test.ts` "a tool that parks closes its scope as it returns: while the run waits on the park nothing keeps the attempt alive, and no ctx call is made"; `ai/test/pi-rules.test.ts` "an attempt that ends as its tool returns the park, before pi commits it, leaves the task running: the next attempt runs the tool again"; `ai/test/pi-rules.test.ts` "a run that waits on a park is reopened by the next attempt, and goes on there once woken" |  |  | what is pi's (the park closes the scope, the commit after it, the reopen) is in the process and unit-tested; what is Restate's (the shutdown after the inactivity timeout, the next attempt at once) is S-11's and A-14's, checked by `explicit-recovery.ts` check 6. |
-| A-1 | `sessions/test/semantics.test.ts` "a handler is registered as an exclusive handler of a virtual object, a view as a shared one (this side)" | `crash.ts` ": available …, sold …"; `turns.ts` "a second message sent while a turn runs is answered after it; the history holds both turns in order" |  |  |
-| A-2 | `sessions/test/semantics.test.ts` "ctx.request.id is the start message’s invocation id, unchanged, on every attempt (this side)" | `turns.ts` "Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once" |  |  |
-| A-3 | `sessions/test/handler.test.ts` "a RetryableError fails the attempt with its retry delay, given as milliseconds or as a Duration"; `sessions/test/semantics.test.ts` "a retry delay is cut to whole milliseconds: 1234.6 is sent as 1234 (this side)" | `concurrency.ts` "a retried attempt starts over, and reads what the one before committed"; `turns.ts` "a model request that fails: the invocation is retried by Restate (then cancelled, to end clean)" |  |  |
-| A-4 | `sessions/test/driver.test.ts` "the attempt Restate shuts down rejects everything still waiting"; `sessions/test/driver.test.ts` "heartbeats only inside working, whatever the attempt waits for"; `sessions/test/vm.test.ts` "closing the input while the handler runs shuts the attempt down" | `explicit-recovery.ts` "work in working past the inactivity timeout answers in one attempt: the heartbeat kept it alive"; `explicit-recovery.ts` "work in working beside an outstanding call answers in one attempt"; `explicit-recovery.ts` "work outside working past the inactivity timeout is cut off, and the next attempt starts at once"; `explicit-recovery.ts` "a wait on a call outside working suspends, and the next attempt starts when the call answers"; `turns.ts` "a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.request.id), asked once"; `turns.ts` "without the keep-alive (NO_KEEPALIVE), the same request is cut off and made again" |  |  |
-| A-5 | `sessions/test/semantics.test.ts` "at a shutdown the stop signal aborts before the request’s signal, all with the one error, and the response ends while the function still runs (this side)" | `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, resumed when it answers, one call, the model not asked again" |  |  |
-| A-6 | `sessions/test/shutdown-cancel.test.ts` "suspends on the cancel signal too, while no cancellation has come"; `sessions/test/shutdown-cancel.test.ts` "suspends on the call alone once a cancellation came: waiting on it would resume at once" | `concurrency.ts` "a suspension resumes on the first of two pending operations"; `explicit-recovery.ts` "a wait on a call outside working suspends, and the next attempt starts when the call answers"; `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, resumed when it answers, one call, the model not asked again"; `turns.ts` "cancelled while suspended on a tool's call: ends cancelled; the callee runs on to its end (a known limit)" |  |  |
-| A-7 | `sessions/test/driver.test.ts` "takes the cancel signal in at a tick, and nothing suspends on it"; `sessions/test/handler.test.ts` "a retry of a cancelled invocation fails its first call, and works after it"; `sessions/test/vm.test.ts` "the cancel signal shows in isCancelled, with no notification of its own" | `concurrency.ts` "a cancellation reaches every pending operation"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both" |  |  |
-| A-8 | `sessions/test/driver.test.ts` "cancels the calls it made, by the ids Restate gave them"; `sessions/test/semantics.test.ts` "ctx.cancel issues the cancellation at once by id, also of an id that only starts with inv, and throws a TerminalError for one that does not (this side)" | `turns.ts` "cancelled during a tool's call: ends cancelled at once, the callee cancelled, no request answered after; the next message is one request" |  |  |
-| A-9 | `sessions/test/semantics.test.ts` "ctx.rpc passes its idempotency key to the VM unchanged, one keyed client’s on each call, and makes up none, on every attempt (this side)"; `sessions/test/semantics.test.ts` "ctx.send is made at once on every attempt that reaches it, with its key unchanged; a negative delay is not refused (this side)" | `crash.ts` "the ledger has each transfer once"; `crash.ts` "each transfer on both keys or neither"; `crash.ts` "reserve invocations"; `crash.ts` "transfer invocations"; `turns.ts` "the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)"; `turns.ts` "two calls through one client with one idempotency key, the second's input another: one invocation of the callee, and the second gets the first's answer" |  |  |
-| A-10 | `sessions/test/handler.test.ts` "serves only the protocol versions the VM accepts"; `sessions/test/semantics.test.ts` "a commit resolves only once Restate acked its head write (this side)"; `sessions/test/semantics.test.ts` "a handler runs on service protocol V7 as on V8 (this side)"; `sessions/test/transaction-cancel.test.ts` "4b: the commit's wait fails with AttemptShutDown, as a call's await does" | `crash.ts` "the bank neither made nor lost money"; `crash.ts` "each transfer on both keys or neither"; `explicit-recovery.ts` "a handler runs on the VM and its commit is acked (CommandAck on the negotiated protocol)" |  |  |
-| A-11 | `sessions/test/semantics.test.ts` "tx.send is written after the commit’s head write and before the commit that empties the outbox, keyed by its transaction (this side)" | `crash.ts` "each transfer on both keys or neither" |  |  |
-| A-12 | `sessions/test/semantics.test.ts` "the object preloads the database head alone, and reads every other key lazily (this side)"; `sessions/test/semantics.test.ts` "a view reads the head its invocation started with, not one the handlers committed since (this side)" | `concurrency.ts` "a view reads the database as of its start: a commit made before its first read is not in it" |  |  |
+| A-1 | `sessions/test/semantics.test.ts` "a handler is registered as an exclusive handler of a virtual object, a view as a shared one, both on the explicit recovery protocol" | `crash.ts` ": available …, sold …"; `turns.ts` "a second message sent while a turn runs is answered after it; the history holds both turns in order" |  |  |
+| A-2 |  | `turns.ts` "Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once" | what Restate does with an attempt's messages; no unit test has Restate. |  |
+| A-3 |  | `concurrency.ts` "a retried attempt starts over, and reads what the one before committed"; `turns.ts` "a model request that fails: the invocation is retried by Restate (then cancelled, to end clean)" | what Restate does with an attempt's messages; no unit test has Restate. |  |
+| A-4 | `sessions/test/semantics.test.ts` "is a third of the handler’s inactivity timeout, else its object’s, else of a minute" | `explicit-recovery.ts` "work in working past the inactivity timeout answers in one attempt: the heartbeat kept it alive"; `explicit-recovery.ts` "work in working beside an outstanding call answers in one attempt"; `explicit-recovery.ts` "work outside working past the inactivity timeout is cut off, and the next attempt starts at once"; `explicit-recovery.ts` "a wait on a call outside working suspends, and the next attempt starts when the call answers"; `turns.ts` "a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.request.id), asked once"; `turns.ts` "without the keep-alive (NO_KEEPALIVE), the same request is cut off and made again"; `test/protocol.test.ts` "a restarted attempt runs the handler again from what is stored" |  |  |
+| A-5 |  | `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, resumed when it answers, one call, the model not asked again" | what Restate does with an attempt's messages; no unit test has Restate. |  |
+| A-6 |  | `concurrency.ts` "a suspension resumes on the first of two pending operations"; `explicit-recovery.ts` "a wait on a call outside working suspends, and the next attempt starts when the call answers"; `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, resumed when it answers, one call, the model not asked again"; `turns.ts` "cancelled while suspended on a tool's call: ends cancelled; the callee runs on to its end (a known limit)"; `test/protocol.test.ts` "a call that outlives its attempt is answered to the next one, by its idempotency key"; `test/protocol.test.ts` "a signal read suspends the invocation, the signal wakes it, and a signal sent by another invocation does too"; `test/protocol.test.ts` "a suspended invocation wakes on its cancellation, and the next attempt knows it from the start"; `test/semantics.test.ts` "an invocation suspended by an attempt that knew of the cancellation stays suspended until a result its attempt waited for arrives" | what Restate does with an attempt's messages; no unit test has Restate. |  |
+| A-7 |  | `concurrency.ts` "a cancellation reaches every pending operation"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both"; `test/protocol.test.ts` "a cancellation cancels the call under way and fails its await"; `test/protocol.test.ts` "a suspended invocation wakes on its cancellation, and the next attempt knows it from the start" | what Restate does with an attempt's messages; no unit test has Restate. |  |
+| A-8 |  | `turns.ts` "cancelled during a tool's call: ends cancelled at once, the callee cancelled, no request answered after; the next message is one request"; `test/protocol.test.ts` "a cancellation cancels the call under way and fails its await" | what Restate does with an attempt's messages; no unit test has Restate. |  |
+| A-9 |  | `crash.ts` "the ledger has each transfer once"; `crash.ts` "each transfer on both keys or neither"; `crash.ts` "reserve invocations"; `crash.ts` "transfer invocations"; `turns.ts` "the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)"; `turns.ts` "two calls through one client with one idempotency key, the second's input another: one invocation of the callee, and the second gets the first's answer"; `test/protocol.test.ts` "a call that outlives its attempt is answered to the next one, by its idempotency key" | what Restate does with an attempt's messages; no unit test has Restate. |  |
+| A-10 |  | `crash.ts` "the bank neither made nor lost money"; `crash.ts` "each transfer on both keys or neither"; `explicit-recovery.ts` "a handler runs on the VM and its commit is acked (CommandAck on the negotiated protocol)"; `test/protocol.test.ts` "runs a handler, commits its database and its send as one atomic group, and answers" | what Restate does with an attempt's messages; no unit test has Restate. |  |
+| A-11 |  | `crash.ts` "each transfer on both keys or neither"; `test/protocol.test.ts` "runs a handler, commits its database and its send as one atomic group, and answers" | what Restate does with an attempt's messages; no unit test has Restate. |  |
+| A-12 | `sessions/test/semantics.test.ts` "the object preloads the database head alone, and reads every other key lazily" | `concurrency.ts` "a view reads the database as of its start: a commit made before its first read is not in it" |  |  |
 | A-13 |  | `turns.ts` "cancelled while it waits 8 s for a retry: Restate acts on the cancellation once the retry is due, and that attempt starts with it owed: its first database call ends it cancelled, the model never asked" | when Restate starts the next attempt after a cancellation is Restate's, and no unit test has Restate; the repository's side, a retry that starts with the cancellation owed, is S-21's. |  |
-| A-14 | `sessions/test/semantics.test.ts` "shut down with no completion pending, the attempt writes an error with retry delay 0, and nothing more (this side)" | `explicit-recovery.ts` "work outside working past the inactivity timeout is cut off, and the next attempt starts at once" |  |  |
+| A-14 |  | `explicit-recovery.ts` "work outside working past the inactivity timeout is cut off, and the next attempt starts at once"; `test/protocol.test.ts` "a restarted attempt runs the handler again from what is stored" | what Restate does with an attempt's messages; no unit test has Restate. |  |
 | A-15 | `ai/test/pi-rules.test.ts` "a retry after the run ended answers from storage, without a model request"; `ai/test/pi-rules.test.ts` "a submission under a request id the conversation holds returns the stored one, and writes nothing"; `ai/test/pi.test.ts` "answers a retried attempt of the same request without submitting the message again" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
 | A-16 | `ai/test/pi-rules.test.ts` "runs a tool not declared replay-safe, cut off, no more: the model gets an "interrupted" error result"; `ai/test/pi-rules.test.ts` "runs a cut-off call declared replay-safe no more once the current tool is not"; `ai/test/pi-rules.test.ts` "a tool resumed after its ctx.suspendable runs again from its start, under the same call id, and the model is not asked again for its call"; `ai/test/pi.test.ts` "finishes a turn its attempt died in, without asking the model again, and continues it"; `ai/test/pi.test.ts` "runs again a tool call of the `tools` option a crash cut off, under the same call id"; `ai/test/suspendable.test.ts` "cut off mid-call and retried: the tool runs again with the same call id, reaches the same invocation, and answers" | `turns.ts` "the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)" |  |  |
 | A-17 | `ai/test/pi-rules.test.ts` "a cut-off call runs again only once pi’s scheduler is resumed: a tool installed after harness(), before ask, is found"; `ai/test/pi-rules.test.ts` "a cut-off call that runs again while the registry lacks its tool is not run: it ends as interrupted"; `ai/test/pi-rules.test.ts` "pi’s default restart limit is 5: with it, a tool call cut off 5 times does not run again"; `ai/test/pi.test.ts` "sets no restart limit: a tool call cut off 5 times, pi's own limit, runs again"; `ai/test/pi.test.ts` "takes the author's restart limit: a tool call cut off once does not run again under a limit of 1"; `ai/test/pi.test.ts` "aborts a run another invocation left before the work, and a read leaves it" | `turns.ts` "a turn left by an invocation killed mid-call, then a new message: the left run is aborted, the new message answered in one request" |  |  |
@@ -1512,16 +1573,16 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 | A-32 | `ai/test/langgraph-rules.test.ts` "a graph that removes the request’s message from the state asks it again on a retry"; `ai/test/langgraph.test.ts` "refuses an app compiled with %s, with a TerminalError"; `ai/test/opencode.test.ts` "boots once per closure, with the plugins as they are at the boot: a tool pushed after the boot is not offered"; `ai/test/opencode.test.ts` "finds OpenCode's boot refusing it with a plain, retryable Error, its own table left as it was"; `ai/test/pi-rules.test.ts` "a tool installed after harness() opened is offered to the model requests after it"; `ai/test/pi-rules.test.ts` "a cut-off call that runs again while the registry lacks its tool is not run: it ends as interrupted"; `ai/test/pi.test.ts` "installs the `tools` option's tools as the extension `withPi.tools`: a selection by name that %s" | `turns.ts` "the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)" |  |  |
 | A-33 | `ai/test/suspendable.test.ts` "keeps nothing alive while the call is pending, and answers with the call’s result: the model is asked twice"; `ai/test/suspendable.test.ts` "stops nothing in a tool’s own `_call`, nor inside a run the tool starts: the tool stays kept alive" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
 | A-34 | `ai/test/pi-rules.test.ts` "a tool that parks closes its scope as it returns: while the run waits on the park nothing keeps the attempt alive, and no ctx call is made"; `ai/test/pi-rules.test.ts` "an attempt that ends as its tool returns the park, before pi commits it, leaves the task running: the next attempt runs the tool again"; `ai/test/pi-rules.test.ts` "a run that waits on a park is reopened by the next attempt, and goes on there once woken" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
-| A-35 | `sessions/test/driver.test.ts` "beats after 20 s by default, also for a RESTATE_SESSIONS_HEARTBEAT that is no positive number, and twice that is under Restate’s default inactivity timeout" | `explicit-recovery.ts` "work in working past the inactivity timeout answers in one attempt: the heartbeat kept it alive"; `turns.ts` "a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.request.id), asked once" |  |  |
-| A-36 | `sessions/test/endpoint.test.ts` "runs a session object on the explicit recovery VM"; `sessions/test/semantics.test.ts` "@restatedev/restate-sdk is pinned and installed at 1.18.2, with the seams endpoint.ts patches and reads" | `explicit-recovery.ts` "a handler runs on the VM and its commit is acked (CommandAck on the negotiated protocol)" |  |  |
+| A-35 |  | `explicit-recovery.ts` "work in working past the inactivity timeout answers in one attempt: the heartbeat kept it alive"; `turns.ts` "a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.request.id), asked once" | a deployment's heartbeat setting against Restate's inactivity timeout; the interval this package works out is S-9's, unit-tested. |  |
+| A-36 | `sessions/test/semantics.test.ts` "@restatedev/restate-sdk is pinned and installed at 1.18.2, with the seams endpoint.ts patches and reads" | `explicit-recovery.ts` "a handler runs on the VM and its commit is acked (CommandAck on the negotiated protocol)" |  |  |
 | A-37 |  | `turns.ts` "a second message sent while a turn runs is answered after it; the history holds both turns in order" | Restate's per-key queue; the repository's side, registering handlers as exclusive, is S-4's. |  |
 | A-38 | `ai/test/langgraph-rules.test.ts` "while LangGraph stores a step, no scope open: its next write fails with the CancelledError, the run rejects at once, and the turn ends with it"; `ai/test/opencode.test.ts` "a retry that starts with a cancellation owed fails in the boot, asks nothing, and leaves the turn claimed"; `ai/test/pi-rules.test.ts` "while pi stores a step, no scope open: its next commit fails with the CancelledError, pi fails the run at once, and the turn ends with the CancelledError" |  |  | not written yet. The unit tests hold the mid-turn window with no scope open (between a model request and a tool, or while a step is stored) with a held acknowledgement; a LangGraph node that is neither a model nor a tool, and that waits, holds it open on a real server, so a check can be written. |
 | A-39 | `ai/test/langgraph-rules.test.ts` "LangGraph's default recursion limit (25) ends a run that keeps stepping, with a TerminalError" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
 | A-40 | `ai/test/opencode-db.test.ts` "session.wait returns only once the turn has ended, and the listed messages then end with its idle marker"; `ai/test/opencode-db.test.ts` "session.wait started as the submit returns, before the turn took the prompt up, returns only once the turn has ended" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
 | A-41 | `ai/test/pi-rules.test.ts` "has no method beside those read: a new one may be a request keptModels does not know"; `ai/test/pi-rules.test.ts` "passes %s its options third: the provider gets the stop signal there" | `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both" |  |  |
-| A-42 | `sessions/test/semantics.test.ts` "the object preloads the database head alone, and reads every other key lazily (this side)"; `sessions/test/semantics.test.ts` "a key other than the head is read lazily, on V8 with an ephemeral get that is journaled nowhere (this side)" |  |  | needs a machine failure (state Restate acked, lost with its machine); the crash suites kill processes, not machines. |
+| A-42 |  |  | the durability of what Restate stores; no unit test has Restate. | needs a machine failure (state Restate acked, lost with its machine); the crash suites kill processes, not machines. |
 | A-43 | `ai/test/opencode.test.ts` "is stored before the turn's first model request: a crash there, and the retry finds it and prompts nothing"; `ai/test/opencode.test.ts` "is not in the session yet when the submit returns: a crash there, the retry prompts again, and the session holds it once" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
-| A-44 | `sessions/test/handler.test.ts` "a cancellation does not fail a commit already under way: its head is out, and it lands"; `sessions/test/handler.test.ts` "a cancellation that lands on a commit in flight is delivered once, to the await after it" |  |  | needs a cancellation that arrives while a `ctx.db` call waits on Restate, a window a real-server check cannot hit on purpose; the unit tests play Restate's acks by hand. |
-| A-45 | `sessions/test/semantics.test.ts` "ctx.rpc passes its idempotency key to the VM unchanged, one keyed client’s on each call, and makes up none, on every attempt (this side)" | `turns.ts` "two calls through one client with one idempotency key, the second's input another: one invocation of the callee, and the second gets the first's answer" |  |  |
+| A-44 |  |  | how promptly Restate answers the database's reads and commits; no unit test has Restate. | needs a cancellation that arrives while a `ctx.db` call waits on Restate, a window a real-server check cannot hit on purpose; the unit tests play Restate's acks by hand. |
+| A-45 |  | `turns.ts` "two calls through one client with one idempotency key, the second's input another: one invocation of the callee, and the second gets the first's answer" | what Restate does with an attempt's messages; no unit test has Restate. |  |
 | A-46 | `ai/test/opencode-machine.test.ts` "by default, no skill, AGENTS.md, opencode.json or instruction file of the machine reaches the model, its request names no path of the machine, and no login is stored; OpenCode makes its directories"; `ai/test/opencode-machine.test.ts` "machine: true reads skills, AGENTS.md and opencode.json of the home, the working directory and the config directory into the model’s request, CLAUDE.md not, with the environment block; and still stores no login" |  |  | what OpenCode reads and writes on the machine is the process's, not Restate's, and what reaches the key's database is decided in the process; the unit test gives OpenCode a home, working directory and XDG directories of its own and reads the model's request and the database after, which a real-server check would only repeat. |
 | A-47 | `ai/test/opencode-machine.test.ts` "by default, no skill, AGENTS.md, opencode.json or instruction file of the machine reaches the model, its request names no path of the machine, and no login is stored; OpenCode makes its directories"; `ai/test/opencode-machine.test.ts` "machine: true reads skills, AGENTS.md and opencode.json of the home, the working directory and the config directory into the model’s request, CLAUDE.md not, with the environment block; and still stores no login" |  |  | what OpenCode reads and writes on the machine is the process's, not Restate's, and what reaches the key's database is decided in the process; the unit test gives OpenCode a home, working directory and XDG directories of its own and reads the model's request and the database after, which a real-server check would only repeat. |

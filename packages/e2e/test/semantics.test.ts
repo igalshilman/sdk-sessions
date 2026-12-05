@@ -157,9 +157,7 @@ const sem = restate.sessionObject({
     /** A call the test answers, made inside `ctx.working`, in a `ctx.suspendable` or not. */
     keptCall: async (ctx: restate.SessionContext, suspendable: boolean) => {
       const answer = await ctx.working(() =>
-        suspendable
-          ? ctx.suspendable(() => slow(ctx, `${ctx.request.id}/wait`))
-          : slow(ctx, `${ctx.request.id}/wait`),
+        suspendable ? ctx.suspendable(() => slow(ctx, `${ctx.request.id}/wait`)) : slow(ctx, `${ctx.request.id}/wait`),
       );
       return `${answer} on attempt ${ctx.request.attempt}`;
     },
@@ -501,4 +499,3 @@ async function callRaw(path: string, body: string): Promise<{ status: number; te
   });
   return { status: r.status, text: await r.text() };
 }
-

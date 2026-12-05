@@ -1,20 +1,25 @@
-# Attempts on the explicit recovery VM
+# Attempts on the explicit recovery protocol
 
 Session objects run every attempt from the start and recover from the object's
-state: nothing is replayed. shared-core has a state machine for exactly that,
-`ExplicitRecoveryVM` ([sdk-shared-core#118]). This page describes how
-@restatedev/sessions runs an attempt on it, and the decisions behind that,
-including where it differs from [sdk-python#314], which runs the same VM.
+state: nothing is replayed. Restate's explicit recovery protocol, version 1, is
+made for exactly that: it has no journal, and an attempt's actions return
+handles whose results come back as notifications. shared-core implements it as
+`CoreExplicitRecoveryVM` ([sdk-shared-core#125]). This page describes how
+@restatedev/sessions runs an attempt on it, and the decisions behind that.
 
-[sdk-shared-core#118]: https://github.com/restatedev/sdk-shared-core/pull/118
-[sdk-python#314]: https://github.com/restatedev/sdk-python/pull/314
+The protocol needs a Restate that serves it, with the experimental flag on
+(`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`): no release
+does yet, and the image `ghcr.io/restatedev/restate:session-objects-protocol`
+does.
+
+[sdk-shared-core#125]: https://github.com/restatedev/sdk-shared-core/pull/125
 
 ## Why not the SDK's VM
 
 The published SDK drives each awaited promise with a loop of its own, and only
 one of them may wait on the server at a time. Two state reads awaited together
-fail the attempt with `awaitNext already pending`. On `ExplicitRecoveryVM` an
-action returns a handle, its result comes back as a notification of that
+fail the attempt with `awaitNext already pending`. On the explicit recovery
+VM an action returns a handle, its result comes back as a notification of that
 handle, and the driver settles the action's promise with it. There is no
 `do_progress` and no single await point, so a handler awaits what it likes.
 
@@ -41,14 +46,12 @@ handle, and the driver settles the action's promise with it. There is no
 
 ## Decisions
 
-### 0. shared-core from the registry
+### 0. shared-core at a git revision
 
-The addon takes `restate-sdk-shared-core` as an ordinary version (8.7.3, in
-`native/Cargo.toml`). 8.7.1 makes the suspension of an attempt Restate shut
-down name the cancellation next to the calls, so that cancelling an
-invocation suspended on a call starts its next attempt (sdk-shared-core#120).
-8.7.3 runs an SQL call polled outside a task in place, and shares compiled
-statements between the sessions of one schema (sdk-shared-core#123).
+The addon takes `restate-sdk-shared-core` as a git dependency at a pinned
+revision (`native/Cargo.toml`), the one with the explicit recovery protocol:
+no published version has it yet. Cargo fetches it; no checkout beside the
+repository is needed.
 
 ### 1. The VM is bound in this addon, not taken from the SDK
 
@@ -70,7 +73,7 @@ sdk-python needs none: the GIL serializes its binding.
 ### 3. The store is in Rust, on the VM
 
 The database's store reads and writes the object's state as the VM's own
-commands, in the addon (`VmStore` in `native/src/node.rs`), and awaits their
+actions, in the addon (`VmStore` in `native/src/node.rs`), and awaits their
 notifications there.
 
 **Why: hops between event loops, and moving bytes.** A session's pages are the
@@ -89,7 +92,7 @@ own framing (the request body in, the response out), which is per frame, not
 per page.
 
 A commit wakes JavaScript at most once per tick: the scheduler is asked for a
-tick once until it runs (`asked_to_tick`). A write that asks for no ack is
+tick once until it runs (`asked_to_tick`). A write that asks for no result is
 answered by the VM at once, and its handle is dropped in Rust
 (`issue_and_discard`) rather than queued for JavaScript. A read the VM can
 answer locally is routed under the lock that issued it, so it never costs a
@@ -99,7 +102,7 @@ turn of the event loop either.
 waiter for its handle in two separate borrows of the VM. That is safe there
 only because the GIL will not run its tick in between. Behind a `Mutex` it is
 not: a notification that is ready the moment the command is issued (an eager
-state read, a write that asks for no ack) would be routed to JavaScript by a
+state read, a write that asks for no result) would be routed to JavaScript by a
 tick between the two, and the waiter would wait for something that had already
 gone elsewhere. So `Vm::issue_and_wait` does both under one lock.
 
@@ -108,21 +111,23 @@ response. `Vm::set_scheduler` takes the driver's tick, and every act of the
 store asks for one once the lock is released, so what it sent is written and
 what it waits for is routed.
 
-**A commit's sync is its head write.** shared-core's `KvStore::put_and_sync`
-lets a flush write its head and sync in one: Restate acks a write only after
-the writes before it, so that ack _is_ the sync. A commit is:
+**A commit is one atomic group.** A flush writes its tail entry and then its
+head, the commit point. On the VM the two, and the sends the transaction made
+(`tx.send`, given to the commit as `withCommit`: `commitWith` in
+`database.ts`), go in one atomic group of the protocol, whose result the
+commit waits for. Restate applies the group whole or not at all, so a send
+goes out exactly when its rows are stored, and nothing has to remember a
+send across a crash. A transaction that writes nothing sends in a group of
+its own. A send Restate would refuse (an empty idempotency key) drops the
+group, and the commit fails with a `TerminalError` (400). A commit larger than
+8 MiB writes what exceeds that first, as plain writes that nothing names
+until the head does. The store's actions are recorded as nothing, so
+Restate's UI shows none of the pages.
 
-```
-SetState(v22/tail/1-…/0) · SetState(v22/head, requested_ack)
-```
-
-A `sync` with writes that no ack covers yet clears `v22/sync` with an ack.
-
-**JavaScript is called at one point.** A committing transaction's sends are
-made between the commit's head write and the wait for its ack. That is the
-store's `sync`, which `database.ts`'s boundary uses to run what the
-transaction gave `withCommit`: the same hook sdk-python#314 spends its
-`COMMIT` op on.
+**JavaScript is called at no point.** The store never calls back into
+JavaScript on the VM: the sends ride the group. Without a VM, the store is
+JavaScript's, and its `sync` runs what the transaction gave `withCommit`: the
+sends, right after the commit's writes.
 
 **When a JavaScript store is used.** `open` takes one, for an attempt without
 a VM: the tests that bring their own (the in-memory stores of
@@ -145,7 +150,18 @@ otherwise, HTTP/1.1 only when asked, which is what the SDK's own two handlers
 mean.
 
 An endpoint with session objects refuses a journal value codec: nothing of a
-session object is journaled to encode.
+session object is journaled to encode. It answers `/discover` itself, with
+manifest v6: the SDK's manifest, every session object's handler declared with
+`protocolFamily: EXPLICIT_RECOVERY`, and the protocol's version range
+(`explicitRecoveryProtocol`) beside the SDK's own, which stays for its
+journaled services (`manifestV6`). A Restate that takes no manifest v6 is told
+it is too old. A session object needs a bidirectional stream: an endpoint
+that would serve one over request/response is refused at discovery. An
+invocation of a session object whose content type is another protocol's, or
+another version's, is answered 415 with nothing run, so Restate can offer a
+lower version. On a SIGTERM the attempts the process serves end with an
+unasked `ShutdownMessage`, after which Restate starts each again elsewhere at
+once (`goAway`).
 
 The seam covers the copy of the SDK that @restatedev/sessions imports. A
 session object reached through the SDK's handler (a fetch endpoint, an
@@ -165,7 +181,8 @@ carries the signing key. So this package verifies before it dispatches, with
 the verifier shared-core already has. `native/src/vm.rs` binds it as
 `Identity` (shared-core's `request_identity` and `rust_crypto` features);
 `endpoint.ts` builds one from `endpoint.builder.keySet` and refuses an
-invocation it will not verify with a 401, before the handler runs. An
+invocation, or a discovery, it will not verify with a 401, before anything
+runs. An
 invocation of a journaled object is handed to the SDK untouched, signature and
 all, so the SDK goes on verifying what it serves.
 
@@ -174,8 +191,8 @@ prefix itself, so a deployment registered under one verifies the same.
 
 `verify` returns `Option<String>`, the reason it refused or nothing. Across
 napi, `None` is **`null`**, not `undefined`, and `endpoint.ts` checks for
-`null`. `packages/e2e/identity.ts` signs with a key made for the run and
-asserts that a signed invocation runs and answers: a test that only checks a
+`null`. `packages/e2e/test/endpoint.test.ts` has the server sign with a key
+made for the run and asserts that a signed invocation runs and answers: a test that only checks a
 refusal would pass against a deployment that refuses everything.
 
 ### 6. A heartbeat inside `ctx.working` and `ctx.stoppable` and during the database's own waits, and only there
@@ -199,11 +216,13 @@ interval if not. So a heartbeat is sent when the attempt has been silent for
 an interval while a scope is open, whatever the attempt waits for, and the
 silence never reaches twice the interval.
 
-The interval is `RESTATE_SESSIONS_HEARTBEAT`, in milliseconds, read once per
-attempt; by default 20 000, well inside Restate's default timeout of a minute.
-A deployment that shortens `RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT` must
-shorten this with it. `e2e/explicit-recovery.ts` runs with a 3-second timeout
-and a 750 ms interval.
+The interval is a third of the handler's `inactivityTimeout`, else of its
+object's, else of a minute (20 000 ms), worked out once per attempt;
+`RESTATE_SESSIONS_HEARTBEAT`, in milliseconds, overrides it. A timeout the SDK
+does not see (`RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT`, the admin API,
+the endpoint's default service options) needs the override.
+`e2e/explicit-recovery.ts` runs with a 3-second timeout and a 750 ms interval;
+`e2e/test/semantics.test.ts` declares the server's 3 seconds on its object.
 
 A scope may contain a wait on Restate: a framework's tool, kept alive for its
 whole length, that calls another service. `ctx.suspendable(fn)` pauses the
@@ -220,15 +239,20 @@ pins the scope it holds for a whole turn, its tools included, because OpenCode
 cannot pick up a suspended tool call. Pausing changes only the count: a paused
 `stoppable` scope still takes a cancellation and gets its signal.
 
-When Restate shuts an attempt down during work of the handler's own, the
-response ends then, not when the handler returns: Restate starts the next
-attempt only once it has. The handler runs on until that work is done, its
-actions throwing.
+When Restate shuts an attempt down, the VM answers with `ShutdownMessage` at
+once, the number of notifications the driver had taken, and Restate decides
+what follows: it suspends the invocation if a result of the attempt is
+outstanding (a call's answer, awaited or not; a signal it reads) and starts
+the next attempt at once if none is. The response ends once Restate has closed
+its side, not when the handler returns. The handler runs on until its work is
+done, its actions throwing.
 
 ### 7. Cancellation: one state, in `Stop`
 
-The VM has no notification for a cancellation: `isCancelled()` is a flag the
-tick reads. What follows is this package's choice.
+The VM tells of a cancellation with the cancel signal, the notification of
+the reserved handle 1, which the tick takes; a cancellation that came before
+the attempt is a flag of its start (`isCancelled()`). What follows is this
+package's choice.
 
 - **The stop signal.** `ctx.stoppable(fn)` hands `fn` the attempt's stop
   signal, which aborts once: with the `CancelledError` at a cancellation, or
@@ -241,23 +265,26 @@ tick reads. What follows is this package's choice.
   happens: nothing the handler awaits fails, no call is cancelled, nothing is
   owed, and the handler's end is its own.
 - **Otherwise**, the calls the attempt made that have not answered are
-  cancelled, and every call result still pending rejects with the SDK's
-  `CancelledError`. A call's invocation id still settles, since cancelling
+  cancelled, and every wait on Restate still pending (a call's result; an
+  invocation-state read, a signal read or a flush of the `internal` entry)
+  rejects with the SDK's `CancelledError`. A call's invocation id still settles, since cancelling
   the call needs it; a call whose id has not arrived is waited for, and
   `serveSession` ends the attempt only once those cancellations are issued.
 - **The cancellation's state** is one of none, owed and delivered. It is
   delivered at once if a pending result was rejected, or if a `stoppable`
   scope is open; otherwise it is owed. An owed cancellation is taken by the
   handler's next `ctx.db` call (`Attempt.asked`, `session.ts`) or its next
-  `ctx.rpc` (`AttemptDriver.call`), which fails with it before anything is
-  written or sent. `ctx.send` never takes it. A `stoppable` scope that opens
+  `ctx.rpc` or other wait on Restate (`AttemptDriver.call`,
+  `AttemptDriver.issue`), which fails with it before anything is written or
+  sent. `ctx.send` never takes it. A `stoppable` scope that opens
   while it is owed takes it: a framework that stops on the signal writes how
   it stopped (a turn's end, an aborted reply), and failing that write would
   lose the stop. An attempt that ends with a cancellation still owed drops
   it; the next attempt learns of the cancellation from the VM.
 - **A retry of a cancelled invocation** learns of it before the handler
-  starts, and its first call fails all the same (`handler.test.ts`, "a retry
-  of a cancelled invocation fails its first call").
+  starts, and its first call fails all the same
+  (`e2e/test/transaction-cancel.test.ts`, "3: a carried cancellation refuses
+  the transaction before it begins").
 - **The handler's end.** Once the cancellation has been delivered, whichever
   way, a handler that then fails ends the invocation as cancelled, whatever
   it fails with; one that returns answers it. Frameworks wrap the failure
@@ -266,10 +293,9 @@ tick reads. What follows is this package's choice.
   function settles. A handler that returned, and whose database then failed
   to save, ends with that failure.
 - **The database's waits are not failed.** They are in the addon (a state
-  read, the ack of a commit's head write), and Restate answers them promptly.
+  read, the result of a commit's group), and Restate answers them promptly.
   The store cannot tell which of its waits the handler is owed: the open, the
-  object's schema, the sends a crashed attempt left unmade and the emptying
-  of the outbox after a commit all go through the same `issue_and_wait` as a
+  object's schema and the save all go through the same `issue_and_wait` as a
   handler's statement, and a cancellation taken by one of them would be
   delivered to nobody, or report a committed transaction as cancelled. So
   the cancellation is taken only where the handler calls `ctx.db`, before
@@ -290,54 +316,45 @@ sessions README lists this with the other
 A send (`AttemptDriver.send`), a cancellation of another invocation and the
 attempt's end are dropped once the attempt is over: none can be sent, and a
 new attempt makes them again. A call, and a database call that waited for
-Restate, reject with the attempt's end. The addon's errors carry a `code`
-(`Code` in `native/src/call.rs`): `Refused` for a call a retry would repeat,
-`AttemptOver` for a database call that failed because the attempt is over,
-and `AttemptShutDown` for an action after Restate shut the attempt down.
-`src/addon.ts` and its callers tell them apart by that code, never by their
-text.
+Restate, reject with the attempt's end. The addon tells its errors apart in
+three ways: a call a retry would repeat has the napi code `InvalidArg`; a VM
+action after Restate shut the attempt down throws a message that starts with
+`ATTEMPT_SHUT_DOWN` (`isShutDown`, `vm.ts`); a database wait that failed
+because the attempt is over carries the text
+`restate-sessions: the attempt is over` (`STATE_WAIT_OVER`), which
+`database.ts` takes as the attempt's end only on a session that failure
+ended, so an SQL error that merely names the text stays an SQL error. An open
+the VM refuses after the attempt's end fails with that end
+(`Attempt.start`).
 
-## What the server negotiates
+## What the server speaks
 
-restate-server 1.8.0, which this repository pins, negotiates
-`application/vnd.restate.invocation.v7` with SDK 1.18.2 (whose manifest offers
-5 to 8).
+A session object's invocation comes with the content type
+`application/vnd.restate.invocation.explicitrecovery.v1`. The VM refuses any
+other (another protocol family, or another version) with a 415, and
+`serveSession` answers it so, with nothing run. The SDK's journaled services
+negotiate their own protocol with the SDK, unchanged.
 
-The VM accepts V7 and V8 only. That matters in one place: on V8 a state value
-the attempt does not know is read with an ephemeral get, and on V7 with a get
-recorded in the journal. shared-core does both; the unit tests drive V8, and
-the end-to-end tests V7. A Restate below V7 cannot serve a session object:
-`endpoint.ts` answers such an invocation with a 415 naming the negotiated
-protocol, rather than hand it to the SDK.
+## What the end-to-end runs prove
 
-## What the end-to-end run proves
+`pnpm --filter e2e test:e2e` runs the vitest tests of `packages/e2e/test`
+against the runtime image in a container, and reads what Restate did from the
+attempt record (`sys_journal_events`): a commit and its send as one atomic
+group; a call that outlives its attempt answered to the next by its
+idempotency key; a restart, and a SIGTERM's unasked shutdown; signals;
+malformed ids and a refused send as terminal errors the handler catches;
+invocation state; cancellation; spans; the endpoint (discovery, a path
+prefix, 415, signatures); a saga's compensation and transactions under a
+cancellation; and the rules of section 2 of `docs/semantics.md`, each test
+naming the rules it shows.
 
 `pnpm --filter e2e explicit-recovery` serves a session object with
-`restate.serve` against a real restate-server and checks, in order:
-
-1. a handler runs on the VM and its commit is acked: V7 answers `CommandAck`,
-   which the sync design rests on;
-2. nothing in the journal is a run;
-3. the commit's head write carries its own sync, and there is no `v22/sync`
-   clear;
-4. two calls awaited at once both answer;
-5. work in `ctx.working` past the inactivity timeout answers in one attempt,
-   also beside an outstanding call (the handler writes a row per attempt);
-6. outside `ctx.working`, work past the timeout is cut off and the next
-   attempt starts at once, and a wait on a call suspends, the next attempt
-   starting when the call answers.
-
-The journal of (1):
-
-```
-Input · GetLazyState(v22/head) · GetLazyState notification
-      · SetState(v22/tail/1-…/0) · SetState(v22/head)
-      · SetState(v22/tail/2-…/0) · SetState(v22/head)
-      · Output
-```
-
-The read is a journaled `GetLazyState` rather than an ephemeral get, because
-the server negotiated V7.
+`restate.serve` against the image's `restate-server` and checks that a
+handler runs and commits, that nothing runs as a journaled `run`, that two
+calls awaited at once both answer, that work in `ctx.working` past the
+inactivity timeout answers in one attempt (also beside an outstanding call),
+and that outside it the attempt is cut off and the next starts at once, or,
+waiting on a call, suspends until the call answers.
 
 ### What else runs on it
 
@@ -354,8 +371,8 @@ has no JavaScript store to wrap, so `test/faults.ts` aborts the process at the
 VM's boundary, where every request of an attempt crosses into JavaScript:
 before the driver writes the VM's output (`takeOutput`: a read, a commit's
 tail and head, a call), and as a chunk of Restate's comes in once the attempt
-runs (`notifyInput`: a read's state, a commit's ack), before the VM reads it.
-A commit is two abort points.
+runs (`notifyInput`: a read's state, a commit group's result), before the VM
+reads it. A commit is two abort points.
 
 Run the suites on Node 24, which this repository requires.
 
@@ -365,6 +382,11 @@ Run the suites on Node 24, which this repository requires.
   `NodeEndpoint.prototype`, so a server built with `endpoint().http2Handler()`
   is on the VM, and `serve` delegates to the SDK.
 - **`RESTATE_SESSIONS_HEARTBEAT`** (milliseconds), see 6 above.
+- **`ctx.span`** and **`ctx.request.attempt`**: a span of Restate's UI around
+  a handler's work, and the attempt's number.
+- **Provisional, in `@restatedev/sessions/internal`:** `invocationState`,
+  `readSignal`, `sendSignal` and `flush`, what the protocol adds beyond calls
+  and sends.
 
 ## What differs from the SDK's path, beyond the VM
 
@@ -383,40 +405,3 @@ Run the suites on Node 24, which this repository requires.
   Restate starts a new attempt when a call answers, or at once if none is
   outstanding, so work of the handler's own that outlasts the timeout without
   a scope is done again by every attempt (see 6).
-
-## The issue to open on sdk-typescript
-
-Not opened from here: drafted for a person to send. The seam is a prototype
-patch, and the SDK doing this itself is the better end state.
-
-> **Let an SDK handler run on `ExplicitRecoveryVM`**
->
-> shared-core has a state machine for handlers that are never replayed,
-> `ExplicitRecoveryVM` (restatedev/sdk-shared-core#118). It is what
-> `restate.internal.explicitRecovery()` handlers want: commands return
-> notification handles, results come back in any order, and the SDK settles its
-> own promises — so such a handler can await concurrently, with no journal and
-> no single await point.
->
-> @restatedev/sessions runs session objects on it today, but there is no
-> supported way to give the SDK a different VM for an invocation: the dispatch
-> that constructs the VM is module-private, and the package exports only `.`,
-> `./fetch`, `./lambda` and `./node`. So the package patches
-> `NodeEndpoint.prototype` — the class `restate.endpoint()`, `restate.serve`
-> and `connect`'s tunnel all build theirs from — and routes a session object's
-> invocation ahead of the SDK's handler. That works, and it is still a patch on
-> a class the SDK is free to change.
->
-> Two things would retire it:
->
-> 1. the SDK runs `explicitRecovery()` handlers on `ExplicitRecoveryVM`
->    itself — the better end state, and it would serve every transport; or
-> 2. an endpoint accepts a handler for an invocation it does not want to serve
->    itself, so no prototype needs patching.
->
-> sdk-python did (1) in restatedev/sdk-python#314.
->
-> Routing ahead of the SDK's handler also moves request signature verification
-> out of it, so the package has to verify itself (shared-core's
-> `IdentityVerifier`, which it already depends on). (1) would make that
-> unnecessary too.

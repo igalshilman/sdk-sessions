@@ -120,6 +120,37 @@ describe('when a database opens', () => {
   });
 });
 
+describe('how a cancelled handler ends', () => {
+  it('[S-22] once a cancellation was delivered, a handler that fails ends with a CancelledError, whatever it threw; one that returns answers', async () => {
+    const failing = sqlAttempt({ map: new Map() });
+    const failed = await failing
+      .end(() =>
+        failing.ctx.stoppable(async () => {
+          failing.cancel(); // delivered to the open stoppable scope
+          throw new restate.TerminalError('its own', { errorCode: 418 });
+        }),
+      )
+      .catch((error: unknown) => error);
+    expect(failed).toBeInstanceOf(restate.CancelledError);
+
+    const returning = sqlAttempt({ map: new Map() });
+    expect(await returning.end(() => returning.ctx.stoppable(async () => (returning.cancel(), 'answered')))).toBe(
+      'answered',
+    );
+
+    // Owed, not delivered: the handler's own error stands.
+    const owed = sqlAttempt({ map: new Map() });
+    const own = await owed
+      .end(async () => {
+        owed.cancel();
+        throw new restate.TerminalError('its own', { errorCode: 418 });
+      })
+      .catch((error: unknown) => error);
+    expect(own).not.toBeInstanceOf(restate.CancelledError);
+    expect((own as restate.TerminalError).code).toBe(418);
+  });
+});
+
 describe('the SDK this package patches', () => {
   it('[A-36] @restatedev/restate-sdk is pinned and installed at 1.18.2, with the seams endpoint.ts patches and reads', () => {
     const own = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {

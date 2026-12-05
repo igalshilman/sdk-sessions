@@ -3,9 +3,11 @@
 The tests against a real Restate server: the release that
 `@restatedev/restate-server` installs ([`restate-server.ts`](restate-server.ts)),
 or the binary `RESTATE_SERVER` names, which for the session objects must be
-one with the explicit recovery protocol (CI takes it from the image below).
-`leak` and `packaging` start no server. Each package's own tests, which need no server, are in its `test/`
-directory (`pnpm test` at the root runs them all).
+one with the explicit recovery protocol and
+`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true` in the
+environment (CI takes the binary from the image below). `leak` and
+`packaging` start no server. Each package's own tests, which need no server,
+are in its `test/` directory (`pnpm test` at the root runs them all).
 
 - [`test/`](test): session objects on the explicit recovery protocol against
   the runtime as a container image, through testcontainers
