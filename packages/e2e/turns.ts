@@ -42,7 +42,7 @@ import { mkdtempSync, openSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Asked, Turn } from '../ai/test/fakes/slow.ts';
+import { type Asked, FAILS, type Turn } from '../ai/test/fakes/slow.ts';
 import { spawnServer } from './restate-server.ts';
 import {
   ADMIN,
@@ -654,12 +654,18 @@ async function leftTurn(fw: Framework) {
 async function modelFails(fw: Framework) {
   await checkOf(
     fw,
-    '[T-15, T-11] a model request that fails: the turn ends with a terminal error, not retried',
+    "[T-15, T-11] a model request that fails: the turn ends with a terminal error that carries the provider's message, not retried",
     async () => {
       const sent = await send(fw, 'c18', { text: 'Hello c18', seconds: SHORT, fails: true });
       const row = await ended(sent.id, 30_000, 'the turn to end');
       assert.equal(row.completion_result, 'failure');
-      assert.match(row.completion_failure ?? '', /unanswered/);
+      assert.match(row.completion_failure ?? '', /unanswered: model_error/);
+      assert.ok(
+        (row.completion_failure ?? '').includes(FAILS),
+        `the provider's message in the failure: ${row.completion_failure}`,
+      );
+      const r = await sent.reply;
+      assert.ok(r.text.includes(FAILS), `the provider's message in the reply: ${r.status} ${r.text}`);
       assert.equal(await attempts(fw, sent.id), 1, 'attempts');
     },
   );
@@ -721,6 +727,45 @@ async function cancelledAfterAnswer(fw: Framework) {
   );
 }
 
+// 22.
+async function twoAsks(fw: Framework) {
+  await checkOf(
+    fw,
+    '[T-3] a second ask in the invocation, from a second factory: a terminal error, the model asked once, not retried',
+    async () => {
+      const sent = await send(fw, 'c22', { text: 'Hello c22', seconds: SHORT, again: 'Again c22' });
+      const row = await ended(sent.id, 30_000, 'the turn to end');
+      assert.equal(row.completion_result, 'failure', `ended: ${row.completion_result} ${row.completion_failure}`);
+      assert.match(row.completion_failure ?? '', /one ask per invocation/);
+      const requests = requestsOf(await asked(fw, 'c22'));
+      assert.deepEqual(
+        requests.map((r) => r.text),
+        ['Hello c22'],
+        `the model asked for the first message only: ${brief(requests)}`,
+      );
+      assert.equal(await attempts(fw, sent.id), 1, 'attempts');
+    },
+  );
+}
+
+// 23.
+async function agentChanged(fw: Framework) {
+  await checkOf(
+    fw,
+    "[T-11, A-46] a turn whose factory names another model, on a key that chatted: answered by the conversation's model; after pi's configure on the root, by the new one",
+    async () => {
+      answerOf(await (await send(fw, 'c23', { text: 'Hello c23', seconds: SHORT })).reply, 'turn 1');
+      const kept = await (await send(fw, 'c23', { text: 'Again c23', seconds: SHORT, model: 'brisk' })).reply;
+      answerOf(kept, "turn 2, answered by the conversation's model");
+      const brisk = (await send(fw, 'c23', { text: 'Last c23', seconds: SHORT, model: 'brisk', configures: true }))
+        .reply;
+      const r = await brisk;
+      assert.equal(r.status, 200, `turn 3: ${r.status} ${r.text}`);
+      assert.match(JSON.parse(r.text) as string, /^brisk: Answered after/, 'turn 3 answered by the configured model');
+    },
+  );
+}
+
 // 20.
 async function oneKeyTwoCalls(fw: Framework) {
   await checkOf(
@@ -754,6 +799,8 @@ async function checks(fw: Framework) {
   await cancelledBetweenAttempts(fw);
   await oneKeyTwoCalls(fw);
   await cancelledAfterAnswer(fw);
+  await twoAsks(fw);
+  await agentChanged(fw);
   await killedInRequest(fw);
   await killedInCall(fw);
   await killedInWork(fw);

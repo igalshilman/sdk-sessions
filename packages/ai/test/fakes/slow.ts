@@ -73,10 +73,18 @@ export const attempted = (id: string, turn: Turn) => {
  * `retryAfter` fails the invocation's first attempt (`attempted`);
  * `holds` makes the closure, once `ask` returned, wait with no scope open
  * until the test releases it, and then make two database calls before it
- * returns (`holdAfterAsk`).
+ * returns (`holdAfterAsk`). `model` names the model of the factory's agent
+ * (`slow` by default; `brisk` starts each answer with `brisk: `), which pi
+ * applies only to a conversation it creates; `configures` makes the closure
+ * first configure the existing conversation with that model, through pi's
+ * `configure` on the root; and `again` asks `again`'s text in a second
+ * closure, of a second factory, after the first closure's `ask`.
  */
 export interface Turn extends Napping {
   text: string;
+  model?: 'slow' | 'brisk';
+  configures?: boolean;
+  again?: string;
   seconds?: number;
   toolSeconds?: number;
   workSeconds?: number;

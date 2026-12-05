@@ -10,6 +10,8 @@ import { describe, expect, it, type MockInstance, vi } from 'vitest';
 import * as restate from '@restatedev/sessions';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
+import { fauxProvider } from '@earendil-works/pi-ai/providers/faux';
+import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { obj, int } from '@earendil-works/pi-schema';
 import {
   createRegistry,
@@ -630,6 +632,237 @@ describe('withPi', () => {
     expect(writes).toBe(0);
     expect(asked).toEqual(['Hello', 'Please move 5 from 1 to 2']);
     expect(calls).toHaveLength(1);
+  });
+
+  it.each([
+    ['two closures of one factory', (pi: ReturnType<typeof withPi>) => [pi, pi]],
+    ['two factories', (pi: ReturnType<typeof withPi>, other: ReturnType<typeof withPi>) => [pi, other]],
+  ] as const)(
+    '[T-3] takes one ask per invocation across %s: the second is a TerminalError, and asks nothing',
+    async (_how, pick) => {
+      const { models, asked } = tellerModels();
+      const object = objectOf(bank, async () => 'moved 5');
+      const [a, b] = pick(withPi({ models, agent: { model } }), withPi({ models, agent: { model } }));
+      let first: string | undefined;
+      const run = object.run('inv1', async (ctx) => {
+        first = await a!(ctx, ({ ask }) => ask('Hello'));
+        return b!(ctx, ({ ask }) => ask('Please audit the books'));
+      });
+      await expect(run.result).rejects.toBeInstanceOf(restate.TerminalError);
+      await expect(run.result).rejects.toThrow(/one ask per invocation/);
+      expect(first).toBe('Ask me to "move 5 from 1 to 2", or to "audit" the books.');
+      expect(asked).toEqual(['Hello']);
+    },
+  );
+
+  it('[T-3] takes no second ask in an invocation whose first ask failed', async () => {
+    const models = createModels();
+    models.setProvider(fakeProvider('teller', 'teller', () => unavailable('503 Service Unavailable')));
+    const object = objectOf(bank, async () => 'moved 5');
+    const pi = withPi({ models, agent: { model }, settings: { retry: { enabled: false } } });
+    const errors: unknown[] = [];
+    const run = object.run('inv1', async (ctx) => {
+      await pi(ctx, ({ ask }) => ask('Hello')).catch((e: unknown) => void errors.push(e));
+      return pi(ctx, ({ ask }) => ask('Hello again'));
+    });
+    await expect(run.result).rejects.toThrow(/one ask per invocation/);
+    expect(errors).toHaveLength(1);
+    expect(String(errors[0])).toMatch(/^TerminalError: unanswered: model_error/);
+  });
+
+  it('[T-3] takes one of two asks made at once in two closures: the other is a TerminalError, and the model is asked once', async () => {
+    const { models, asked } = tellerModels();
+    const object = objectOf(bank, async () => 'moved 5');
+    const pi = withPi({ models, agent: { model } });
+    const outcomes = await object.run('inv1', (ctx) =>
+      Promise.allSettled([pi(ctx, ({ ask }) => ask('Hello')), pi(ctx, ({ ask }) => ask('Please audit the books'))]),
+    ).result;
+    expect(outcomes.map((o) => o.status)).toEqual(['fulfilled', 'rejected']);
+    const second = outcomes[1] as PromiseRejectedResult;
+    expect(second.reason).toBeInstanceOf(restate.TerminalError);
+    expect(String(second.reason)).toMatch(/one ask per invocation/);
+    expect(asked).toEqual(['Hello']);
+  });
+
+  it('[T-3] lets one closure ask and another read the messages in the same invocation', async () => {
+    const { models } = tellerModels();
+    const object = objectOf(bank, async () => 'moved 5');
+    const pi = withPi({ models, agent: { model } });
+    const said = await object.run('inv1', async (ctx) => {
+      await pi(ctx, ({ ask }) => ask('Hello'));
+      return historyOn(pi)(ctx);
+    }).result;
+    expect(said).toEqual(['user: Hello', 'assistant: Ask me to "move 5 from 1 to 2", or to "audit" the books.']);
+  });
+
+  it("[T-11] says the run's reason and the provider's message in the TerminalError of a failed turn", async () => {
+    const models = createModels();
+    models.setProvider(fakeProvider('teller', 'teller', () => unavailable('401 Incorrect API key provided')));
+    const object = objectOf(bank, async () => 'moved 5');
+    const chat = chatOn(withPi({ models, agent: { model }, settings: { retry: { enabled: false } } }));
+    const run = object.run('inv1', (ctx) => chat(ctx, 'Hello'));
+    await expect(run.result).rejects.toBeInstanceOf(restate.TerminalError);
+    await expect(run.result).rejects.toThrow(/^unanswered: model_error: .*401 Incorrect API key provided/);
+  });
+
+  it("[T-11] bounds the provider's message in the TerminalError to 1000 characters", async () => {
+    const models = createModels();
+    const long = `500 ${'x'.repeat(5000)}`;
+    models.setProvider(fakeProvider('teller', 'teller', () => unavailable(long)));
+    const object = objectOf(bank, async () => 'moved 5');
+    const chat = chatOn(withPi({ models, agent: { model }, settings: { retry: { enabled: false } } }));
+    const error = (await object.run('inv1', (ctx) => chat(ctx, 'Hello')).result.catch((e: unknown) => e)) as Error;
+    expect(error).toBeInstanceOf(restate.TerminalError);
+    expect(error.message).toMatch(/^unanswered: model_error: 500 x+…$/);
+    expect(error.message.length).toBe('unanswered: model_error: '.length + 1000 + 1);
+  });
+
+  it("[T-11] returns the text of the submission's answer: a round whose tool ends the run answers with that reply's text", async () => {
+    const models = createModels();
+    models.setProvider(
+      fakeProvider('teller', 'teller', (context) =>
+        context.messages.at(-1)!.role === 'toolResult'
+          ? say('asked again')
+          : callTools([['finish', {}]], 'Finishing now.'),
+      ),
+    );
+    const object = objectOf(bank, async () => 'moved 5');
+    const finish = defineTool({
+      name: 'finish',
+      description: 'End the turn.',
+      parameters: obj({}),
+      execute: async () => ({ output: [{ type: 'text', text: 'the tool output' }], control: { terminate: true } }),
+    });
+    const pi = withPi({ models, agent: { model }, tools: () => [finish] });
+    const answer = await object.run('inv1', (ctx) => pi(ctx, ({ ask }) => ask('Hello'))).result;
+    expect(answer).toBe('Finishing now.');
+    // The run ended at the tool's result, which is the conversation's last message.
+    expect((await object.run('read', historyOn(pi)).result).at(-1)).toBe('toolResult: the tool output');
+  });
+
+  it('[T-11][A-46] keeps the agent a conversation was created with: a factory with another model or instructions on a key that chatted changes nothing', async () => {
+    const systems: string[] = [];
+    const models = createModels();
+    models.setProvider(
+      fakeProvider('teller', 'teller', (context) => {
+        // pi renders the agent's instructions as a section of a system message.
+        systems.push(JSON.stringify(context.messages.flatMap((m) => (m.role === 'system' ? [m.sections] : []))));
+        return teller(context);
+      }),
+    );
+    models.setProvider(
+      fakeProvider('echo', 'echo', (context) => say(`echo: ${textOf(context.messages.at(-1)!.content)}`)),
+    );
+    const object = objectOf(bank, async () => 'moved 5');
+    const first = chatOn(withPi({ models, agent: { model, instructions: 'Answer in French.' } }));
+    const other = chatOn(
+      withPi({ models, agent: { model: { provider: 'echo', modelId: 'echo' }, instructions: 'Answer in Dutch.' } }),
+    );
+    const told = 'Ask me to "move 5 from 1 to 2", or to "audit" the books.';
+    expect(await object.run('inv1', (ctx) => first(ctx, 'Hello')).result).toBe(told);
+    expect(await object.run('inv2', (ctx) => other(ctx, 'Hello')).result).toBe(told);
+    expect(systems).toHaveLength(2);
+    expect(systems[1]).toMatch(/Answer in French\./);
+    expect(systems[1]).not.toMatch(/Dutch/);
+  });
+
+  it("[A-46] pi's configure on the root, through harness(), changes a conversation's agent: the next turn uses the new model", async () => {
+    const models = createModels();
+    models.setProvider(fakeProvider('teller', 'teller', teller));
+    models.setProvider(
+      fakeProvider('echo', 'echo', (context) => say(`echo: ${textOf(context.messages.at(-1)!.content)}`)),
+    );
+    const object = objectOf(bank, async () => 'moved 5');
+    const pi = withPi({ models, agent: { model } });
+    const chat = chatOn(pi);
+    // As packages/examples/docs/pi-reconfigure.ts does.
+    const reconfigure = (ctx: restate.SessionContext, modelId: string) =>
+      pi(ctx, async ({ harness }) => {
+        const root = await (await harness()).root(BACKGROUND_CONTEXT);
+        await root.configure({ model: { provider: modelId, modelId } }, BACKGROUND_CONTEXT);
+      });
+    expect(await object.run('inv1', (ctx) => chat(ctx, 'Hello')).result).toMatch(/^Ask me/);
+    await object.run('inv2', (ctx) => reconfigure(ctx, 'echo')).result;
+    expect(await object.run('inv3', (ctx) => chat(ctx, 'Hello')).result).toBe('echo: Hello');
+  });
+});
+
+describe("the examples' history (packages/examples/docs/pi-teller.ts)", () => {
+  it("returns the user's and the assistant's messages with their text, and a row per tool call, without pi's system prompt and the tools' results", async () => {
+    const { models } = tellerModels();
+    const { object } = bankDyingIn(bank, []);
+    const model = { provider: 'teller', modelId: 'teller' };
+    const pi = withPi({ models, agent: { model }, tools: (ctx) => [transferOf(ctx)] });
+    // As the example's `history`.
+    const shown = (ctx: restate.SessionContext) =>
+      pi(ctx, async ({ messages }) =>
+        (await messages()).flatMap((m) => {
+          if (m.role === 'user') return [{ role: 'user', text: contentText(m.content, '') }];
+          if (m.role !== 'assistant') return [];
+          return m.content.flatMap((c) => {
+            if (c.type === 'text' && c.text !== '') return [{ role: 'assistant', text: c.text }];
+            return c.type === 'toolCall' ? [{ role: 'tool call', text: c.name }] : [];
+          });
+        }),
+      );
+    await object.run('inv1', (ctx) => pi(ctx, ({ ask }) => ask('Please move 5 from 1 to 2'))).result;
+    expect(await object.run('read', shown).result).toEqual([
+      { role: 'user', text: 'Please move 5 from 1 to 2' },
+      { role: 'assistant', text: 'On it.' },
+      { role: 'tool call', text: 'transfer' },
+      { role: 'assistant', text: 'Done: moved 5' },
+    ]);
+  });
+});
+
+/** The Stop example's views (packages/examples/docs/turns-stop.ts): the turns so far, and a stop of one with no answer. */
+const turns = (ctx: restate.ViewContext) => ctx.db.query('SELECT id, message, answer FROM turns ORDER BY rowid');
+async function stop(ctx: restate.ViewContext, id: string) {
+  const open = await ctx.db.get('SELECT 1 FROM turns WHERE id = ? AND answer IS NULL', [id]);
+  if (open === undefined) throw new restate.TerminalError(`no turn ${id} without an answer here`);
+  ctx.cancel(id);
+}
+
+describe("the Stop example's turns table (packages/examples/docs/turns-stop.ts)", () => {
+  it('lists a running turn in a view, cancels it from a view by its id, and refuses an id that is not a running turn of the key', async () => {
+    const answering = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    const faux = fauxProvider({ provider: 'teller', models: [{ id: 'teller' }] });
+    faux.setResponses([
+      async () => {
+        asked.resolve();
+        await answering.promise;
+        return say('a long poem');
+      },
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const pi = withPi({ models, agent: { model: { provider: 'teller', modelId: 'teller' } } });
+    const object = objectOf(bank, async () => 'moved 5');
+    // As the example's `chat`, with its schema created here.
+    const chat = async (ctx: restate.SessionContext, message: string) => {
+      await ctx.db.execute(
+        'CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, message TEXT NOT NULL, answer TEXT)',
+      );
+      await ctx.db.execute('INSERT OR IGNORE INTO turns (id, message) VALUES (?, ?)', [ctx.request.id, message]);
+      const answer = await pi(ctx, ({ ask }) => ask(message));
+      await ctx.db.execute('UPDATE turns SET answer = ? WHERE id = ?', [answer, ctx.request.id]);
+      return answer;
+    };
+    const run = object.run('inv1', (ctx) => chat(ctx, 'Write a long poem'));
+    await asked.promise;
+    expect(await object.read((ctx) => turns(ctx))).toEqual([
+      { id: 'inv1', message: 'Write a long poem', answer: null },
+    ]);
+    await expect(object.read((ctx) => stop(ctx, 'inv_other'))).rejects.toThrow(/no turn inv_other without an answer/);
+    await object.read((ctx) => stop(ctx, 'inv1'));
+    answering.resolve();
+    expect(await run.result).toBe('a long poem');
+    expect(await object.read((ctx) => turns(ctx))).toEqual([
+      { id: 'inv1', message: 'Write a long poem', answer: 'a long poem' },
+    ]);
+    // A turn that has its answer is not stopped.
+    await expect(object.read((ctx) => stop(ctx, 'inv1'))).rejects.toThrow(/no turn inv1 without an answer/);
   });
 });
 

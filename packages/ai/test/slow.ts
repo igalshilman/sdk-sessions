@@ -65,14 +65,14 @@ import {
 const keepsAlive = () => process.env.NO_KEEPALIVE !== '1';
 
 /**
- * A model `slow/slow` that answers each request after `seconds`: with the
+ * A model `slow/slow` (and `slow/brisk`, whose answers start `brisk: `) that answers each request after `seconds`: with the
  * tool's call, for a tool round (`naps` calls of it, in one reply), or with
  * an error a provider would not have retried, if it `fails`. Its records
  * name `key`.
  */
 function slowModels(seconds: number, toolSeconds: number | undefined, naps = 1, key?: string, fails = false): Models {
-  const faux = fauxProvider({ provider: 'slow', models: [{ id: 'slow' }] });
-  const reply: Parameters<typeof faux.setResponses>[0][number] = async (context, options) => {
+  const faux = fauxProvider({ provider: 'slow', models: [{ id: 'slow' }, { id: 'brisk' }] });
+  const reply: Parameters<typeof faux.setResponses>[0][number] = async (context, options, _state, model) => {
     // Each reply queues the next: every request is answered.
     faux.appendResponses([reply]);
     try {
@@ -83,7 +83,7 @@ function slowModels(seconds: number, toolSeconds: number | undefined, naps = 1, 
       const last = context.messages.at(-1)!;
       return last.role === 'user' && callsTool(text, toolSeconds)
         ? callTools(Array.from({ length: naps }, () => ['nap', {}]))
-        : say(said);
+        : say(model.id === 'slow' ? said : `${model.id}: ${said}`);
     } catch {
       // Aborted: the faux provider sees the signal aborted and ends the stream as aborted.
       return say('');
@@ -143,6 +143,9 @@ export async function answer(
     suspends = slowToolSuspends(),
     aroundSeconds,
     holds = false,
+    model = 'slow',
+    configures = false,
+    again,
   }: {
     seconds?: number;
     toolSeconds?: number;
@@ -152,21 +155,29 @@ export async function answer(
     naps?: number;
     fails?: boolean;
     holds?: boolean;
+    model?: 'slow' | 'brisk';
+    configures?: boolean;
+    again?: string;
   } & Napping = {},
 ) {
   const context = BACKGROUND_CONTEXT;
   const models = slowModels(seconds, toolSeconds ?? workSeconds, naps, ctx.key, fails);
   const extension = napsOf(ctx, toolSeconds, workSeconds, heeds, { suspends, aroundSeconds });
-  const agent = { model: { provider: 'slow', modelId: 'slow' } };
+  const agent = { model: { provider: 'slow', modelId: model } };
   if (keepAlive) {
     // The models take this call's options (`seconds`, `naps`), so the factory is made here, not at module scope.
-    return withPi({ models, agent })(ctx, async ({ ask, registry }) => {
+    const answered = await withPi({ models, agent })(ctx, async ({ ask, harness, registry }) => {
       registry.install(extension);
-      const answered = await ask(message);
+      // pi's own way to change an existing conversation's agent.
+      if (configures) await (await (await harness()).root(context)).configure(agent, context);
+      const reply = await ask(message);
       // Outside any scope: a cancellation that comes now is owed to the closure's next database call.
       if (holds) await holdAfterAsk(ctx);
-      return answered;
+      return reply;
     });
+    if (again === undefined) return answered;
+    // A second closure, of a second factory, in the same invocation.
+    return withPi({ models, agent })(ctx, ({ ask }) => ask(again));
   }
   // Without keep-alive: `ask`'s turn, opened by hand without `keptModels` and `keptTools`.
   const registry = createRegistry();

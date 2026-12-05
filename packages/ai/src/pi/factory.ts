@@ -25,6 +25,23 @@ import { keptTools } from './tools.ts';
 /** The name of the extension that holds the `tools` option's tools. */
 const TOOLS = 'withPi.tools';
 
+/**
+ * The contexts whose invocation has asked. pi keys a turn's message on `ctx.request.id`, which every closure of an
+ * invocation shares, of any factory: a second `ask` would find the first's message and return its answer. A retry is
+ * another attempt, with a context of its own, so it asks again and finds its message (T-12).
+ */
+const asked = new WeakSet<restate.SessionContext>();
+
+/** The longest provider's message a failed turn's `TerminalError` carries, in characters. */
+const DETAIL = 1000;
+
+/** The `TerminalError` of a turn that settled `unanswered`: pi's reason, and its detail (the provider's message). */
+function unanswered(reason: string, detail: unknown): restate.TerminalError {
+  const text = detail === undefined ? '' : typeof detail === 'string' ? detail : JSON.stringify(detail);
+  const bounded = text.length > DETAIL ? `${text.slice(0, DETAIL)}…` : text;
+  return new restate.TerminalError(`unanswered: ${reason}${bounded === '' ? '' : `: ${bounded}`}`);
+}
+
 /** `withPi`'s options: pi's `Harness.open` options but the registry, which each invocation gets fresh. */
 export type PiOptions<Tool extends ToolRegistration = ToolRegistration> = Omit<
   HarnessOptions<Tool>,
@@ -39,7 +56,11 @@ export type PiOptions<Tool extends ToolRegistration = ToolRegistration> = Omit<
    * these, so the closure's registry takes other tools too.
    */
   tools?: (ctx: restate.SessionContext) => NoInfer<Tool>[];
-  /** The root conversation's agent, as `ask` opens it. */
+  /**
+   * The agent the root conversation is created with, at the first `ask` on a key. pi keeps a conversation's agent:
+   * on a key whose conversation exists this changes nothing; pi's `configure` on the root (through `harness()`)
+   * changes it.
+   */
   agent?: AgentChange;
   /** The chord context of pi's calls. Default `BACKGROUND_CONTEXT`. */
   context?: Context;
@@ -55,9 +76,10 @@ export type Pi<Tool extends ToolRegistration = ToolRegistration> = {
    */
   readonly registry: Registry<Tool>;
   /**
-   * Asks `message` in the root conversation and returns the answer's text. The message is submitted under the
-   * request id, so a retry finds it and waits for its run: one `ask` per closure, a second is a `TerminalError`.
-   * A run that does not end `done` (a cancellation, say) is a `TerminalError`.
+   * Asks `message` in the root conversation and returns the text of the submission's answer. The message is submitted
+   * under the request id, so a retry finds it and waits for its run: one `ask` per invocation, across its closures and
+   * factories; a second is a `TerminalError`. A run that does not end `done` is a `TerminalError` whose message is
+   * `unanswered: <pi's reason>`, then pi's detail (the provider's message), up to 1000 characters.
    */
   readonly ask: (message: string) => Promise<string>;
   /**
@@ -121,7 +143,6 @@ export function withPi<Tool extends ToolRegistration = ToolRegistration>(options
     const registry = createRegistry<Tool>();
     if (tools !== undefined) registry.install(defineExtension({ name: TOOLS, tools: tools(ctx) }));
     let ended = false;
-    let asked = false;
     let writer: Promise<Harness> | undefined;
     const live = () => {
       if (ended) throw new Error('withPi: this invocation has ended; use pi inside its closure');
@@ -145,13 +166,28 @@ export function withPi<Tool extends ToolRegistration = ToolRegistration>(options
       harness,
       ask: async (message) => {
         live();
-        if (asked) throw new restate.TerminalError('withPi: one ask per invocation, keyed by the request id');
-        asked = true;
+        if (asked.has(ctx)) {
+          throw new restate.TerminalError(
+            'withPi: one ask per invocation: this invocation has asked already, and its message is keyed by the request id',
+          );
+        }
+        asked.add(ctx);
         const root = await (await harness()).root(context, { agent });
         const submission = await root.submit({ type: 'input', content: message, requestId: ctx.request.id }, context);
-        const { status, reason } = await submission.wait(context);
-        if (status !== 'done') throw new restate.TerminalError(`unanswered: ${reason ?? status}`);
-        return contentText((await root.context(context)).messages.at(-1)!.content, '');
+        const settled = await submission.wait(context);
+        if (settled.type !== 'input' || settled.status !== 'done') {
+          throw unanswered(settled.reason ?? settled.status, settled.detail);
+        }
+        // The submission's answer: the reply that settled it, read back through pi's storage.
+        const { items } = await root.entries(
+          { minEntryId: settled.answer, maxEntryId: settled.answer },
+          1,
+          undefined,
+          context,
+        );
+        const reply = items[0]?.model?.findLast((m) => m.role === 'assistant');
+        if (reply === undefined) throw new Error(`withPi: pi stored no reply as the answer ${settled.answer}`);
+        return contentText(reply.content, '');
       },
       messages: async () => {
         live();
