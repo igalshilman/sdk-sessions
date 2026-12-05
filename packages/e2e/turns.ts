@@ -796,13 +796,9 @@ async function killedInSecondAsk(fw: Framework) {
       // The new process's record: what the retry asked.
       const requests = requestsOf(await asked(fw, 'c25'));
       assert.deepEqual(
-        requests.filter((r) => r.how === 'answered').map((r) => r.text),
-        [`Napped ${LONG} s`],
-        `the retry answered only the tool's result: ${brief(requests)}`,
-      );
-      assert.ok(
-        requests.every((r) => r.text !== 'One c25' && r.text !== 'First c25'),
-        `neither message asked again: ${brief(requests)}`,
+        requests.map((r) => [r.text, r.how]),
+        [[`Napped ${LONG} s`, 'answered']],
+        `the retry asked only for the tool's result, once: ${brief(requests)}`,
       );
       const calls = await callsOf(fw, 'c25');
       assert.equal(calls.length, 1, `invocations of the callee: ${JSON.stringify(calls)}`);
