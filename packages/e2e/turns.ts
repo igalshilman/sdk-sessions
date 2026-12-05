@@ -828,6 +828,36 @@ async function killedInSecondAsk(fw: Framework) {
   );
 }
 
+// 27.
+async function abortedThenKilled(fw: Framework) {
+  await checkOf(
+    fw,
+    "[T-16, T-14] a turn left by an invocation killed mid-call, then a new turn whose service is killed in its own tool's call: the left run aborted, the retry keeps the new turn's run, the turn answered, the callee invoked once for it",
+    async () => {
+      const left = await send(fw, 'c27', { text: 'First c27', seconds: SHORT, toolSeconds: 3 });
+      await calling(fw, 'c27');
+      await admin(left.id, 'kill');
+      await ended(left.id, 10_000, 'the killed invocation to end');
+      const sent = await send(fw, 'c27', { text: 'Then First c27', seconds: SHORT, toolSeconds: LONG });
+      await until("the new turn's call to run", 20_000, async () => {
+        const calls = await callsOf(fw, 'c27');
+        return calls.length === 2 && calls[1]!.status === 'running' ? calls[1] : undefined;
+      });
+      await restartService(fw);
+      answerOf(await sent.reply, 'the new turn');
+      // The new process's record: what the retry asked.
+      const requests = requestsOf(await asked(fw, 'c27'));
+      assert.deepEqual(
+        requests.map((r) => [r.text, r.how]),
+        [[`Napped ${LONG} s`, 'answered']],
+        `the retry asked only for the tool's result, once: ${brief(requests)}`,
+      );
+      const calls = await callsOf(fw, 'c27');
+      assert.equal(calls.length, 2, `invocations of the callee, one per turn: ${JSON.stringify(calls)}`);
+    },
+  );
+}
+
 // 26. and 10.
 async function leftWithRequestIds(fw: Framework) {
   await checkOf(
@@ -916,6 +946,7 @@ async function checks(fw: Framework) {
   await killedInCall(fw);
   await killedInWork(fw);
   await killedInSecondAsk(fw);
+  await abortedThenKilled(fw);
 }
 
 // --- The run
