@@ -232,15 +232,20 @@ value or error writes nothing. Source: `packages/sessions/src/driver.ts`
 **S-14.** The attempt's end closes its database sessions. A `ctx.db` call
 already waiting on Restate rejects with `AttemptShutDown`, or with the plain
 "the database is closed" if the session's close reaches it first: either may
-reach such a call (see section 7). The first call made
-afterwards on an open session rejects with a plain `Error` ("the database is
-closed"), not `AttemptShutDown`, and retires the session; the next call opens
-a new session, whose open the VM refuses, and rejects with `AttemptShutDown`.
-Not observed by a test: a call already waiting on Restate as the attempt ends
-(no test holds one there on a server). Source:
+reach such a call (see section 7). The commit of a transaction that writes
+nothing and sends, waiting on its sends' group as the attempt ends, rejects
+with `AttemptShutDown`: that group waits after the database's commit, so the
+session is usable until the close reaches it, and the commit of a transaction
+that sends is read as the attempt's end whatever the session says. The first
+call made afterwards on an open session rejects with a plain `Error` ("the
+database is closed"), not `AttemptShutDown`, and retires the session; the next
+call opens a new session, whose open the VM refuses, and rejects with
+`AttemptShutDown`. Not observed by a test: a read already waiting on Restate as
+the attempt ends (no test holds one there on a server). Source:
 `packages/sessions/src/session.ts` `Session.track`, `Attempt.callNow`,
 `Attempt.start`; `packages/sessions/src/database.ts` `Sql.failure`,
-`stateWaitFailure`. Read: `restate-sdk-shared-core@bfa0347` `src/sql/mod.rs`
+`stateWaitFailure`; `packages/sessions/native/src/node.rs` `Database.commit`.
+Read: `restate-sdk-shared-core@bfa0347` `src/sql/mod.rs`
 `CLOSED`.
 
 ### The stop signal
