@@ -394,8 +394,6 @@ export class Connection extends Sql {
    */
   private readonly running = new AsyncLocalStorage<OpenTransaction>();
   private queue: Promise<unknown> = Promise.resolve();
-  /** The last transaction queued, until it ends. A call queued behind it fires its gate (`queued`). */
-  private tail: Gate | undefined;
   /** Calls queued and not settled. With none, a call can take the fast path. */
   private inflight = 0;
   private readonly release = (): void => {
@@ -420,19 +418,12 @@ export class Connection extends Sql {
    * in it ends the session.
    */
   transaction<T>(body: (tx: ConnectionTransaction) => Promise<T>): Promise<T> {
-    const gate = new Gate();
-    return this.serial(async () => {
-      try {
-        return await this.run(gate, body);
-      } finally {
-        if (this.tail === gate) this.tail = undefined;
-      }
-    }, gate);
+    return this.serial(() => this.run(body));
   }
 
-  private async run<T>(gate: Gate, body: (tx: ConnectionTransaction) => Promise<T>): Promise<T> {
+  private async run<T>(body: (tx: ConnectionTransaction) => Promise<T>): Promise<T> {
     await this.request(() => this.native.begin());
-    const tx = new OpenTransaction(this.native, this.boundary, gate.promise);
+    const tx = new OpenTransaction(this.native, this.boundary);
     let result: T;
     try {
       result = await this.running.run(tx, () => body(tx));
@@ -487,13 +478,10 @@ export class Connection extends Sql {
   }
 
   /** Queue `call` after earlier calls. Refused from the body of an open transaction (the guard). */
-  private serial<T>(call: () => Promise<T>, transaction?: Gate): Promise<T> {
+  private serial<T>(call: () => Promise<T>): Promise<T> {
     if (this.running.getStore()?.open) {
       return Promise.reject(new SqlError('inside a transaction, use the transaction handle its body gets'));
     }
-    // Tell the last transaction a call waits for it. A new transaction becomes the last.
-    this.tail?.fire();
-    if (transaction !== undefined) this.tail = transaction;
     this.inflight++;
     const result = this.queue.then(call);
     this.queue = result.then(this.release, this.release);
@@ -534,23 +522,6 @@ export interface ConnectionTransaction extends DatabaseWriter {
    * replaces it.
    */
   commitWith(commit: VmCommit): void;
-  /**
-   * Settles (never rejects) once another call queues behind this transaction,
-   * so a body holding it open can return. A call made before the transaction
-   * began, or from the body (refused), does not settle it.
-   */
-  readonly queued: Promise<void>;
-}
-
-class Gate {
-  readonly promise: Promise<void>;
-  private resolve!: () => void;
-  constructor() {
-    this.promise = new Promise<void>((resolve) => (this.resolve = resolve));
-  }
-  fire(): void {
-    this.resolve();
-  }
 }
 
 /** A {@link ConnectionTransaction}, open until its body settles. Its calls queue as the header says. */
@@ -565,12 +536,6 @@ class OpenTransaction extends Sql implements ConnectionTransaction {
     this.inflight--;
   };
   private ended = false;
-  readonly queued: Promise<void>;
-
-  constructor(native: NativeSession, boundary: Boundary, queued: Promise<void>) {
-    super(native, boundary);
-    this.queued = queued;
-  }
 
   get open(): boolean {
     return !this.ended;

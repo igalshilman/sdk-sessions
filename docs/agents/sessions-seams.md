@@ -187,6 +187,8 @@ SDK's re-exports (`TerminalError`, `CancelledError`, the definition types). Its 
 - **Not agents-only.** The first-release tree's `packages/ai/src/pi/storage.ts:21` still imports `deferSql`/`undeferSql`, and
   `SqlKvDatabase` keeps the `commits` option. **Additive later** in any case (an export, an option, and a public
   promise already shipped), but pruning them breaks `@restatedev/ai`, not only the layer.
+- **Since removed.** The `commits` option went first; `deferSql`, `undeferSql`, `Transaction.queued` and the addon's
+  `queryColumnsAfter` followed, once nothing used them. A rebuilt batching mode takes them from `6bee9fec`.
 
 ### 10. `start` / `attach`: a call by its invocation id
 

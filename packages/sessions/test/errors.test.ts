@@ -182,7 +182,7 @@ it('[S-37] a call of ctx.db from work started before a transaction is not refuse
       await gate.promise;
       return a.db.values('SELECT 1');
     })();
-    const first = await a.db.transaction(async (tx) => {
+    const first = await a.db.transaction(async () => {
       gate.resolve();
       // Awaiting `work` here would wait forever: it waits for this transaction.
       return Promise.race([
@@ -190,10 +190,10 @@ it('[S-37] a call of ctx.db from work started before a transaction is not refuse
           () => 'answered',
           () => 'refused',
         ),
-        tx.queued.then(() => 'queued'),
+        new Promise((resolve) => setTimeout(() => resolve('waiting'), 50)),
       ]);
     });
-    expect(first).toBe('queued');
+    expect(first).toBe('waiting');
     expect(await work).toEqual([[1]]);
   });
 });

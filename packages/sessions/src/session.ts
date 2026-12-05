@@ -46,12 +46,6 @@ export interface Transaction extends DatabaseWriter {
    * stored together or not at all. A delay counts from the commit.
    */
   readonly send: Send;
-  /**
-   * Settles (never rejects) once another `ctx.db` call waits for this
-   * transaction. A body that keeps the transaction open for more work can
-   * return then, so the other call waits for one commit and no more.
-   */
-  readonly queued: Promise<void>;
 }
 
 /** What a session object gives its attempts. */
@@ -154,11 +148,8 @@ function forHandlerNow<T>(call: T | Promise<T>): T | Promise<T> {
 }
 
 /** The SQL of a transaction body over `tx`, failing as {@link forHandler} does. */
-function forBody(tx: ConnectionTransaction): DatabaseWriter & { readonly queued: Promise<void> } {
-  return {
-    ...sqlOver((sql, params) => forHandlerNow(tx.queryColumnsNow(sql, params)), handlerError),
-    queued: tx.queued,
-  };
+function forBody(tx: ConnectionTransaction): DatabaseWriter {
+  return sqlOver((sql, params) => forHandlerNow(tx.queryColumnsNow(sql, params)), handlerError);
 }
 
 /**
