@@ -148,10 +148,11 @@ export function bankDyingIn(bank: { readonly name: string }, dying: number[]) {
 
 /**
  * A session object `object` at key `k`, its state living across attempts.
- * `run` is an attempt of a handler; `kill` ends it as a crash does: what it
- * stored stays, it stores nothing more (its fence closes), and nothing of it
- * is torn down, but its stop signal aborts with the attempt's end, as
- * Restate's shutdown of an attempt does; `cancel` cancels its invocation,
+ * `run` is an attempt of a handler; `kill` ends it as Restate's shutdown of
+ * an attempt does: what it stored stays, it stores nothing more (its fence
+ * closes), its stop signal and `attemptCompletedSignal` abort with the
+ * attempt's end, and so its SQL session closes, as a real attempt's does; its
+ * function runs on until it settles. `cancel` cancels its invocation,
  * as Restate does. `read` is a view, in an attempt of its own, which it hands its own count of scopes.
  * `open` is how many scopes keep the latest attempt alive (`ctx.working`, `ctx.stoppable`, the integrations'
  * hooks), but those a `ctx.suspendable` stops.

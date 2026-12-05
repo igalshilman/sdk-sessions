@@ -202,8 +202,12 @@ function tasksIn(rows: unknown): Task[] {
 
 /**
  * A turn whose first model request fails, so that pi stores the failure and waits `delay` ms to ask again. The
- * invocation is cancelled, or its attempt ends, `after` ms into the wait. What was stored then, how the first
- * attempt's function ended, and how long the next attempt took to answer.
+ * invocation is cancelled, or its attempt ends, `after` ms into the wait. After a cancellation the next invocation
+ * starts once the first attempt's function has settled, as the key's next writer would. After an end the next attempt
+ * starts at once, while the first attempt's function still waits out pi's backoff, as Restate starts the next
+ * attempt of a shut-down one: each attempt is a database of its own here, and the ended one's session is closed.
+ * What was stored, how the first attempt's function ended, when the next attempt started, and how long it took to
+ * answer.
  */
 async function duringRetryWait(how: 'cancel' | 'end', delay: number, after: number) {
   const { models, asked } = failingFirst();
@@ -227,12 +231,15 @@ async function duringRetryWait(how: 'cancel' | 'end', delay: number, after: numb
   );
   const stored = tasks.find((t) => t.state.status === 'sleeping' && t.state.checkpoint?.phase === 'retry');
   const cut = Date.now();
-  if (how === 'cancel') first.cancel();
-  else first.kill();
-  const failed = await Promise.race([answering, never(5000)]);
+  let failed: unknown;
+  if (how === 'cancel') {
+    first.cancel();
+    failed = await Promise.race([answering, never(5000)]);
+  } else first.kill();
   const started = Date.now();
   const answer = await object.run(how === 'cancel' ? 'inv2' : 'inv1', chat(how === 'cancel' ? 'Hello' : 'Hi')).result;
   const answered = Date.now() - started;
+  if (how === 'end') failed = await Promise.race([answering, never(5000)]);
   return { stored, cut, failed, started, answer, answered };
 }
 
@@ -255,13 +262,16 @@ describe('a model request that failed, and the wait before pi asks again', () =>
   );
 
   it('waits in the next attempt only what is left of the wait', async () => {
-    // The attempt ends 2 s into a wait of 4 s: the next attempt asks again when the stored deadline comes, about 2 s
-    // later, not after a wait of its own from the start.
+    // The attempt ends 2 s into a wait of 4 s, and the next attempt starts at once, while the first one's function
+    // still waits. The next attempt asks again when the stored deadline comes, about 2 s after it started: not at
+    // once, and not after a wait of its own from the start.
     const { stored, started, answer, answered } = await duringRetryWait('end', 4000, 2000);
     expect(answer).toBe('Hello');
     const left = stored!.state.until! - started;
+    // The premise: about 2 s of the wait were left when the next attempt started.
+    expect(left).toBeGreaterThan(1500);
     expect(left).toBeLessThan(2500);
-    expect(answered).toBeLessThan(3200);
     expect(answered).toBeGreaterThan(left - 300);
-  }, 10_000);
+    expect(answered).toBeLessThan(left + 700);
+  }, 15_000);
 });
