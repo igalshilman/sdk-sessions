@@ -350,6 +350,8 @@ export class Attempt {
   /** Schemas applied in this session. A view applies them only in its session. */
   private readonly ensured = new Map<string, Schema>();
   private ended = false;
+  /** {@link end} began: the other databases are ending. */
+  private ending = false;
 
   constructor(host: AttemptHost, view: boolean, config: ObjectConfig = {}, name?: string) {
     this.host = host;
@@ -371,7 +373,7 @@ export class Attempt {
 
   /** See {@link database}. */
   database(name: string): Database {
-    if (this.ended) throw new Error('the handler has ended: its SQL session is closed');
+    if (this.ended || this.ending) throw new Error('the handler has ended: its SQL session is closed');
     let other = this.databases.get(name);
     if (other === undefined) this.databases.set(name, (other = new Attempt(this.host, this.view, this.config, name)));
     return other.db;
@@ -405,6 +407,8 @@ export class Attempt {
 
   /** The handler ended with `outcome`. The key's other databases end first, as the handler left them. */
   async end<T>(outcome: Outcome<T>): Promise<T> {
+    // None opens from here: nothing would end it.
+    this.ending = true;
     const databases = await Promise.allSettled([...this.databases.values()].map((d) => d.end({ value: undefined })));
     const value = await this.endSession(outcome);
     const failed = databases.find((d) => d.status === 'rejected');
