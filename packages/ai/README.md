@@ -95,7 +95,10 @@ answer, and its message is not stored, so a second turn in one invocation
 passes another `requestId`; across attempts the same id is the retry; across
 invocations an id the conversation holds returns that submission's answer,
 which makes a message under an id of the caller's own idempotent. A run that
-does not end `done` is a `TerminalError`. Two turns in one invocation
+does not end `done` is a `TerminalError` whose message names pi's reason
+only (`unanswered: model_error`); the provider's message, which can echo what
+the request carried, is on the span `withPi.ask` in Restate's UI. Two turns
+in one invocation
 ([`pi-teller.ts`](../examples/docs/pi-teller.ts)):
 
 ````ts

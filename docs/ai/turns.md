@@ -108,8 +108,9 @@ for a retry takes effect.
 
 **The model fails.** pi retries the request inside the attempt, then ends
 the turn: `ask` rejects with a `TerminalError`, which Restate does not retry,
-and the caller gets that error. Its message names pi's reason and carries
-the provider's error, `unanswered: model_error: <the provider's message>`.
+and the caller gets that error. Its message names pi's reason only,
+`unanswered: model_error`; the provider's message, which can echo what the
+request carried, is on the turn's span (`withPi.ask`) in Restate's UI.
 
 A turn another invocation left (killed, or cancelled while nothing could
 stop it) is aborted before the next message: its message stays, with no

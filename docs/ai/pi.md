@@ -51,7 +51,8 @@ OPENAI_API_KEY=… node docs/pi-teller.ts    # from packages/examples
 ```
 
 A wrong key fails the turn: the caller gets a `TerminalError` whose message
-is pi's reason and the provider's error
+is pi's reason (`unanswered: model_error`); the provider's error is on the
+turn's span in Restate's UI
 ([when things go wrong](#when-things-go-wrong)).
 
 ## Configure once
@@ -80,9 +81,12 @@ chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
 `ask(message)` submits the message to pi's root conversation and returns
 the text of the reply that answered it. A run that does not end `done`
 rejects `ask` with a `TerminalError` whose message is
-`unanswered: <pi's reason>`, followed by the detail pi stored, such as the
-provider's error message (up to 1000 characters):
-`unanswered: model_error: 401 Incorrect API key provided`, say.
+`unanswered: <pi's reason>`, `unanswered: model_error` say. The detail pi
+stored, such as the provider's error message, can echo what the request
+carried, so it does not go to the caller: it is on a span `withPi.ask` of
+the invocation, in Restate's UI, which ends with the error
+`unanswered: <reason>: <detail>` (the detail up to 1000 characters). A turn
+that is answered opens no span.
 
 ### The request id
 
@@ -238,9 +242,10 @@ const transfer = (ctx: restate.SessionContext) =>
 - **A model request fails.** pi retries it inside the attempt if pi deems the
   error retryable, under the same retry policy. When the policy gives up, or
   the error is not retryable, `ask` rejects with a `TerminalError`, which
-  Restate does not retry. Its message is pi's reason and the provider's
-  error (`unanswered: model_error: …`): the caller gets it, and Restate
-  shows it as the invocation's failure.
+  Restate does not retry. Its message is pi's reason
+  (`unanswered: model_error`): the caller gets it, and Restate shows it as
+  the invocation's failure. The provider's error is on the span
+  `withPi.ask`.
 - **The invocation is cancelled.** A model request in flight is aborted at
   once, and the history holds the message with no reply. A tool gets the
   aborted signal; pi waits for its `execute` to settle, then ends the turn.
