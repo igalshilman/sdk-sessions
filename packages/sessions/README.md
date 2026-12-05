@@ -70,9 +70,10 @@ A name is either a handler or a view, not both. Each one is a function, or
 `description`, `ingressPrivate`, …). You only annotate the input; `ctx` is
 inferred. `description`, `options` and `metadata` work as on any virtual
 object, and each option resolves as the SDK resolves it: the handler's own,
-else its object's `options`, else the endpoint's default service options. A
-hook's `handler` interceptor wraps each attempt; a session object's context
-has no `ctx.run`, so a `run` interceptor is never called. Three options are
+else its object's `options`, else the endpoint's default service options;
+`hooks` add up, the object's (else the endpoint's default) before the
+handler's. A hook's `handler` interceptor wraps each attempt; a session
+object's context has no `ctx.run`, so a `run` interceptor is never called. Three options are
 refused: a session object starts an invocation with only its database's head
 preloaded, and hides the database's state operations in Restate's UI, so it
 sets `state` and `enableLazyState` itself; and its attempts are never

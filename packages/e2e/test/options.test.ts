@@ -6,7 +6,21 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
-import { admin, attach, held, resolveAwakeable, send, serve, server, skip, until } from './restate.ts';
+import { goAway } from '@restatedev/sessions/internal';
+import {
+  admin,
+  attach,
+  gate,
+  held,
+  isWaiting,
+  open,
+  resolveAwakeable,
+  send,
+  serve,
+  server,
+  skip,
+  until,
+} from './restate.ts';
 
 /** An error the object's `asTerminalError` maps to a TerminalError of code 422. */
 class Mapped extends Error {}
@@ -30,6 +44,8 @@ const hook: restate.HooksProvider = ({ request }) => ({
 
 /** Keys whose handler reached the point where the test acts. */
 const ready = new Set<string>();
+/** Keys whose stop signal aborted. */
+const stopped = new Set<string>();
 
 const optioned = restate.sessionObject({
   name: 'Optioned',
@@ -51,6 +67,14 @@ const optioned = restate.sessionObject({
         throw new Mapped('raw');
       },
     },
+    /** Waits outside Restate on a gate the test holds, then answers. */
+    waits: {
+      input: restate.serde.json,
+      handler: async (ctx: restate.SessionContext) => {
+        await gate(`waits/${ctx.key}`);
+        return Uint8Array.of(ctx.request.attempt);
+      },
+    },
     /** A call held through a cancellation, then its answer. */
     held: {
       input: restate.serde.json,
@@ -59,6 +83,7 @@ const optioned = restate.sessionObject({
         await ctx.stoppable(async (signal) => {
           ready.add(ctx.key);
           await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+          stopped.add(ctx.key);
         });
         return new TextEncoder().encode(await pending);
       },
@@ -129,7 +154,7 @@ describe.skipIf(skip)("a session object's options, against a Restate server", ()
     const id = await send('Optioned/c/held');
     await until('the held call and the stoppable scope', () => held.has('OptionedSlow/c') && ready.has('c'));
     await admin(id, 'cancel');
-    await sleep(500);
+    await until('the stop signal', () => stopped.has('c'));
     await resolveAwakeable(held.get('OptionedSlow/c')!, 'answered');
     const ended = await attachWithin(id, 10_000);
     expect(ended?.status).toBe(200);
@@ -141,5 +166,20 @@ describe.skipIf(skip)("a session object's options, against a Restate server", ()
     expect(hooked).toHaveLength(2);
     expect(hooked[0]).toMatch(/^before inv_/);
     expect(hooked[1]).toBe(hooked[0]!.replace('before', 'after'));
+  });
+
+  it("[S-4] a hook's handler interceptor and its next() reject with what ended the attempt, while the function runs on", async () => {
+    hooked.length = 0;
+    const id = await send('Optioned/e/waits');
+    await until('the function waiting on its gate', () => isWaiting('waits/e'));
+    // What a SIGTERM does: the attempt ends with a shutdown, and its function has not returned.
+    expect(goAway()).toBe(1);
+    await until('the hook', () => hooked.some((line) => line.startsWith('failed')));
+    expect(hooked[0]).toBe(`before ${id}`);
+    const failures = hooked.filter((line) => line.startsWith('failed'));
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatch(new RegExp(`^failed ${id}: Restate shut the attempt down`));
+    open('waits/e');
+    expect((await attach(id)).status).toBe(200);
   });
 });

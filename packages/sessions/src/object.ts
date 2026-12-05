@@ -211,7 +211,7 @@ export interface ResolvedEntry {
   outputSerde: Serde<unknown>;
   /** Which errors end the invocation instead of being retried. */
   asTerminalError?: (error: unknown) => restate.TerminalError | undefined;
-  /** The object's hooks, then the handler's. */
+  /** The object's hooks (else the endpoint's default), then the handler's. */
   hooks: readonly restate.HooksProvider[];
   /** Restate's inactivity timeout, in milliseconds, as the handler, else its object, else the endpoint's defaults set it. */
   inactivityTimeoutMs?: number;
