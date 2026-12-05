@@ -25,14 +25,26 @@ import { keptTools } from './tools.ts';
 /** The name of the extension that holds the `tools` option's tools. */
 const TOOLS = 'withPi.tools';
 
-/** The longest provider's message a failed turn's `TerminalError` carries, in characters. */
+/** The longest provider's message a failed turn's span carries, in characters. */
 const DETAIL = 1000;
 
-/** The `TerminalError` of a turn that settled `unanswered`: pi's reason, and its detail (the provider's message). */
-function unanswered(reason: string, detail: unknown): restate.TerminalError {
+/**
+ * The `TerminalError` of a turn that settled `unanswered`: pi's reason only. pi's detail (the provider's message,
+ * which can echo what the request carried) goes to the trace instead: a span `withPi.ask`, opened for nothing but
+ * this, ends with an error that says the reason and the detail, bounded.
+ */
+async function unanswered(
+  ctx: restate.SessionContext,
+  reason: string,
+  detail: unknown,
+): Promise<restate.TerminalError> {
+  const said = `unanswered: ${reason}`;
   const text = detail === undefined ? '' : typeof detail === 'string' ? detail : JSON.stringify(detail);
   const bounded = text.length > DETAIL ? `${text.slice(0, DETAIL)}…` : text;
-  return new restate.TerminalError(`unanswered: ${reason}${bounded === '' ? '' : `: ${bounded}`}`);
+  await ctx
+    .span('withPi.ask', () => Promise.reject(new Error(bounded === '' ? said : `${said}: ${bounded}`)))
+    .catch(() => undefined);
+  return new restate.TerminalError(said);
 }
 
 /** `withPi`'s options: pi's `Harness.open` options but the registry, which each invocation gets fresh. */
@@ -78,8 +90,8 @@ export type Pi<Tool extends ToolRegistration = ToolRegistration> = {
    * under `options.requestId`, by default the invocation id, so a retry finds its submission and waits for its run.
    * One id is one submission: an id the conversation already holds, in this attempt or from another invocation,
    * returns that submission's answer, without storing `message`. To ask again in one invocation, pass another
-   * `requestId`. A run that does not end `done` is a `TerminalError` whose message is `unanswered: <pi's reason>`,
-   * then pi's detail (the provider's message), up to 1000 characters.
+   * `requestId`. A run that does not end `done` is a `TerminalError` whose message is `unanswered: <pi's reason>`;
+   * pi's detail (the provider's message), up to 1000 characters, is on a span `withPi.ask` of the invocation.
    */
   readonly ask: (message: string, options?: AskOptions) => Promise<string>;
   /**
@@ -171,7 +183,7 @@ export function withPi<Tool extends ToolRegistration = ToolRegistration>(options
         const submission = await root.submit({ type: 'input', content: message, requestId }, context);
         const settled = await submission.wait(context);
         if (settled.type !== 'input' || settled.status !== 'done') {
-          throw unanswered(settled.reason ?? settled.status, settled.detail);
+          throw await unanswered(ctx, settled.reason ?? settled.status, settled.detail);
         }
         // The submission's answer: the reply that settled it, read back through pi's storage.
         const { items } = await root.entries(

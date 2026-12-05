@@ -23,7 +23,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { keptModels, keptTools, openSqlKvStorage, type PiOptions, withPi } from '@restatedev/ai/pi';
 import { callTools, fakeProvider, say, teller, textOf, unavailable } from './fakes/pi.ts';
-import { bankDyingIn, objectOf } from './attempt.ts';
+import { bankDyingIn, objectOf, type Span } from './attempt.ts';
 
 const books = restate.sessionObject({
   name: 'books',
@@ -730,26 +730,47 @@ describe('withPi', () => {
     expect(said).toEqual(['user: Hello', 'assistant: Ask me to "move 5 from 1 to 2", or to "audit" the books.']);
   });
 
-  it("[T-11] says the run's reason and the provider's message in the TerminalError of a failed turn", async () => {
+  it("[T-11] says the run's reason, and not the provider's message, in the TerminalError of a failed turn; the message is on the span `withPi.ask`", async () => {
     const models = createModels();
     models.setProvider(fakeProvider('teller', 'teller', () => unavailable('401 Incorrect API key provided')));
     const object = objectOf(bank, async () => 'moved 5');
     const chat = chatOn(withPi({ models, agent: { model }, settings: { retry: { enabled: false } } }));
-    const run = object.run('inv1', (ctx) => chat(ctx, 'Hello'));
-    await expect(run.result).rejects.toBeInstanceOf(restate.TerminalError);
-    await expect(run.result).rejects.toThrow(/^unanswered: model_error: .*401 Incorrect API key provided/);
+    const spans: Span[] = [];
+    const error = (await object
+      .run('inv1', (ctx) => chat(ctx, 'Hello'), { spans })
+      .result.catch((e: unknown) => e)) as Error;
+    expect(error).toBeInstanceOf(restate.TerminalError);
+    expect(error.message).toBe('unanswered: model_error');
+    expect(spans).toEqual([
+      {
+        name: 'withPi.ask',
+        failure: expect.stringMatching(/^unanswered: model_error: .*401 Incorrect API key provided/),
+      },
+    ]);
   });
 
-  it("[T-11] bounds the provider's message in the TerminalError to 1000 characters", async () => {
+  it("[T-11] bounds the provider's message on the span to 1000 characters", async () => {
     const models = createModels();
     const long = `500 ${'x'.repeat(5000)}`;
     models.setProvider(fakeProvider('teller', 'teller', () => unavailable(long)));
     const object = objectOf(bank, async () => 'moved 5');
     const chat = chatOn(withPi({ models, agent: { model }, settings: { retry: { enabled: false } } }));
-    const error = (await object.run('inv1', (ctx) => chat(ctx, 'Hello')).result.catch((e: unknown) => e)) as Error;
-    expect(error).toBeInstanceOf(restate.TerminalError);
-    expect(error.message).toMatch(/^unanswered: model_error: 500 x+…$/);
-    expect(error.message.length).toBe('unanswered: model_error: '.length + 1000 + 1);
+    const spans: Span[] = [];
+    const error = (await object
+      .run('inv1', (ctx) => chat(ctx, 'Hello'), { spans })
+      .result.catch((e: unknown) => e)) as Error;
+    expect(error.message).toBe('unanswered: model_error');
+    expect(spans).toHaveLength(1);
+    expect(spans[0]!.failure).toMatch(/^unanswered: model_error: 500 x+…$/);
+    expect(spans[0]!.failure!.length).toBe('unanswered: model_error: '.length + 1000 + 1);
+  });
+
+  it('[T-11] opens no span for a turn that is answered', async () => {
+    const { models } = tellerModels();
+    const object = objectOf(bank, async () => 'moved 5');
+    const spans: Span[] = [];
+    await object.run('inv1', (ctx) => chatOn(withPi({ models, agent: { model } }))(ctx, 'Hello'), { spans }).result;
+    expect(spans).toEqual([]);
   });
 
   it("[T-11] returns the text of the submission's answer: a round whose tool ends the run answers with that reply's text", async () => {
