@@ -4,7 +4,7 @@
 // the model again for what pi stored, and the tool's call to another object
 // carries the same idempotency key both times. A second message continues
 // pi's history; a view reads it back. `withPi` hands each invocation a fresh
-// registry, one `ask`, reads that resume nothing, and a Harness kept alive,
+// registry, `ask`, reads that resume nothing, and a Harness kept alive,
 // that aborts a left run, opened on first use and closed at the closure's end.
 import { describe, expect, it, type MockInstance, vi } from 'vitest';
 import * as restate from '@restatedev/sessions';
@@ -436,21 +436,20 @@ describe('withPi', () => {
     expect(said.filter((m) => m.startsWith('user: '))).toEqual(['user: Please move 5 from 1 to 2']);
   });
 
-  it('[T-3] takes one ask per invocation: a second is a TerminalError, and asks nothing', async () => {
+  it("[T-3] answers a second ask under the same request id with the first's answer, and asks nothing", async () => {
     const { models, asked } = tellerModels();
     const object = objectOf(bank, async () => 'moved 5');
     const pi = withPi({ models, agent: { model } });
-    let first: string | undefined;
-    const run = object.run('inv1', (ctx) =>
-      pi(ctx, async ({ ask }) => {
-        first = await ask('Hello');
-        return ask('Hello again');
-      }),
-    );
-    await expect(run.result).rejects.toBeInstanceOf(restate.TerminalError);
-    await expect(run.result).rejects.toThrow(/one ask per invocation/);
-    expect(first).toBe('Ask me to "move 5 from 1 to 2", or to "audit" the books.');
+    const answers = await object.run('inv1', (ctx) =>
+      pi(ctx, async ({ ask }) => [await ask('Hello'), await ask('Please audit the books')]),
+    ).result;
+    expect(answers).toEqual([
+      'Ask me to "move 5 from 1 to 2", or to "audit" the books.',
+      'Ask me to "move 5 from 1 to 2", or to "audit" the books.',
+    ]);
     expect(asked).toEqual(['Hello']);
+    const said = await object.run('read', historyOn(pi)).result;
+    expect(said.filter((m) => m.startsWith('user: '))).toEqual(['user: Hello']);
   });
 
   it('[T-11] ends a run pi does not end done with a TerminalError', async () => {
@@ -649,26 +648,32 @@ describe('withPi', () => {
     ['two closures of one factory', (pi: ReturnType<typeof withPi>) => [pi, pi]],
     ['two factories', (pi: ReturnType<typeof withPi>, other: ReturnType<typeof withPi>) => [pi, other]],
   ] as const)(
-    '[T-3] takes one ask per invocation across %s: the second is a TerminalError, and asks nothing',
+    "[T-3] answers a second ask under the invocation id across %s with the first's answer, and asks nothing",
     async (_how, pick) => {
       const { models, asked } = tellerModels();
       const object = objectOf(bank, async () => 'moved 5');
       const [a, b] = pick(withPi({ models, agent: { model } }), withPi({ models, agent: { model } }));
-      let first: string | undefined;
-      const run = object.run('inv1', async (ctx) => {
-        first = await a!(ctx, ({ ask }) => ask('Hello'));
-        return b!(ctx, ({ ask }) => ask('Please audit the books'));
-      });
-      await expect(run.result).rejects.toBeInstanceOf(restate.TerminalError);
-      await expect(run.result).rejects.toThrow(/one ask per invocation/);
-      expect(first).toBe('Ask me to "move 5 from 1 to 2", or to "audit" the books.');
+      const answers = await object.run('inv1', async (ctx) => [
+        await a!(ctx, ({ ask }) => ask('Hello')),
+        await b!(ctx, ({ ask }) => ask('Please audit the books')),
+      ]).result;
+      expect(answers).toEqual([
+        'Ask me to "move 5 from 1 to 2", or to "audit" the books.',
+        'Ask me to "move 5 from 1 to 2", or to "audit" the books.',
+      ]);
       expect(asked).toEqual(['Hello']);
     },
   );
 
-  it('[T-3] takes no second ask in an invocation whose first ask failed', async () => {
+  it("[T-3] rejects a second ask under the id of a failed first ask with the first's error, and asks nothing", async () => {
     const models = createModels();
-    models.setProvider(fakeProvider('teller', 'teller', () => unavailable('503 Service Unavailable')));
+    let requests = 0;
+    models.setProvider(
+      fakeProvider('teller', 'teller', () => {
+        requests++;
+        return unavailable('503 Service Unavailable');
+      }),
+    );
     const object = objectOf(bank, async () => 'moved 5');
     const pi = withPi({ models, agent: { model }, settings: { retry: { enabled: false } } });
     const errors: unknown[] = [];
@@ -676,24 +681,43 @@ describe('withPi', () => {
       await pi(ctx, ({ ask }) => ask('Hello')).catch((e: unknown) => void errors.push(e));
       return pi(ctx, ({ ask }) => ask('Hello again'));
     });
-    await expect(run.result).rejects.toThrow(/one ask per invocation/);
+    await expect(run.result).rejects.toBeInstanceOf(restate.TerminalError);
+    await expect(run.result).rejects.toThrow(/^unanswered: model_error/);
     expect(errors).toHaveLength(1);
     expect(String(errors[0])).toMatch(/^TerminalError: unanswered: model_error/);
+    expect(requests).toBe(1);
   });
 
-  it('[T-3] takes one of two asks made at once in two closures: the other is a TerminalError, and the model is asked once', async () => {
-    const { models, asked } = tellerModels();
-    const object = objectOf(bank, async () => 'moved 5');
-    const pi = withPi({ models, agent: { model } });
-    const outcomes = await object.run('inv1', (ctx) =>
-      Promise.allSettled([pi(ctx, ({ ask }) => ask('Hello')), pi(ctx, ({ ask }) => ask('Please audit the books'))]),
-    ).result;
-    expect(outcomes.map((o) => o.status)).toEqual(['fulfilled', 'rejected']);
-    const second = outcomes[1] as PromiseRejectedResult;
-    expect(second.reason).toBeInstanceOf(restate.TerminalError);
-    expect(String(second.reason)).toMatch(/one ask per invocation/);
-    expect(asked).toEqual(['Hello']);
-  });
+  it.each([
+    ['the invocation id', undefined, undefined],
+    ['different ids', 'a', 'b'],
+  ])(
+    "[T-3] two asks made at once in two closures, under %s: each closure's Harness writes pi's storage, and pi refuses the second's commit with a plain Error; the retry answers both",
+    async (_, first, second) => {
+      const { models, asked } = tellerModels();
+      const object = objectOf(bank, async () => 'moved 5');
+      const pi = withPi({ models, agent: { model } });
+      const both = (ctx: restate.SessionContext) =>
+        Promise.allSettled([
+          pi(ctx, ({ ask }) => ask('Hello', first === undefined ? undefined : { requestId: first })),
+          pi(ctx, ({ ask }) => ask('Good morning', second === undefined ? undefined : { requestId: second })),
+        ]);
+      const outcomes = await object.run('inv1', both).result;
+      expect(outcomes[0]).toEqual({
+        status: 'fulfilled',
+        value: 'Ask me to "move 5 from 1 to 2", or to "audit" the books.',
+      });
+      expect(outcomes[1]?.status).toBe('rejected');
+      const refused = (outcomes[1] as PromiseRejectedResult).reason as Error;
+      expect(refused.message).toMatch(/^ID \d+ already belongs to /);
+      expect(refused).not.toBeInstanceOf(restate.TerminalError);
+      expect(asked).toEqual(['Hello']);
+      // Restate retries the invocation: the retry finds the first submission, and makes the second's.
+      const retried = await object.run('inv1', both).result;
+      expect(retried.map((o) => o.status)).toEqual(['fulfilled', 'fulfilled']);
+      expect(asked).toEqual(second === undefined ? ['Hello'] : ['Hello', 'Good morning']);
+    },
+  );
 
   it('[T-3] lets one closure ask and another read the messages in the same invocation', async () => {
     const { models } = tellerModels();

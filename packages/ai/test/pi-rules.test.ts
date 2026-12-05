@@ -225,7 +225,7 @@ const suspendingTransferOf = (ctx: restate.SessionContext) =>
     },
   });
 
-/** inv1 submits `message` under `requestId`, and dies in the tool's call: its run is left, then inv2 opens pi. */
+/** inv1 submits a transfer under `requestId`, and dies in the tool's call: its run is left, then inv2 asks under `hello`. */
 async function leftBy(requestId: string | undefined) {
   const { models } = teller();
   const { object, calls, inTool } = bankDyingIn(bank, [1]);
@@ -240,8 +240,31 @@ async function leftBy(requestId: string | undefined) {
   );
   await inTool(1);
   first.kill();
-  const answer = await object.run('inv2', (ctx) => pi(ctx, ({ ask }) => ask('Hello'))).result;
+  const answer = await object.run('inv2', (ctx) => pi(ctx, ({ ask }) => ask('Hello', { requestId: 'hello' }))).result;
   return { answer, calls };
+}
+
+/** inv1 asks `Hello` under `a`, then the transfer under `b`, and dies in the transfer's call. */
+async function diesInSecond() {
+  const { models, requests } = teller();
+  const { object, calls, inTool } = bankDyingIn(bank, [1]);
+  const pi = withPi({ models, agent: { model }, tools: (ctx) => [transferOf(ctx)] });
+  const first = object.run('inv1', (ctx) =>
+    pi(ctx, async ({ ask }) => [
+      await ask('Hello', { requestId: 'a' }),
+      await ask('Please move 5 from 1 to 2', { requestId: 'b' }),
+    ]),
+  );
+  await inTool(1);
+  first.kill();
+  return { object, pi, requests, calls };
+}
+
+/** A registry with the extension `bank`: `transfer`. */
+function bankRegistry(ctx: restate.SessionContext) {
+  const registry = createRegistry();
+  registry.install(defineExtension({ name: 'bank', tools: [transferOf(ctx)] }));
+  return registry;
 }
 
 /** inv1 dies in its tool's call, the tool installed at the top of the closure: its run is cut off in the call. */
@@ -341,7 +364,7 @@ describe('withPi: the closure', () => {
     ).rejects.toThrow(/transaction is not a function/);
   });
 
-  it('[T-9] owns tables prefixed `restate_pi_`, and the message’s request id is the invocation id', async () => {
+  it('[T-9] owns tables prefixed `restate_pi_` and `restate_withpi_writer`, which names the invocation; the message’s request id is the invocation id by default', async () => {
     const { models } = teller();
     const { object, inTool } = bankDyingIn(bank, [1]);
     const pi = withPi({ models, agent: { model }, tools: (ctx) => [transferOf(ctx)] });
@@ -355,7 +378,59 @@ describe('withPi: the closure', () => {
     // Every table but the database's own.
     expect(
       tables.filter((t) => !t.startsWith('restate_pi_') && !t.startsWith('_') && !t.startsWith('sqlite_')),
-    ).toEqual([]);
+    ).toEqual(['restate_withpi_writer']);
+    expect(await object.run('writer', (ctx) => ctx.db.query('SELECT * FROM restate_withpi_writer')).result).toEqual([
+      { singleton: 1, invocation: 'inv1' },
+    ]);
+  });
+
+  it('[T-16] records the writer in pi’s own commits: a turn makes as many commits as pi opened without `abortLeft`', async () => {
+    const { models } = teller();
+    /** The commits of each of three turns on a fresh key: hand-wired, without `abortLeft`, or through `withPi`. */
+    const commitsOf = async (how: 'pieces' | 'withPi') => {
+      const object = objectOf(bank, async () => 'moved 5');
+      const pi = withPi({ models, agent: { model } });
+      const counts: number[] = [];
+      for (const [id, message] of [
+        ['inv1', 'Hello'],
+        ['inv2', 'Again'],
+        ['inv3', 'Once more'],
+      ] as const) {
+        let commits = 0;
+        await object.run(
+          id,
+          async (ctx) => {
+            if (how === 'withPi') return pi(ctx, ({ ask }) => ask(message));
+            const harness = await Harness.open(
+              await openSqlKvStorage(ctx.db),
+              { models: keptModels(ctx, models), registry: keptTools(ctx, createRegistry()) },
+              BACKGROUND_CONTEXT,
+            );
+            try {
+              const root = await harness.root(BACKGROUND_CONTEXT, { agent: { model } });
+              const input = { type: 'input' as const, content: message, requestId: ctx.request.id };
+              const settled = await (await root.submit(input, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+              if (settled.type === 'input' && settled.status === 'done') {
+                await root.entries(
+                  { minEntryId: settled.answer, maxEntryId: settled.answer },
+                  1,
+                  undefined,
+                  BACKGROUND_CONTEXT,
+                );
+              }
+              return settled.status;
+            } finally {
+              await harness.close(BACKGROUND_CONTEXT);
+            }
+          },
+          { onSync: async () => void commits++ },
+        ).result;
+        counts.push(commits);
+      }
+      return counts;
+    };
+    const pieces = await commitsOf('pieces');
+    expect(await commitsOf('withPi')).toEqual(pieces);
   });
 });
 
@@ -591,20 +666,242 @@ describe('withPi: a model request cut off by the attempt’s end', () => {
 });
 
 describe('withPi: runs another invocation left (abortLeft)', () => {
-  it('[T-16] aborts the run of an input whose request id is another invocation’s: its tool call is not run again', async () => {
-    const { calls } = await leftBy('inv1');
-    expect(calls).toHaveLength(1);
-  });
-
-  it('[T-16] keeps the run of an input whose request id is prefixed `<invocation id>:`: pi resumes it', async () => {
-    const { calls } = await leftBy('inv2:compaction');
-    expect(calls).toHaveLength(2);
-  });
+  it.each(['inv1', 'inv2', 'inv2:compaction', 'mine'])(
+    '[T-16] aborts the run of an input another invocation left, whatever its request id (%s): its tool call is not run again',
+    async (requestId) => {
+      const { answer, calls } = await leftBy(requestId);
+      expect(answer).toBe('You said: Hello');
+      expect(calls).toHaveLength(1);
+    },
+  );
 
   it('[T-16] keeps the run of an input without a request id: pi resumes it', async () => {
     const { calls } = await leftBy(undefined);
     expect(calls).toHaveLength(2);
   });
+
+  it('[T-16] keeps the run of an earlier attempt of the same invocation, whatever its request id: pi resumes it', async () => {
+    const { models, requests } = teller();
+    const { object, calls, inTool } = bankDyingIn(bank, [1]);
+    const pi = withPi({ models, agent: { model }, tools: (ctx) => [transferOf(ctx)] });
+    const submitted = (ctx: restate.SessionContext) =>
+      pi(ctx, async ({ harness }) => {
+        const root = await (await harness()).root(BACKGROUND_CONTEXT, { agent: { model } });
+        const input = { type: 'input' as const, content: 'Please move 5 from 1 to 2', requestId: 'mine' };
+        const record = await (await root.submit(input, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+        return record.status;
+      });
+    const first = object.run('inv1', submitted);
+    await inTool(1);
+    first.kill();
+    expect(await object.run('inv1', submitted).result).toBe('done');
+    expect(calls).toHaveLength(2);
+    expect(requests.map((r) => r.last)).toEqual(['Please move 5 from 1 to 2', 'moved 5']);
+  });
+
+  it('[T-16] aborts a run left by pi opened without `abortLeft`, whose writer is not recorded, even under this invocation’s id', async () => {
+    const { models, requests } = teller();
+    const { object, calls, inTool } = bankDyingIn(bank, [1]);
+    // inv1 opens pi by hand, without `abortLeft`, and submits under inv2's id; it dies in its tool's call.
+    const first = object.run('inv1', async (ctx) => {
+      const harness = await Harness.open(
+        await openSqlKvStorage(ctx.db),
+        { models: keptModels(ctx, models), registry: keptTools(ctx, bankRegistry(ctx)) },
+        BACKGROUND_CONTEXT,
+      );
+      const root = await harness.root(BACKGROUND_CONTEXT, { agent: { model } });
+      const input = { type: 'input' as const, content: 'Please move 5 from 1 to 2', requestId: 'inv2' };
+      await root.submit(input, BACKGROUND_CONTEXT);
+      return new Promise(() => {});
+    });
+    await inTool(1);
+    first.kill();
+    const pi = withPi({ models, agent: { model }, tools: (ctx) => [transferOf(ctx)] });
+    expect(await object.run('inv2', (ctx) => pi(ctx, ({ ask }) => ask('Hello', { requestId: 'hello' }))).result).toBe(
+      'You said: Hello',
+    );
+    expect(calls).toHaveLength(1);
+    expect(requests.slice(1)).toEqual([{ last: 'Hello', users: 2, how: 'answered' }]);
+  });
+
+  it('[T-16] aborts in a retry a run another invocation left, when no earlier attempt wrote pi', async () => {
+    const { models, requests } = teller();
+    const { object, calls, inTool } = bankDyingIn(bank, [1]);
+    const pi = withPi({ models, agent: { model }, tools: (ctx) => [transferOf(ctx)] });
+    const chat = (ctx: restate.SessionContext, message: string) => pi(ctx, ({ ask }) => ask(message));
+    const left = object.run('inv1', (ctx) => chat(ctx, 'Please move 5 from 1 to 2'));
+    await inTool(1);
+    left.kill();
+    // inv2's first attempt ends before it opens pi.
+    const before = object.run('inv2', () => new Promise(() => {}));
+    before.kill();
+    expect(await object.run('inv2', (ctx) => chat(ctx, 'Hello')).result).toBe('You said: Hello');
+    expect(calls).toHaveLength(1);
+    expect(requests.slice(1)).toEqual([{ last: 'Hello', users: 2, how: 'answered' }]);
+  });
+});
+
+describe('withPi: request ids', () => {
+  it('[T-2][T-3] answers two asks under different ids in one invocation, one after the other: two model requests, the history in order', async () => {
+    const { models, requests } = teller();
+    const object = objectOf(bank, async () => 'moved 5');
+    const pi = withPi({ models, agent: { model } });
+    const answers = await object.run('inv1', (ctx) =>
+      pi(ctx, async ({ ask }) => [await ask('Hello'), await ask('Again', { requestId: 'again' })]),
+    ).result;
+    expect(answers).toEqual(['You said: Hello', 'You said: Again']);
+    expect(requests).toEqual([
+      { last: 'Hello', users: 1, how: 'answered' },
+      { last: 'Again', users: 2, how: 'answered' },
+    ]);
+    expect(await historyOf(object)).toEqual([
+      'user: Hello',
+      'assistant: You said: Hello',
+      'user: Again',
+      'assistant: You said: Again',
+    ]);
+  });
+
+  it('[T-3] answers two asks under different ids made at once: pi runs one turn after the other', async () => {
+    const { models, requests } = teller();
+    const object = objectOf(bank, async () => 'moved 5');
+    const pi = withPi({ models, agent: { model } });
+    const answers = await object.run('inv1', (ctx) =>
+      pi(ctx, ({ ask }) => Promise.all([ask('Hello', { requestId: 'a' }), ask('Again', { requestId: 'b' })])),
+    ).result;
+    expect(answers).toEqual(['You said: Hello', 'You said: Again']);
+    expect(requests).toEqual([
+      { last: 'Hello', users: 1, how: 'answered' },
+      { last: 'Again', users: 2, how: 'answered' },
+    ]);
+  });
+
+  it.each([
+    ['the invocation id', undefined],
+    ['an explicit id', 'same'],
+  ])(
+    "[T-3] answers a second ask under %s in one attempt with the first's answer: one model request, the second message not stored",
+    async (_, requestId) => {
+      const { models, requests } = teller();
+      const object = objectOf(bank, async () => 'moved 5');
+      const pi = withPi({ models, agent: { model } });
+      const options = requestId === undefined ? undefined : { requestId };
+      const answers = await object.run('inv1', (ctx) =>
+        pi(ctx, async ({ ask }) => [await ask('Hello', options), await ask('Again', options)]),
+      ).result;
+      expect(answers).toEqual(['You said: Hello', 'You said: Hello']);
+      expect(requests).toHaveLength(1);
+      expect(await historyOf(object)).toEqual(['user: Hello', 'assistant: You said: Hello']);
+    },
+  );
+
+  it("[T-12] a crash during the second of two asks: the retry gets the first's stored answer without a model request, and the second completes once", async () => {
+    const { object, pi, requests, calls } = await diesInSecond();
+    expect(requests.map((r) => r.last)).toEqual(['Hello', 'Please move 5 from 1 to 2']);
+    const answers = await object.run('inv1', (ctx) =>
+      pi(ctx, async ({ ask }) => [
+        await ask('Hello', { requestId: 'a' }),
+        await ask('Please move 5 from 1 to 2', { requestId: 'b' }),
+      ]),
+    ).result;
+    expect(answers).toEqual(['You said: Hello', 'Done: moved 5']);
+    expect(requests.map((r) => r.last)).toEqual(['Hello', 'Please move 5 from 1 to 2', 'moved 5']);
+    expect(calls).toHaveLength(2);
+    expect((await historyOf(object)).filter((m) => m.startsWith('user: '))).toEqual([
+      'user: Hello',
+      'user: Please move 5 from 1 to 2',
+    ]);
+  });
+
+  it('[T-12][T-16] a retry that makes the same asks in the other order: each finds its own submission', async () => {
+    const { object, pi, requests } = await diesInSecond();
+    const answers = await object.run('inv1', (ctx) =>
+      pi(ctx, async ({ ask }) => [
+        await ask('Please move 5 from 1 to 2', { requestId: 'b' }),
+        await ask('Hello', { requestId: 'a' }),
+      ]),
+    ).result;
+    expect(answers).toEqual(['Done: moved 5', 'You said: Hello']);
+    expect(requests.map((r) => r.last)).toEqual(['Hello', 'Please move 5 from 1 to 2', 'moved 5']);
+  });
+
+  it('[T-12][T-16] a crash during the first of two asks, the retry asking the other first: the cut-off turn is resumed, not aborted', async () => {
+    const { models } = teller();
+    const { object, calls, inTool } = bankDyingIn(bank, [1]);
+    const pi = withPi({ models, agent: { model }, tools: (ctx) => [transferOf(ctx)] });
+    const first = object.run('inv1', (ctx) =>
+      pi(ctx, async ({ ask }) => [
+        await ask('Please move 5 from 1 to 2', { requestId: 'a' }),
+        await ask('Hello', { requestId: 'b' }),
+      ]),
+    );
+    await inTool(1);
+    first.kill();
+    const answers = await object.run('inv1', (ctx) =>
+      pi(ctx, async ({ ask }) => [
+        await ask('Hello', { requestId: 'b' }),
+        await ask('Please move 5 from 1 to 2', { requestId: 'a' }),
+      ]),
+    ).result;
+    expect(answers).toEqual(['You said: Hello', 'Done: moved 5']);
+    expect(calls).toHaveLength(2);
+    expect((await historyOf(object)).filter((m) => m.startsWith('user: '))).toEqual([
+      'user: Please move 5 from 1 to 2',
+      'user: Hello',
+    ]);
+  });
+
+  it("[T-3][A-15] the same explicit id from another invocation gets the stored submission's answer, without a model request", async () => {
+    const { models, requests } = teller();
+    const object = objectOf(bank, async () => 'moved 5');
+    const pi = withPi({ models, agent: { model } });
+    const chat = (ctx: restate.SessionContext, message: string) =>
+      pi(ctx, ({ ask }) => ask(message, { requestId: 'order-42' }));
+    expect(await object.run('inv1', (ctx) => chat(ctx, 'Hello')).result).toBe('You said: Hello');
+    expect(await object.run('inv2', (ctx) => chat(ctx, 'Something else')).result).toBe('You said: Hello');
+    expect(requests).toHaveLength(1);
+    expect(await historyOf(object)).toEqual(['user: Hello', 'assistant: You said: Hello']);
+  });
+
+  it('[T-3][T-16] the same explicit id from another invocation, its run left in flight: the run is aborted, and the ask rejects unanswered', async () => {
+    const { models, requests } = teller();
+    const { object, calls, inTool } = bankDyingIn(bank, [1]);
+    const pi = withPi({ models, agent: { model }, tools: (ctx) => [transferOf(ctx)] });
+    const chat = (ctx: restate.SessionContext) =>
+      pi(ctx, ({ ask }) => ask('Please move 5 from 1 to 2', { requestId: 'order-42' }));
+    const left = object.run('inv1', chat);
+    await inTool(1);
+    left.kill();
+    const again = object.run('inv2', chat);
+    await expect(again.result).rejects.toBeInstanceOf(restate.TerminalError);
+    await expect(again.result).rejects.toThrow(/^unanswered: aborted$/);
+    expect(calls).toHaveLength(1);
+    expect(requests).toHaveLength(1);
+  });
+
+  it.each([
+    ['the invocation ids', undefined, undefined],
+    ['explicit ids', 'first', 'second'],
+  ])(
+    '[C-7][C-10][T-16] a run left by an invocation cancelled while suspended, then a new message, under %s: the left run is not resumed',
+    async (_, leftId, nextId) => {
+      const { models, requests } = teller();
+      const answers: { call: Call; fail: (error: Error) => void }[] = [];
+      const object = objectOf(bank, (call) => new Promise((_resolve, reject) => answers.push({ call, fail: reject })));
+      const pi = withPi({ models, agent: { model }, tools: (ctx) => [suspendingTransferOf(ctx)] });
+      const chat = (ctx: restate.SessionContext, message: string, requestId: string | undefined) =>
+        pi(ctx, ({ ask }) => ask(message, requestId === undefined ? undefined : { requestId }));
+      const first = object.run('inv1', (ctx) => chat(ctx, 'Please move 5 from 1 to 2', leftId));
+      await until(() => answers.length === 1, 'the tool’s call');
+      first.kill();
+      answers[0]!.fail(new Error('the attempt ended'));
+      const retry = object.run('inv1', (ctx) => chat(ctx, 'Please move 5 from 1 to 2', leftId), { cancelled: true });
+      await expect(retry.result).rejects.toBeInstanceOf(restate.CancelledError);
+      expect(await object.run('inv2', (ctx) => chat(ctx, 'Hello', nextId)).result).toBe('You said: Hello');
+      expect(answers).toHaveLength(1);
+      expect(requests.slice(1)).toEqual([{ last: 'Hello', users: 2, how: 'answered' }]);
+    },
+  );
 });
 
 describe('withPi: tools', () => {

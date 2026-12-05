@@ -7,7 +7,7 @@ import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux';
 import type { SqliteExecutor } from '@earendil-works/pi-durable/storage/sqlite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { sqlAttempt } from '@restatedev/sessions/test/support';
 import { SqlKvDatabase, withPi } from '@restatedev/ai/pi';
 import { say, unavailable } from './fakes/pi.ts';
@@ -162,6 +162,32 @@ describe("the adapter's commits", () => {
 });
 
 const bank = restate.sessionObject({ name: 'pi_retry_bank', handlers: {} });
+
+describe("pi's writes outside a transaction", () => {
+  it('[T-16] are its migrations only: once its tables exist, a turn writes in transactions, which record the writer', async () => {
+    const models = createModels();
+    const faux = fauxProvider({ provider: 'teller', models: [{ id: 'teller' }] });
+    const reply: Parameters<typeof faux.setResponses>[0][number] = async () => {
+      faux.appendResponses([reply]);
+      return say('Hello');
+    };
+    faux.setResponses([reply]);
+    models.setProvider(faux.provider);
+    const pi = withPi({ models, agent: { model: { provider: 'teller', modelId: 'teller' } } });
+    const object = objectOf(bank, async () => undefined);
+    await object.run('inv1', (ctx) => pi(ctx, ({ ask }) => ask('Hi'))).result;
+    const run = vi.spyOn(SqlKvDatabase.prototype, 'run');
+    const exec = vi.spyOn(SqlKvDatabase.prototype, 'exec');
+    try {
+      expect(await object.run('inv2', (ctx) => pi(ctx, ({ ask }) => ask('Hi again'))).result).toBe('Hello');
+      expect(run).not.toHaveBeenCalled();
+      expect(exec).not.toHaveBeenCalled();
+    } finally {
+      run.mockRestore();
+      exec.mockRestore();
+    }
+  });
+});
 
 /** pi models `teller/teller`: the first request fails as a provider's outage does, every later one says Hello. */
 function failingFirst() {

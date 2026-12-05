@@ -7,27 +7,36 @@
 // the run's tasks run their abort handlers, not their progress, and its inputs
 // settle unanswered. The run of an earlier attempt of this invocation is kept:
 // the retry resumes it.
+//
+// Which runs are this invocation's own is not in the request ids, which the
+// caller chooses. Restate runs one handler per key at a time, so every other
+// invocation that wrote pi on the key has ended. Once this check is done, pi's
+// next writing commit records this invocation as the writer (storage.ts), and
+// every run live from then on is its own. So a later attempt that finds itself
+// recorded keeps every live run; one that finds another invocation, or none,
+// aborts them: none of them is its own, as it has not written since its check.
 import type { Harness } from '@earendil-works/pi-durable';
 import type * as restate from '@restatedev/sessions';
+import { lastWriter, recordWriter } from './storage.ts';
 
 /** The chord context the Harness takes. */
 type Context = Parameters<Harness['inspect']>[0];
 
-/** Whether pi request id `requestId` belongs to invocation `id`: equal to it, or prefixed `<id>:`. */
-const ours = (requestId: string, id: string) => requestId === id || requestId.startsWith(`${id}:`);
-
 /**
- * Aborts the runs of conversations that hold a live input of an invocation
- * other than the one of `ctx`. Call it before this invocation's work (a prompt, a
- * compaction, a wait). An input without a request id is not a prompt, and pi's
- * internal writes are not runs: both are left alone.
+ * Aborts the runs of conversations that hold a live input with a request id,
+ * unless this invocation is the one that last wrote pi's storage after this
+ * check; then records it as the writer of pi's next writing commit. Call it
+ * before this invocation's work (a prompt, a compaction, a wait). An input
+ * without a request id is not a prompt, and pi's internal writes are not runs:
+ * both are left alone.
  */
 export async function abortLeft(ctx: restate.SessionContext, harness: Harness, context: Context): Promise<void> {
   const { submissions } = await harness.inspect(context);
-  const left = new Set(
-    submissions.flatMap((s) =>
-      s.type === 'input' && s.requestId !== undefined && !ours(s.requestId, ctx.request.id) ? [s.conversationId] : [],
-    ),
+  const live = new Set(
+    submissions.flatMap((s) => (s.type === 'input' && s.requestId !== undefined ? [s.conversationId] : [])),
   );
-  for (const id of left) await (await harness.conversation(id, context))?.abort(context);
+  if (live.size > 0 && (await lastWriter(ctx.db)) !== ctx.request.id) {
+    for (const id of live) await (await harness.conversation(id, context))?.abort(context);
+  }
+  recordWriter(ctx.db, ctx.request.id);
 }

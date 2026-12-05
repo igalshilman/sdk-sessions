@@ -25,13 +25,6 @@ import { keptTools } from './tools.ts';
 /** The name of the extension that holds the `tools` option's tools. */
 const TOOLS = 'withPi.tools';
 
-/**
- * The contexts whose invocation has asked. pi keys a turn's message on `ctx.request.id`, which every closure of an
- * invocation shares, of any factory: a second `ask` would find the first's message and return its answer. A retry is
- * another attempt, with a context of its own, so it asks again and finds its message (T-12).
- */
-const asked = new WeakSet<restate.SessionContext>();
-
 /** The longest provider's message a failed turn's `TerminalError` carries, in characters. */
 const DETAIL = 1000;
 
@@ -66,6 +59,12 @@ export type PiOptions<Tool extends ToolRegistration = ToolRegistration> = Omit<
   context?: Context;
 };
 
+/** `ask`'s options. */
+export type AskOptions = {
+  /** The submission's id, given to pi as its `requestId` as it is. Default: the invocation id (`ctx.request.id`). */
+  requestId?: string;
+};
+
 /** What an invocation's closure is handed. Everything in it is this invocation's, and ends with the closure. */
 export type Pi<Tool extends ToolRegistration = ToolRegistration> = {
   /**
@@ -77,11 +76,13 @@ export type Pi<Tool extends ToolRegistration = ToolRegistration> = {
   readonly registry: Registry<Tool>;
   /**
    * Asks `message` in the root conversation and returns the text of the submission's answer. The message is submitted
-   * under the request id, so a retry finds it and waits for its run: one `ask` per invocation, across its closures and
-   * factories; a second is a `TerminalError`. A run that does not end `done` is a `TerminalError` whose message is
-   * `unanswered: <pi's reason>`, then pi's detail (the provider's message), up to 1000 characters.
+   * under `options.requestId`, by default the invocation id, so a retry finds its submission and waits for its run.
+   * One id is one submission: an id the conversation already holds, in this attempt or from another invocation,
+   * returns that submission's answer, without storing `message`. To ask again in one invocation, pass another
+   * `requestId`. A run that does not end `done` is a `TerminalError` whose message is `unanswered: <pi's reason>`,
+   * then pi's detail (the provider's message), up to 1000 characters.
    */
-  readonly ask: (message: string) => Promise<string>;
+  readonly ask: (message: string, options?: AskOptions) => Promise<string>;
   /**
    * The root conversation's messages, `[]` before its first turn. Read through a read-only Harness, which runs
    * nothing, unless this invocation has opened pi for writing already; on a key never written, opening it commits
@@ -164,16 +165,10 @@ export function withPi<Tool extends ToolRegistration = ToolRegistration>(options
     const pi: Pi<Tool> = {
       registry,
       harness,
-      ask: async (message) => {
+      ask: async (message, { requestId = ctx.request.id } = {}) => {
         live();
-        if (asked.has(ctx)) {
-          throw new restate.TerminalError(
-            'withPi: one ask per invocation: this invocation has asked already, and its message is keyed by the request id',
-          );
-        }
-        asked.add(ctx);
         const root = await (await harness()).root(context, { agent });
-        const submission = await root.submit({ type: 'input', content: message, requestId: ctx.request.id }, context);
+        const submission = await root.submit({ type: 'input', content: message, requestId }, context);
         const settled = await submission.wait(context);
         if (settled.type !== 'input' || settled.status !== 'done') {
           throw unanswered(settled.reason ?? settled.status, settled.detail);
