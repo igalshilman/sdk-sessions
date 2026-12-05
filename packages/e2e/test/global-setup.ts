@@ -43,24 +43,31 @@ function base58(input: Uint8Array): string {
   return out;
 }
 
+/**
+ * No server can start, for `reason`. Under CI (`CI` set) the run fails: a run whose every test is skipped would pass.
+ * Elsewhere every test is skipped, and a warning says so.
+ */
+function unavailable(project: TestProject, reason: string): undefined {
+  if (process.env.CI) throw new Error(`e2e: ${reason}; CI runs these tests against a server, so the run fails`);
+  console.warn(`\n*** e2e: every test is SKIPPED: ${reason} ***\n`);
+  project.provide('restate', { skip: reason });
+  return undefined;
+}
+
 export default async function setup(project: TestProject): Promise<(() => Promise<void>) | undefined> {
   const { GenericContainer, ImageName, Wait, getContainerRuntimeClient } = await import('testcontainers');
   let client: Awaited<ReturnType<typeof getContainerRuntimeClient>>;
   try {
     client = await getContainerRuntimeClient();
   } catch (error) {
-    project.provide('restate', { skip: `no container runtime: ${(error as Error).message}` });
-    return undefined;
+    return unavailable(project, `no container runtime: ${(error as Error).message}`);
   }
   const imageName = ImageName.fromString(IMAGE);
   if (!(await client.image.exists(imageName))) {
     try {
       await client.image.pull(imageName);
     } catch (error) {
-      project.provide('restate', {
-        skip: `no image ${IMAGE} (${(error as Error).message}): set RESTATE_IMAGE to another`,
-      });
-      return undefined;
+      return unavailable(project, `no image ${IMAGE} (${(error as Error).message}): set RESTATE_IMAGE to another`);
     }
   }
 

@@ -2,8 +2,9 @@
 // for this machine, and @restatedev/ai packed (pnpm pack, which builds their
 // JavaScript), checked (publint, and Are the Types Wrong?), then installed
 // with npm into a new project with pi's harness. A database opens through
-// the addon, the pi integration loads and type-checks in a session object,
-// and the install is weighed.
+// the addon, `withPi` with a pi tool (`defineTool`, its parameters from
+// pi-schema) loads and type-checks in a session object, and the install is
+// weighed.
 //
 //   pnpm --filter @restatedev/sessions build:dist   # the addon as a package ships it
 //   pnpm --filter e2e packaging
@@ -55,11 +56,16 @@ for (const name of ['@restatedev/sessions', '@restatedev/ai']) {
 }
 
 // A user's project, with pi: what @restatedev/ai/pi needs beside @restatedev/ai (chord for the user's own
-// code, as pi-durable's context is chord's).
+// code, as pi-durable's context is chord's), and pi-schema for a tool's parameters.
 const ai = JSON.parse(readFileSync(join(root, 'packages/ai/package.json'), 'utf8')) as {
   devDependencies: Record<string, string>;
 };
-const pi = ['@earendil-works/pi-durable', '@earendil-works/pi-ai', '@earendil-works/chord'];
+const pi = [
+  '@earendil-works/pi-durable',
+  '@earendil-works/pi-ai',
+  '@earendil-works/chord',
+  '@earendil-works/pi-schema',
+];
 const app = join(at, 'app');
 mkdirSync(app);
 writeFileSync(
@@ -80,11 +86,15 @@ writeFileSync(
 run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: app });
 
 // A database opens through the addon, and the pi integration loads in a
-// session object, from the package's JavaScript.
+// session object, from the package's JavaScript: `withPi` with a tool, as
+// docs/ai/pi.md configures it.
 writeFileSync(
   join(app, 'agent.ts'),
   `import * as restate from '@restatedev/sessions';
-import { keptModels, openSqlKvStorage } from '@restatedev/ai/pi';
+import { createModels } from '@earendil-works/pi-ai/models';
+import { defineTool } from '@earendil-works/pi-durable';
+import { int, obj } from '@earendil-works/pi-schema';
+import { keptModels, openSqlKvStorage, withPi } from '@restatedev/ai/pi';
 import { open } from '@restatedev/sessions/internal';
 
 const values = new Map<string, Uint8Array>();
@@ -99,17 +109,38 @@ await db.execute('INSERT INTO t VALUES (42)');
 console.log(\`the addon runs SQL: \${JSON.stringify(await db.values('SELECT n FROM t'))}\`);
 await db.save();
 
-// pi's storage in the key's database, as a handler opens it.
+// A tool that reaches its invocation's ctx, and the factory that hands it to each invocation.
+const double = (ctx: restate.SessionContext) =>
+  defineTool({
+    name: 'double',
+    description: 'Doubles a number.',
+    parameters: obj({ n: int() }),
+    replay: 'safe',
+    execute: async ({ n }, { callId }) => ({ output: [{ type: 'text', text: \`\${2 * n} (\${ctx.request.id}:\${callId})\` }] }),
+  });
+const pi = withPi({
+  models: createModels(),
+  agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
+  tools: (ctx) => [double(ctx)],
+});
+
+// pi's storage in the key's database, as a handler opens it, and a turn and the history through the factory.
 export const agent = restate.sessionObject({
   name: 'agent',
-  handlers: { chat: async (ctx, message: string) => \`\${typeof (await openSqlKvStorage(ctx.db))}: \${message}\` },
+  handlers: {
+    storage: async (ctx, message: string) => \`\${typeof (await openSqlKvStorage(ctx.db))}: \${message}\`,
+    chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
+    history: (ctx) => pi(ctx, async ({ messages }) => (await messages()).map((m) => m.role)),
+  },
 });
-const loaded = Object.keys(agent).length > 0 && typeof keptModels === 'function';
+const loaded = Object.keys(agent).length > 0 && typeof keptModels === 'function' && typeof pi === 'function';
 console.log(loaded ? '@restatedev/ai/pi runs' : 'no pi integration');
 
-// Types, not run: the storage takes a session's database.
+// Types, not run: the storage takes a session's database, and \`tools\` gives pi tools.
 // @ts-expect-error
 export const wrong = () => openSqlKvStorage(42);
+// @ts-expect-error
+export const notTools = () => withPi({ models: createModels(), tools: () => [42] });
 `,
 );
 run(process.execPath, ['agent.ts'], { cwd: app });

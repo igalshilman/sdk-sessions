@@ -2,7 +2,8 @@
 // `RESTATE_IMAGE` names, by default ghcr.io/restatedev/restate:session-objects-protocol
 // (pulled if missing), built from the runtime's `session-objects-protocol` branch.
 // Docker, or Podman's socket, must be reachable; without it, or without the
-// image, every test is skipped. `pnpm --filter e2e test:e2e`.
+// image, the run fails under CI (`CI` set), and elsewhere every test is
+// skipped, with a warning. `pnpm --filter e2e test:e2e`.
 import { defineConfig } from 'vitest/config';
 
 // Testcontainers' reaper does not start under rootless Podman ("Log stream

@@ -191,8 +191,10 @@ async function run() {
   const dir = mkdtempSync(join(tmpdir(), 'restate-sessions-real-model-'));
   console.error(`logs in ${dir}`);
   const logOf = (name: string) => join(dir, `${name}.log`);
+  // Restate gets the environment without the key, which only the services need.
+  const withoutKey = Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== 'OPENAI_API_KEY'));
   const server = spawnServer(['--base-dir', join(dir, 'server')], {
-    env: { ...process.env, RESTATE_BIND_IP: '127.0.0.1', RESTATE_LISTEN_MODE: 'tcp' },
+    env: { ...withoutKey, RESTATE_BIND_IP: '127.0.0.1', RESTATE_LISTEN_MODE: 'tcp' },
     stdio: ['ignore', openSync(logOf('server'), 'a'), openSync(logOf('server'), 'a')],
   });
   process.on('exit', () => {
