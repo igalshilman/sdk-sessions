@@ -77,9 +77,15 @@ describe('the heartbeat interval', () => {
 
   it('[S-9][A-4] is a third of the handler’s inactivity timeout, else its object’s, else of a minute', () => {
     delete process.env.RESTATE_SESSIONS_HEARTBEAT;
+    const timedObject = restate.sessionObject({
+      name: 'TimedObject',
+      handlers: { inherits: async () => 'ok', own: { handler: async () => 'ok', inactivityTimeout: { seconds: 9 } } },
+      options: { inactivityTimeout: { seconds: 30 } },
+    });
     expect(heartbeatMs(handlerEntry(rules, 'timed')?.inactivityTimeoutMs)).toBe(3_000);
+    expect(heartbeatMs(handlerEntry(timedObject, 'own')?.inactivityTimeoutMs)).toBe(3_000);
+    expect(heartbeatMs(handlerEntry(timedObject, 'inherits')?.inactivityTimeoutMs)).toBe(10_000);
     expect(heartbeatMs(handlerEntry(rules, 'add')?.inactivityTimeoutMs)).toBe(20_000);
-    expect(heartbeatMs(30_000)).toBe(10_000);
   });
 
   it('[S-9] RESTATE_SESSIONS_HEARTBEAT overrides it when it is a positive number, and only then', () => {

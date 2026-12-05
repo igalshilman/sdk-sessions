@@ -458,9 +458,11 @@ export function sessionObject<
 // --- What the explicit recovery protocol adds, for libraries (provisional:
 // the user-facing shape is still to design). Each works from a handler's or a
 // view's context of an attempt on the VM, and throws a TerminalError from any
-// other. A wait on Restate among them (`get`, `keys`, `readSignal`, `flush`)
-// is as a `ctx.rpc` to a cancellation: an owed one fails it before it is made,
-// and one that arrives while it waits rejects it (see stop.ts).
+// other. `readSignal` is a wait on Restate as a `ctx.rpc` is: an owed
+// cancellation fails it before it is made, and one that arrives while it waits
+// rejects it (see stop.ts). The invocation state's reads (`get`, `keys`) and
+// `flush` are the session's own waits: a cancellation neither refuses nor
+// rejects them.
 
 /** The VM's driver of the attempt whose context `ctx` is. */
 function driverOf(ctx: SessionContext | ViewContext, of: string): AttemptDriver {

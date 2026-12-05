@@ -120,6 +120,47 @@ describe("an attempt's scopes", () => {
     expect(stop.cancelled).toBe(true);
   });
 
+  it('[S-25][S-26] a suspendable leaves the count above 0 while another scope works beside it, which does not enclose the call', async () => {
+    const stop = new Stop();
+    const gate = Promise.withResolvers<void>();
+    const counts: number[] = [];
+    const beside = stop.working(() => gate.promise);
+    await stop.working(() => stop.suspendable(async () => void counts.push(stop.alive)));
+    // Outside every scope: the scope beside goes on counting.
+    await stop.suspendable(async () => void counts.push(stop.alive));
+    gate.resolve();
+    await beside;
+    expect(counts).toEqual([1, 1]);
+    expect(stop.alive).toBe(0);
+  });
+
+  it('[S-26] outside any scope, a suspendable just runs its function and changes no count', async () => {
+    let alive = 0;
+    const stop = new Stop(() => alive++);
+    let during = -1;
+    expect(await stop.suspendable(async () => ((during = stop.alive), 'ran'))).toBe('ran');
+    expect([during, stop.alive, alive]).toEqual([0, 0, 0]);
+  });
+
+  it('[S-26] two at once in one scope: it counts again only once both have settled', async () => {
+    const stop = new Stop();
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const counts: number[] = [];
+    await stop.working(async () => {
+      const a = stop.suspendable(() => first.promise);
+      const b = stop.suspendable(() => second.promise);
+      counts.push(stop.alive);
+      first.resolve();
+      await a;
+      counts.push(stop.alive);
+      second.resolve();
+      await b;
+      counts.push(stop.alive);
+    });
+    expect(counts).toEqual([0, 0, 1]);
+  });
+
   it('[S-26] one opened by openScope is in no async context: without a locator, a suspendable pauses nothing', async () => {
     const a = sqlAttempt({ map: new Map() });
     const scope = openScope(a.ctx);

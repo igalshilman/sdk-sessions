@@ -50,11 +50,15 @@ import {
 /** Restate's inactivity timeout when neither the handler nor its object sets one: the server's default. */
 export const DEFAULT_INACTIVITY_TIMEOUT_MS = 60_000;
 
+/** The longest delay a timer holds: Node runs a longer one after 1 ms. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
+
 /**
  * How often an attempt with a keep-alive scope open tells Restate it makes
  * progress, in milliseconds: RESTATE_SESSIONS_HEARTBEAT if it is a positive
  * number, else a third of the handler's inactivity timeout
- * (`inactivityTimeoutMs`, a minute when it sets none).
+ * (`inactivityTimeoutMs`, a minute when it sets none); never more than a
+ * timer holds ({@link MAX_TIMER_MS}).
  *
  * Restate shuts down an attempt it has heard nothing from for its inactivity
  * timeout, and a third of it leaves room for a late beat. A timeout set only
@@ -63,12 +67,12 @@ export const DEFAULT_INACTIVITY_TIMEOUT_MS = 60_000;
  */
 export function heartbeatMs(inactivityTimeoutMs?: number): number {
   const set = Number(process.env.RESTATE_SESSIONS_HEARTBEAT);
-  if (Number.isFinite(set) && set > 0) return set;
+  if (Number.isFinite(set) && set > 0) return Math.min(set, MAX_TIMER_MS);
   const timeout =
     inactivityTimeoutMs !== undefined && Number.isFinite(inactivityTimeoutMs) && inactivityTimeoutMs > 0
       ? inactivityTimeoutMs
       : DEFAULT_INACTIVITY_TIMEOUT_MS;
-  return Math.max(1, Math.floor(timeout / 3));
+  return Math.min(MAX_TIMER_MS, Math.max(1, Math.floor(timeout / 3)));
 }
 
 /**
@@ -136,11 +140,15 @@ interface Call {
   cancelled: boolean;
 }
 
-/** `id` marks a call's invocation id, which must settle even through a cancellation: cancelling the call needs it. */
+/**
+ * `spared` marks a wait a cancellation does not reject: a call's invocation
+ * id, which cancelling the call needs, and the session's own waits (an
+ * invocation-state read, a flush).
+ */
 interface Waiting {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
-  id: boolean;
+  spared: boolean;
 }
 
 /** What the attempt is of: the target it was invoked on, and how it handles cancellation. */
@@ -351,7 +359,7 @@ export class AttemptDriver {
     // handlers run in a later microtask, so nothing is added meanwhile.
     let failedAResult = false;
     for (const [handle, waiting] of this.waiting) {
-      if (waiting.id) continue;
+      if (waiting.spared) continue;
       failedAResult = true;
       this.waiting.delete(handle);
       waiting.reject(failure);
@@ -406,11 +414,11 @@ export class AttemptDriver {
     }
   }
 
-  private promise(handle: number, id = false): Promise<unknown> {
+  private promise(handle: number, spared = false): Promise<unknown> {
     if (this.ended !== undefined) return quiet(Promise.reject(this.ended));
     return quiet(
       new Promise<unknown>((resolve, reject) => {
-        this.waiting.set(handle, { resolve, reject, id });
+        this.waiting.set(handle, { resolve, reject, spared });
       }),
     );
   }
@@ -437,16 +445,29 @@ export class AttemptDriver {
     }
   }
 
-  /** An action whose result the handler awaits, and its promise. An owed cancellation fails it before it is made. */
+  /**
+   * A wait on Restate that takes a cancellation as a call's result does (a
+   * signal read), and its promise: an owed cancellation fails it before it is
+   * made, and a cancellation rejects it while it waits.
+   */
   private issue(act: (vm: Vm) => number): Promise<unknown> {
     if (this.owed()) return quiet(Promise.reject(new restate.CancelledError()));
+    return this.ask(act, { cancellable: true });
+  }
+
+  /**
+   * An action whose result the handler awaits, and its promise. Unless
+   * `cancellable`, a cancellation neither fails it before it is made nor
+   * rejects it while it waits: the session's own waits (S-20).
+   */
+  private ask(act: (vm: Vm) => number, { cancellable = false } = {}): Promise<unknown> {
     let handle: number;
     try {
       handle = this.act(act);
     } catch (error) {
       return quiet(Promise.reject(error instanceof Error ? error : new Error(String(error))));
     }
-    return this.promise(handle);
+    return this.promise(handle, !cancellable);
   }
 
   /**
@@ -550,18 +571,19 @@ export class AttemptDriver {
   }
 
   // --- Invocation state: this invocation's own, which every attempt of it
-  // finds, and which ends with it. Bytes only.
+  // finds, and which ends with it. Bytes only. Its reads are the session's
+  // own waits: a cancellation neither refuses nor rejects them.
 
   stateGet(scope: VmScope, key: string): Promise<Uint8Array | null> {
     return quiet(
-      this.issue((vm) => vm.getState(scope, key, this.optionsOf(key))).then((value) =>
+      this.ask((vm) => vm.getState(scope, key, this.optionsOf(key))).then((value) =>
         value === undefined ? null : (value as Uint8Array),
       ),
     );
   }
 
   stateKeys(scope: VmScope): Promise<string[]> {
-    return quiet(this.issue((vm) => vm.getStateKeys(scope, this.optionsOf())).then((keys) => keys as string[]));
+    return quiet(this.ask((vm) => vm.getStateKeys(scope, this.optionsOf())).then((keys) => keys as string[]));
   }
 
   stateSet(scope: VmScope, key: string, value: Uint8Array): void {
@@ -604,9 +626,9 @@ export class AttemptDriver {
     this.act((vm) => vm.signalSend(invocationId, name, bytes, failure, false, this.optionsOf(name)));
   }
 
-  /** Resolves once every action made before it is applied. */
+  /** Resolves once every action made before it is applied. A cancellation neither refuses nor rejects it. */
   flushActions(): Promise<void> {
-    return quiet(this.issue((vm) => vm.flush(this.optionsOf())).then(() => undefined));
+    return quiet(this.ask((vm) => vm.flush(this.optionsOf())).then(() => undefined));
   }
 
   // --- Spans, shown in Restate's UI: the actions made inside one are nested
