@@ -11,7 +11,9 @@ other bare file name (`common.ts`, `companion.ts`, `conversation.ts`, `tools.ts`
 The agents layer sat on `@restatedev/sessions` and reached past its public surface in a number of places. This page
 lists every such place (a "seam"), what the layer used it for, and whether it can be added back after a first release
 of the session SDK without breaking users or their stored data, or whether something has to be decided before that
-release.
+release. What each seam is on this branch (`3cc91b8f`, on the explicit recovery protocol) is in the notes marked "On
+this branch" and in the last column of the summary; every seam that is gone is still at `ec8ab42d`
+([ground.md](ground.md#the-library-seams)).
 
 The test applied to every row: a seam **must be decided before the first release** if it writes something durable
 (a stored format, a state key, a record), claims a name in a namespace users also write into (table names, schema
@@ -67,6 +69,12 @@ SDK's re-exports (`TerminalError`, `CancelledError`, the definition types). Its 
   only the layer used, and the candidates for pruning. All of them but `ensureSchemas` were then removed from the
   session SDK (`Link` stays as a class the package uses itself, no longer exported); a rebuilt layer takes them from
   `6bee9fec`.
+- **On this branch:** `@restatedev/ai` imports from `/internal` only `openScope`
+  (`3cc91b8f:packages/ai/src/pi/keepalive.ts`). The LangGraph and OpenCode files cited above are at `fd258642`
+  ([integrations.md](integrations.md)); the DeepSeek file `packages/ai/src/deepseek/persistence.ts` is in no kept
+  commit, so its line cannot be checked. `pi/storage.ts` no longer imports `deferSql`/`undeferSql` (`309f9065`). The
+  seams removed here are at `ec8ab42d` on the explicit recovery protocol, a better source than `6bee9fec` for a
+  rebuild ([layer.md](layer.md)).
 
 ### 2. Session objects with the SDK's handler options passed through
 
@@ -107,6 +115,10 @@ SDK's re-exports (`TerminalError`, `CancelledError`, the definition types). Its 
   survives the pruning: `packages/e2e/suspensions.ts` at `6bee9fec`, which every e2e suite ended with, asks Restate
   whether it recorded an invocation suspended on its cancel signal and nothing else (signal 1 of every invocation:
   `suspensions.ts:1-20`).
+- **On this branch** that check is gone: on the explicit recovery protocol an attempt names nothing it waits for, so
+  there is no suspension on the cancel signal alone to find, and a cancellation wakes a suspended invocation (S-24,
+  A-6 of `docs/semantics.md`); the suites now end by asking whether a session object's invocation was left suspended
+  or unfinished ([testing.md](testing.md#the-closing-checks)).
 - **What the first-release tree ships instead.** `cancelled` and `cancelCalls` are gone; `explicitCancellation` still
   passes through as the SDK's option. A handler learns of a cancellation from `ctx.stoppable(fn)`, which keeps the
   attempt alive as `ctx.working` does and hands `fn` a stop signal: it aborts with the `CancelledError` when Restate
@@ -175,6 +187,9 @@ SDK's re-exports (`TerminalError`, `CancelledError`, the definition types). Its 
 - **Additive later.** It changes nothing stored by the session SDK (the rider writes the library's own table) and
   nothing for a handler that registers none. It is a change to the commit path, so it needs its tests
   (`packages/agents/test/calls-ride.test.ts` drove it) to come back with it.
+- **On this branch:** gone; at `ec8ab42d:packages/sessions/src/session.ts`, with its tests in
+  `ec8ab42d:packages/sessions/test/ride-commit.test.ts`. A transaction's sends now ride its commit's atomic group
+  (S-31), so a send of a rider is in the same group.
 
 ### 9. `deferSql` / `undeferSql`, `Transaction.queued`, and pi's `commits: 'effects'`
 
@@ -187,8 +202,9 @@ SDK's re-exports (`TerminalError`, `CancelledError`, the definition types). Its 
 - **Not agents-only.** The first-release tree's `packages/ai/src/pi/storage.ts:21` still imports `deferSql`/`undeferSql`, and
   `SqlKvDatabase` keeps the `commits` option. **Additive later** in any case (an export, an option, and a public
   promise already shipped), but pruning them breaks `@restatedev/ai`, not only the layer.
-- **Since removed.** The `commits` option went first; `deferSql`, `undeferSql`, `Transaction.queued` and the addon's
-  `queryColumnsAfter` followed, once nothing used them. A rebuilt batching mode takes them from `6bee9fec`.
+- **On this branch:** the mode is gone from `@restatedev/ai` too (`309f9065`), and the helpers, used by nothing at
+  `3cc91b8f`, are being removed. What each did, where it lived and why the mode was removed:
+  [batched-commits.md](batched-commits.md).
 
 ### 10. `start` / `attach`: a call by its invocation id
 
@@ -209,6 +225,8 @@ SDK's re-exports (`TerminalError`, `CancelledError`, the definition types). Its 
   cleared the same way (`packages/agents/src/opencode/index.ts:267`).
 - **Additive later** as an export. Its meaning depends on seam 13 (the schema record): `reset` forgets every
   library's schema progress because there is one record (`packages/sessions/src/schema.ts:28-32`).
+- **On this branch:** gone (at `ec8ab42d:packages/sessions/src/session.ts`); and there is no outbox for it to keep
+  ([protocol.md](protocol.md)).
 
 ### 12. `database(db, name)`: another database of the same key
 
@@ -224,6 +242,9 @@ SDK's re-exports (`TerminalError`, `CancelledError`, the definition types). Its 
   The namespace is shared: a user's `database(ctx.db, 'opencode')` and a library's choice of the same name are the
   same database. The layer used a `restate-`-prefixed name; the first-release tree's README example uses `'opencode'`
   (`packages/ai/README.md`, "OpenCode"). Decide which names libraries own.
+- **On this branch:** `database` is still exported from `/internal` and keeps its key layout (`v22/db/<name>/…`,
+  `3cc91b8f:packages/sessions/src/session.ts`); no library uses it since OpenCode left `@restatedev/ai` (`fd258642`
+  is the last commit whose `@restatedev/ai/opencode` re-exports it). There is no outbox in any database.
 
 ### 13. `Schema`, `ensureSchemas`, and the schema record's namespace
 
@@ -243,6 +264,8 @@ SDK's re-exports (`TerminalError`, `CancelledError`, the definition types). Its 
   the Python SDK's steps for `restate_agents.turns`, in order (D2 of `packages/agents/docs/plan.md:100`), so that a
   database's record reads the same in both SDKs. `Schema`/`ensureSchemas` as exports are additive; the record format
   and the naming convention are not.
+- **On this branch:** present. No schema of `@restatedev/ai` is left: pi's tables are pi-durable's own migrations
+  (`restate_pi_*`), and `restate-ai.langgraph` left with LangGraph (`fd258642:packages/ai/src/langgraph/checkpointer.ts`).
 
 ### 14. Reserved table names (`restate_` prefix)
 
@@ -315,6 +338,16 @@ whether or not the layer comes back**. Listed so that a change to any of them is
   nothing (it describes the default, non-explicit mode) was not checked.
 - A `ctx.db` call made inside a transaction body is refused (the `transaction` doc, `packages/sessions/src/session.ts:37-46`): the frameworks' copies into the
   turn are written through the `tx` they are given (`Turn.copyIn`, `conversation.ts:983-1019`).
+- **On this branch** (`docs/semantics.md` at `3cc91b8f`): the request id and `attemptCompletedSignal` hold as above
+  (S-3, S-12), and the request also carries `attempt`. Heartbeats run while any scope is open (`ctx.working`,
+  `ctx.stoppable`, `openScope`) and no `ctx.suspendable` pauses it, or a database call waits, every third of the
+  inactivity timeout (S-8, S-9). A view's snapshot is S-6. `tx.send` rides the commit's atomic group, with no outbox
+  and only its own idempotency key (S-31). A commit is there for the next attempt exactly when Restate applied its
+  group (S-2); a cancellation never fails a `ctx.db` call already under way, so a transaction already begun commits
+  (S-20), and the case the layer's bookkeeping handled (a commit whose wait failed with a `CancelledError`) does not
+  arise from a cancellation; an attempt that ends while a commit waits ends the run, whatever the group's fate. An
+  `SqlError` still reaches a handler as a `TerminalError` whose cause is named `SqlError` (S-34). A `ctx.db` call in
+  a transaction body is still refused.
 
 ### 19. The test harness
 
@@ -336,29 +369,29 @@ of an agent object (`signal`, `pending`, `status`, `stop`, `notifications`, `wat
 
 ## Summary
 
-| Seam                                                     | For                                              | Verdict                       |
-| -------------------------------------------------------- | ------------------------------------------------ | ----------------------------- |
-| `/internal` published                                    | everything non-public                            | decide before                 |
-| handler options pass-through (`Entry`)                   | `explicitCancellation`, `ingressPrivate`, serdes | decide before (public type)   |
-| cancellation default without the option                  | what a stop does                                 | decide before (default)       |
-| `cancelled` / `cancelCalls`                              | stop a turn's work and calls                     | additive later                |
-| `cancelled` does not suspend alone                       | a turn waiting on its cancellation               | additive later (keep a test)  |
-| `needing`                                                | companion served beside its agent                | additive later                |
-| `definitionOf`                                           | settings and companion from a context            | additive later                |
-| `ScopeKey`                                               | per-attempt state                                | additive later                |
-| `Link`                                                   | the layer's own links                            | additive later / not needed   |
-| `rideCommit` / `flushRiders`                             | call records ride the result's commit            | additive later                |
-| `deferSql` / `undeferSql`, `queued`, `commits: effects`  | pi's batched commits (mode since removed)        | additive later                |
-| `start` / `attach`                                       | a workflow run once per id                       | additive later                |
-| `reset`                                                  | `clear`                                          | additive later                |
-| `database(db, name)`                                     | OpenCode's own database                          | decide before (stored, names) |
-| schema record and its names                              | library tables applied where used                | decide before (stored, names) |
-| `restate_` table prefix                                  | library tables beside users'                     | decide before (namespace)     |
-| `<object>.prebuilt.restate`                              | the companion                                    | additive later (reserve now?) |
-| `[kind]` key of `remote` handles                         | keyed targets in tools                           | additive later                |
-| `sdk`                                                    | journaled companion, webhook, agentlib           | additive later                |
-| context behaviours (ids, signals, views, outbox, errors) | turns, stop, sync, steering, bookkeeping         | decide before (defaults)      |
-| `@restatedev/sessions/test/*`                            | the layer's tests                                | additive later                |
+| Seam                                                     | For                                              | Verdict                       | At `3cc91b8f`                                    |
+| -------------------------------------------------------- | ------------------------------------------------ | ----------------------------- | ------------------------------------------------ |
+| `/internal` published                                    | everything non-public                            | decide before                 | present, in `publishConfig`                      |
+| handler options pass-through (`Entry`)                   | `explicitCancellation`, `ingressPrivate`, serdes | decide before (public type)   | present                                          |
+| cancellation default without the option                  | what a stop does                                 | decide before (default)       | decided: S-18 to S-22 (owed, delivered, `[409]`) |
+| `cancelled` / `cancelCalls`                              | stop a turn's work and calls                     | additive later                | gone (`ec8ab42d`); `ctx.stoppable`, S-23         |
+| `cancelled` does not suspend alone                       | a turn waiting on its cancellation               | additive later (keep a test)  | moot on this protocol (S-24, A-6)                |
+| `needing`                                                | companion served beside its agent                | additive later                | gone (`ec8ab42d`)                                |
+| `definitionOf`                                           | settings and companion from a context            | additive later                | gone (`ec8ab42d`)                                |
+| `ScopeKey`                                               | per-attempt state                                | additive later                | gone (`ec8ab42d`)                                |
+| `Link`                                                   | the layer's own links                            | additive later / not needed   | internal, not exported                           |
+| `rideCommit` / `flushRiders`                             | call records ride the result's commit            | additive later                | gone (`ec8ab42d`)                                |
+| `deferSql` / `undeferSql`, `queued`, `commits: effects`  | pi's batched commits (mode since removed)        | additive later                | mode gone; helpers present, being removed        |
+| `start` / `attach`                                       | a workflow run once per id                       | additive later                | gone (`ec8ab42d`)                                |
+| `reset`                                                  | `clear`                                          | additive later                | gone (`ec8ab42d`)                                |
+| `database(db, name)`                                     | OpenCode's own database                          | decide before (stored, names) | present, unused by any library                   |
+| schema record and its names                              | library tables applied where used                | decide before (stored, names) | present                                          |
+| `restate_` table prefix                                  | library tables beside users'                     | decide before (namespace)     | present (README names `@restatedev/ai`)          |
+| `<object>.prebuilt.restate`                              | the companion                                    | additive later (reserve now?) | not reserved                                     |
+| `[kind]` key of `remote` handles                         | keyed targets in tools                           | additive later                | present                                          |
+| `sdk`                                                    | journaled companion, webhook, agentlib           | additive later                | present (SDK 1.18.2)                             |
+| context behaviours (ids, signals, views, outbox, errors) | turns, stop, sync, steering, bookkeeping         | decide before (defaults)      | changed: see seam 18's note                      |
+| `@restatedev/sessions/test/*`                            | the layer's tests                                | additive later                | present                                          |
 
 ## What the layer's frameworks imported from the adapter files
 
@@ -376,6 +409,12 @@ framework code (`src/<framework>/index.ts` and the files beside it) imported fro
 | `src/deepseek/barriers.ts`                            | `guardModelRequests` (`deepseek/index.ts:94, 566`)                                                                                                              | **absent**                                                                                                                                                                                                                  |
 | `src/opencode/db.ts`                                  | `openOpenCode`, types `Fence`, `Host`, `Restart` (`opencode/index.ts:114, 257-258, 1137-1147`)                                                                  | exported (`src/opencode/index.ts:22`, with `Closer`, `OpenOptions`); only the transaction symbol's name changed (`@restatedev/ai/OpenCodeTransaction`)                                                                      |
 | `keepAlive`, `keptAlive` (in `src/common.ts:262-292`) | both, from pi's and LangGraph's keep-alive files and DeepSeek's `llm/stream` hook (`deepseek/index.ts:160`)                                                     | moved to `src/keepalive.ts`; `keptAlive` exported from `@restatedev/ai/deepseek` only; `keepAlive` exported from no entry                                                                                                   |
+
+On this branch `packages/ai` has pi's adapter alone (`openSqlKvStorage`, `SqlKvDatabase` without the `commits`
+option, `keptModels` without `Effects`, `keptTools`, `abortLeft`: `3cc91b8f:packages/ai/src/pi/index.ts`);
+`armed`, `onCommit` and `afterCommit` are not on `SqlKvDatabase` there. LangGraph's and OpenCode's adapters are at
+`fd258642` ([integrations.md](integrations.md)); the `@restatedev/ai` DeepSeek column above describes a tree that is
+in no kept commit, and the layer's adapter is at `ec8ab42d:packages/agents/src/deepseek/persistence.ts`.
 
 Two consequences for a returning layer:
 

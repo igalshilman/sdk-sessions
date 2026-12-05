@@ -55,7 +55,8 @@ Most of the hard bugs were two writes in the wrong order, or one write split in 
 - **`sync` reads the revision first, then the page in an invocation of its own**, because a view reads the database
   as of its own start ([turns.md](turns.md#what-a-client-sees)).
 - **The steering `taken` goes in the outbox of the transaction that stores the message**, so the companion hears of
-  it once, and only once it is stored (`steer-taken-not-told`).
+  it once, and only once it is stored (`steer-taken-not-told`). On this branch there is no outbox: the send rides the
+  commit's atomic group, with its own idempotency key ([protocol.md](protocol.md)), which gives the same once.
 - **A LangGraph task's writes are stored with the checkpoint that follows them** (commit `ffa7f2c6`), and a run whose
   last step's writes are stored but not its checkpoint goes on from them (commit `fd410364`).
 
@@ -66,7 +67,9 @@ stored: its bookkeeping runs, then the error is thrown. Without that, the ledger
 a close would give a stored result again, miss a stored call, or close an answered turn. Only a commit the engine
 refused (an `SqlError`: rolled back) changes nothing (`packages/agents/src/conversation.ts:446-461`; tests "a commit
 cancelled as it waits for Restate" in `packages/agents/test/commits.test.ts:359-380`). This depends on the session
-SDK's error shape ([sessions-seams.md](sessions-seams.md), seam 18).
+SDK's error shape ([sessions-seams.md](sessions-seams.md), seam 18). On this branch a cancellation never fails a commit
+already under way (S-20 of `docs/semantics.md`), so the case comes up only when the attempt itself ends during the
+wait; see seam 18's note.
 
 ## Dead turns: finished is not closed
 
@@ -184,7 +187,8 @@ lessons:
   deadline) stayed in the unwritten batch while pi waited out its backoff outside any keep-alive scope, so Restate
   closed the silent attempt, the batch was lost, and the next attempt started the same backoff again; a session whose
   inactivity timeout was at or below the backoff never recovered. Each pi commit is now one transaction of the
-  session.
+  session. `@restatedev/ai`'s copy of the mode went the same way (commit `309f9065`); the whole story, and what a
+  correct version would have to guarantee, is [batched-commits.md](batched-commits.md).
 
 ## Invariants the tests pin
 

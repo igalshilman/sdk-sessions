@@ -147,7 +147,8 @@ breaks where a turn leaves the window (summaries limit it); thinking blocks must
 
 ### The checkpointer
 
-`SqlCheckpointSaver` (`checkpointer.ts`, schema `restate-agents.langgraph`; moved to the first-release tree's `@restatedev/ai`):
+`SqlCheckpointSaver` (`checkpointer.ts`, schema `restate-agents.langgraph`; moved to the first-release tree's `@restatedev/ai`,
+whose LangGraph is last at `fd258642`, see [integrations.md](integrations.md)):
 checkpoints, channel values by version, and pending writes in three tables; a step stores only the channels it changed.
 Its queries match lists of rows, `(channel, version) IN (VALUES (?, ?), ...)` (the database refuses expressions more
 than 100 deep: a graph of about 95 channels could not be read or pruned before; mutants `langgraph-values-or-chain`,
@@ -238,7 +239,8 @@ submission, so the prompt id fits job 3 directly (`packages/agents/src/pi/README
   `restartLimit: Infinity`, so Restate's retry policy decides (pi parks work after 5 crashes otherwise).
 - **Steering** through pi's inbox ([interruptions.md](interruptions.md#what-each-framework-did-with-a-steered-message)).
 - **`commits: 'effects'`**, opt-in: pi's commits between two effects share one held transaction, each a savepoint
-  (README "One write for each effect"; [turns.md](turns.md#commits-per-turn-and-what-rides-them)).
+  (README "One write for each effect"; [turns.md](turns.md#commits-per-turn-and-what-rides-them)). Removed later
+  (`ec8ab42d`): [batched-commits.md](batched-commits.md).
 
 **Not uniform.** The conversation is stored twice (pi's tables and the turn's items), and pi's tables grow without
 bound; the views do not show pi's summaries and handoffs; `withPi` code that reads `entries()` sees pi's history, not

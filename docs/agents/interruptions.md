@@ -31,6 +31,11 @@ holds for everything else that must change while the turn runs and outlive its a
 `status` and `stop`), the steering inbox, and the revision followers wait on. It was the control plane: nothing in it
 is needed to complete a turn (`packages/agents/docs/turns.md:48-57`).
 
+**On this branch** a session handler can wait for a named signal of its own invocation and suspend while it waits
+(`readSignal` and `sendSignal`, provisional exports of `@restatedev/sessions/internal`), so the first reason above no
+longer holds for a tool's wait; the others (what views read while the turn runs, what outlives an invocation) do. See
+[layer.md](layer.md#the-ground-moved).
+
 **Its state** (`companion.ts:278-287`): `turn` (the `Started` being answered), `waiting` (the tools' waits, each with
 its awakeable), `kept` (signals that came before their wait, by name), `inbox` (messages steered to turns not closed
 yet), `revision`, `watching` (the `watch`es waiting for a newer revision).
@@ -114,7 +119,8 @@ sequenceDiagram
   longer, raise the server's `worker.invoker.inactivity-timeout` (`packages/agents/README.md:228-234`).
 - **Not suspended on its own cancellation.** A turn that awaits `cancelled(ctx)` for its whole length must not be
   suspended on that alone once Restate closed the input, or the attempt ends in the middle of its work; commit
-  `6f3ae3c1` fixed this in the session SDK ([sessions-seams.md](sessions-seams.md), seam 3).
+  `6f3ae3c1` fixed this in the session SDK ([sessions-seams.md](sessions-seams.md), seam 3). On this branch there
+  is no such suspension: an attempt names nothing it waits for, and a cancellation wakes a suspended invocation.
 
 **`clear`** stopped the turn the same way (`stopped(ctx, 'clear')`), then called the private `erase` with an
 idempotency key, which ran after the messages queued before it: a message sent before `clear` was answered first,

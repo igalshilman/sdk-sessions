@@ -1,13 +1,50 @@
-# The agents layer: a design record
+# The agents layer, and everything else trimmed: a design record
 
-> **A design record, not documentation.** This directory describes `@restatedev/agents`, a high-level agents layer
-> that was removed from this repository before its first release. Its code, docs and tests are in git at commit
-> `6bee9fec` (on `main`); every path in these pages is at that commit unless it says otherwise. Nothing here is an API
-> you can call today. It is written for whoever rebuilds the layer as a separate package.
+> **A design record, not documentation.** This directory describes code that was removed from this repository on the
+> way to this branch, so that each piece can be brought back without rediscovering what was learned. It began as the
+> record of `@restatedev/agents`, a high-level agents layer removed before its first release, whose code, docs and
+> tests are in git at commit `6bee9fec` (on `main`); the pages on the layer cite paths at that commit unless they say
+> otherwise. The pages added since cite every path as `<hash>:<path>`, which `git show` takes as it is. Nothing here is
+> an API you can call today.
 
-A bare file name (`conversation.ts`, `object.ts`) is under `packages/agents/src/` at `6bee9fec`; files of the
-session SDK are named with their full path. "The first-release tree" is the tree these pages were written in:
-`@restatedev/sessions` and `@restatedev/ai`, without the layer.
+A bare file name (`conversation.ts`, `object.ts`) in the layer's pages is under `packages/agents/src/` at `6bee9fec`;
+files of the session SDK are named with their full path. "The first-release tree" is the tree the layer's pages were
+written in: `@restatedev/sessions` and `@restatedev/ai`, without the layer, before the protocol change. "This branch"
+is `3cc91b8f`.
+
+## Everything trimmed
+
+Each row has a page with the same parts: what it was, where the last working code is, what it stood on in
+`packages/sessions`, what moved under it since, what was learned the hard way, the known problems when it was removed,
+and a checklist to bring it back. Read [ground.md](ground.md) first: it is what changed under all of them.
+
+| What was trimmed                                                                                                                                                    | Page                                                                                                                                                                                | Last commit with it                                                                                                     | Removed by                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| The agents layer, `packages/agents`: the conversation of turns, `prompt()`, `messages()`, `tool()`, steering, interruptions, summaries, six integrations            | [layer.md](layer.md), with [turns.md](turns.md), [conversation.md](conversation.md), [interruptions.md](interruptions.md), [frameworks.md](frameworks.md), [lessons.md](lessons.md) | `ec8ab42d` (2026-12-05) on the explicit recovery protocol; `c7bc08f3` (2026-12-03) on `main`; the pages cite `6bee9fec` | `57886b34`, onto this branch by the merge `8f701bb1`             |
+| The examples and template steps that used the layer                                                                                                                 | [layer.md](layer.md#where-the-last-working-code-is)                                                                                                                                 | `ec8ab42d`                                                                                                              | `57886b34`                                                       |
+| The sessions seams only the layer used (`ScopeKey`, `rideCommit`, `flushRiders`, `reset`, `needing`, `definitionOf`, `start`, `attach`, `cancelled`, `cancelCalls`) | [sessions-seams.md](sessions-seams.md), [ground.md](ground.md#the-library-seams)                                                                                                    | `ec8ab42d`                                                                                                              | `57886b34`, onto this branch by `8f701bb1`                       |
+| LangGraph in `@restatedev/ai` (`withLangGraph`)                                                                                                                     | [integrations.md](integrations.md)                                                                                                                                                  | `fd258642` (2026-12-05)                                                                                                 | `14df931d` (code, tests, examples, pages), `79e72468` (the rest) |
+| OpenCode in `@restatedev/ai` (`withOpenCode`)                                                                                                                       | [integrations.md](integrations.md)                                                                                                                                                  | `fd258642`                                                                                                              | `14df931d`, `79e72468`                                           |
+| Their rules in `docs/semantics.md` (T-19 to T-38, C-2, C-3, C-5, U-4 to U-6, A-21 to A-24, A-27 to A-31, A-33, A-39, A-40, A-43, A-46, A-47)                        | [integrations.md](integrations.md#their-rules-in-docssemanticsmd)                                                                                                                   | `fd258642`                                                                                                              | `79e72468`                                                       |
+| DeepSeek: the layer's; `@restatedev/ai/deepseek` is in no kept commit                                                                                               | [integrations.md](integrations.md#deepseek)                                                                                                                                         | `ec8ab42d`                                                                                                              | `57886b34`                                                       |
+| pi's batched commits (`commits: 'effects'`), in the layer                                                                                                           | [batched-commits.md](batched-commits.md)                                                                                                                                            | `a333cc1b` (2026-12-04)                                                                                                 | `ec8ab42d`                                                       |
+| pi's batched commits, in `@restatedev/ai`                                                                                                                           | [batched-commits.md](batched-commits.md)                                                                                                                                            | `79e72468` (2026-12-05)                                                                                                 | `309f9065`                                                       |
+| The sessions helpers only the batch used: `deferSql`, `undeferSql`, `defer`/`undefer`, `tx.queued`, the addon's `queryColumnsAfter`                                 | [batched-commits.md](batched-commits.md#the-sessions-helpers-only-the-batch-used)                                                                                                   | `3cc91b8f` (this branch)                                                                                                | being removed                                                    |
+| The persisted outbox                                                                                                                                                | [protocol.md](protocol.md)                                                                                                                                                          | `c7bc08f3` on `main`, `3996a708` on sessions-and-ai                                                                     | `cefd1cf3`, onto this branch by `8f701bb1`                       |
+| The journaled protocol paths (the protocol V7/V8, journaled state reads, the journal view's hidden names, Restate 1.8 releases)                                     | [protocol.md](protocol.md)                                                                                                                                                          | `c7bc08f3`                                                                                                              | `cefd1cf3`                                                       |
+| The fake runtime (`packages/sessions/test/{side,vm-support,wire}.ts`, then shared-core's bound by the addon) and the tests that drove it                            | [testing.md](testing.md#the-fake-runtimes)                                                                                                                                          | `3996a708` (protocol V7/V8), `08f5c7b1` (2026-12-04, the new protocol)                                                  | `0d7e62c7`, and `8f701bb1` for the sessions-and-ai line          |
+| The rules that now say "not observed by a test"                                                                                                                     | [testing.md](testing.md#rules-no-test-observes)                                                                                                                                     | (in force at `3cc91b8f`)                                                                                                |                                                                  |
+| The e2e suites `steering`, `agentlib`, `tools`, the OpenCode hooks, the agents' groups of `serve.ts` and arms of `crash`                                            | [testing.md](testing.md#e2e-suites-that-went)                                                                                                                                       | `ec8ab42d`                                                                                                              | `57886b34`, onto this branch by `8f701bb1`                       |
+| The e2e suite `identity`                                                                                                                                            | [testing.md](testing.md#e2e-suites-that-went)                                                                                                                                       | `c7bc08f3`                                                                                                              | `0d7e62c7` (moved into `packages/e2e/test/endpoint.test.ts`)     |
+| CI: the second runs with `PI_COMMITS: effects`                                                                                                                      | [testing.md](testing.md#ci-jobs)                                                                                                                                                    | `a333cc1b`                                                                                                              | `ec8ab42d`                                                       |
+| CI: the nightly job on the newest `restate-server` release, and the server suites on macOS                                                                          | [testing.md](testing.md#ci-jobs)                                                                                                                                                    | `24afef91` (2026-12-05)                                                                                                 | `68f7f978`                                                       |
+| The closing checks of the e2e suites (no suspension on the cancel signal alone; then the attempt record)                                                            | [testing.md](testing.md#the-closing-checks)                                                                                                                                         | `c7bc08f3`; `fd258642`                                                                                                  | `fd258642`; `cfdb82e0` and `e76b8b79`                            |
+| Smaller removals from sessions and the integrations (traces, `withStoreWrapper`, OpenCode's `restart: 'close'`, ...)                                                | [below](#removed-from-the-first-release-tree-after-this-record-was-written)                                                                                                         | `6bee9fec`, `c7bc08f3`, `ec8ab42d`                                                                                      | `57886b34`                                                       |
+
+Some hashes in the layer's pages (`c73249c`, `ebfd4f9`, `2bd66aa`) are commits of pull requests that were squashed on
+merge: they are on no branch, but GitHub keeps each pull request's head. Fetch them with
+`git fetch origin 'refs/pull/*/head:refs/remotes/origin/pr/*'` (`c73249c` and `ebfd4f9` are in pull request 10's,
+`2bd66aa` in 13's); pull request 10 was squashed as `84cefaf8`, 13 as `9e835d6f`.
 
 ## What the layer was
 
@@ -105,20 +142,30 @@ All at `6bee9fec`:
 
 The adapter files moved to the first-release tree's `packages/ai` (pi's storage, LangGraph's checkpointer, DeepSeek's
 persistence, OpenCode's host, the keep-alive helpers); what changed in the move is in
-[sessions-seams.md](sessions-seams.md#what-the-layers-frameworks-imported-from-the-adapter-files).
+[sessions-seams.md](sessions-seams.md#what-the-layers-frameworks-imported-from-the-adapter-files). On this branch
+`packages/ai` keeps pi's alone; LangGraph's and OpenCode's are at `fd258642` ([integrations.md](integrations.md)), and
+DeepSeek's only in the layer ([integrations.md](integrations.md#deepseek)). The layer is also whole at `ec8ab42d`, on
+the explicit recovery protocol, with the sessions seams it used ([layer.md](layer.md#where-the-last-working-code-is)).
 
 ## This directory
 
-| Page                                   | What it holds                                                                                                                     |
-| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| [conversation.md](conversation.md)     | the standard conversation format: tables, items, call records, framework-owned history, what the model sees, summaries, views     |
-| [turns.md](turns.md)                   | what a turn is: its life, its ends, dead turns, attempts, once per invocation, commits and riders, what a client sees, guarantees |
-| [interruptions.md](interruptions.md)   | the companion, the stop signal, stopping and cancellation, steering, waits and approvals, and each across a crash                 |
-| [frameworks.md](frameworks.md)         | each framework fitted to the three standards; the Python SDK as the reference, and the deliberate differences                     |
-| [sessions-seams.md](sessions-seams.md) | what the layer needed from the session SDK and the adapters, seam by seam, and what must be decided before the first release      |
-| [lessons.md](lessons.md)               | what was learned the hard way: orders of writes, pitfalls, what was tried and dropped, invariants the tests pin                   |
+| Page                                     | What it holds                                                                                                                       |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| [conversation.md](conversation.md)       | the standard conversation format: tables, items, call records, framework-owned history, what the model sees, summaries, views       |
+| [turns.md](turns.md)                     | what a turn is: its life, its ends, dead turns, attempts, once per invocation, commits and riders, what a client sees, guarantees   |
+| [interruptions.md](interruptions.md)     | the companion, the stop signal, stopping and cancellation, steering, waits and approvals, and each across a crash                   |
+| [frameworks.md](frameworks.md)           | each framework fitted to the three standards; the Python SDK as the reference, and the deliberate differences                       |
+| [sessions-seams.md](sessions-seams.md)   | what the layer needed from the session SDK and the adapters, seam by seam, and what must be decided before the first release        |
+| [lessons.md](lessons.md)                 | what was learned the hard way: orders of writes, pitfalls, what was tried and dropped, invariants the tests pin                     |
+| [ground.md](ground.md)                   | what changed under the record on this branch: the protocol, heartbeats, cancellation, the library seams, the tests                  |
+| [layer.md](layer.md)                     | the agents layer as a trimmed item: its last commits (`ec8ab42d` on the new protocol), what moved under it, a checklist             |
+| [integrations.md](integrations.md)       | LangGraph and OpenCode of `@restatedev/ai`, and DeepSeek: last code, rules, findings, known failures, a checklist                   |
+| [batched-commits.md](batched-commits.md) | pi's `commits: 'effects'` in the layer and in `@restatedev/ai`, why it was removed, and the sessions helpers only it used           |
+| [protocol.md](protocol.md)               | the persisted outbox and the journaled protocol paths that the explicit recovery protocol replaced                                  |
+| [testing.md](testing.md)                 | the fake runtimes, the cases a real server cannot hold open, the rules no test observes, the e2e suites, CI jobs and closing checks |
 
-To rebuild: read [turns.md](turns.md), then [conversation.md](conversation.md), then [interruptions.md](interruptions.md);
+To rebuild the layer: read [ground.md](ground.md) and [layer.md](layer.md), then [turns.md](turns.md), then
+[conversation.md](conversation.md), then [interruptions.md](interruptions.md);
 then [frameworks.md](frameworks.md) for the framework at hand, and [lessons.md](lessons.md) before writing the first
 test. The old `packages/agents/docs/plan.md` at `6bee9fec` is the order the layer was built in, with each step's tests.
 
@@ -186,17 +233,25 @@ test. The old `packages/agents/docs/plan.md` at `6bee9fec` is the order the laye
 
 ## Removed from the first-release tree after this record was written
 
-These pages may name the following, which the first-release tree no longer has; all present at `be888b2f`.
+These pages may name the following, which the first-release tree no longer had when they were written. The commit
+these lines first cited for them, `be888b2f`, belonged to the history that `57886b34` squashed and is in no
+repository; below, each is given where a kept commit has it (present at `6bee9fec`, `c7bc08f3` and `ec8ab42d` unless
+a line says otherwise; absent from `57886b34` on).
 
-- Sessions: traces (`startTrace`/`endTrace`).
-- Sessions: `attach` of an invocation.
-- Sessions: the driver's `cancellation()` promise, and the context's `cancelPreviousCalls`.
-- Sessions: `withStoreWrapper`.
-- Sessions: the per-call heartbeat interval.
-- Sessions: the invocation id of a send.
-- Sessions: `unsuspendable` and `scopeHere` (now `openScope`).
-- AI: pi's `onCommit` and `afterCommit`.
-- AI: OpenCode's `restart: 'close'` with `closer`, `cutOff` and `ended`; its `committed` and `local` options; and the
-  positional fence of `openOpenCode`.
-- AI: DeepSeek's `abandon` and `writeNow`.
-- AI: the DeepSeek Harness integration, `@restatedev/ai/deepseek`.
+- Sessions: traces (`startTrace`/`endTrace`, `6bee9fec:packages/sessions/src/driver.ts`; absent from `ec8ab42d`, which
+  has spans instead: `ctx.span`, `01204b88`).
+- Sessions: `attach` of an invocation (`ec8ab42d:packages/sessions/src/object.ts`).
+- Sessions: the driver's `cancellation()` promise, and the context's `cancelPreviousCalls`
+  (`6bee9fec:packages/sessions/src/handler.ts`); the driver keeps `AttemptDriver.cancelPreviousCalls` at `3cc91b8f`.
+- Sessions: `withStoreWrapper` (`ec8ab42d:packages/sessions/src/object.ts`).
+- Sessions: the per-call heartbeat interval, the invocation id of a send, and `unsuspendable` and `scopeHere` (now
+  `openScope`): in no kept commit. At `6bee9fec` the driver's `working(fn, everyMs)` took an interval
+  (`6bee9fec:packages/sessions/src/driver.ts`), which no context exposed.
+- AI: pi's `onCommit` and `afterCommit`: the layer's, at `6bee9fec:packages/agents/src/pi/storage.ts`; the
+  `@restatedev/ai` copies are in no kept commit.
+- AI: OpenCode's `restart: 'close'` with `closer`, `cutOff` and `ended`, its `committed` option, and the positional
+  fence of `openOpenCode`: the layer's, at `6bee9fec:packages/agents/src/opencode/db.ts`. Its `local` option: in no
+  kept commit.
+- AI: DeepSeek's `abandon` and `writeNow`: the layer's, at `6bee9fec:packages/agents/src/deepseek/persistence.ts`.
+- AI: the DeepSeek Harness integration, `@restatedev/ai/deepseek`: in no kept commit
+  ([integrations.md](integrations.md#deepseek)).

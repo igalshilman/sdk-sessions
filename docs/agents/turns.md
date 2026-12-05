@@ -287,11 +287,13 @@ final reply). Every commit is a round trip to Restate, which is why the layer we
   double the turn's round trips (`packages/agents/src/calls.ts:22-33`; tests in
   `packages/agents/test/calls-ride.test.ts`).
 - **The steering `taken`** rides the transaction that stores the steered message, through its outbox (`tx.send`), so
-  the companion hears of it once, after the commit (`steering.ts:59-68`).
+  the companion hears of it once, after the commit (`steering.ts:59-68`). On this branch the send rides the commit's
+  atomic group instead ([protocol.md](protocol.md)), and `rideCommit` is gone ([ground.md](ground.md#the-library-seams)).
 - **pi's commits between two effects can share one write** (`commits: 'effects'`, commit `5822c74e`): pi makes several
   commits per step, each a savepoint in one held transaction, written when an effect starts, before any publish,
   Restate call or wait (the holders of `calls.ts`, `holding`), at the end of a round of tools, when another `ctx.db`
-  call queues behind it (`Transaction.queued`), and when the prompt ends.
+  call queues behind it (`Transaction.queued`), and when the prompt ends. The mode was removed (`ec8ab42d`, and from
+  `@restatedev/ai` in `309f9065`): [batched-commits.md](batched-commits.md).
 
 **What runs after each commit of steps** (`answerOnce`, `conversation.ts:1640-1651`): first the call records whose
 results the commit stored are forgotten (`settleAnswered`), once per commit, for every turn in a `chat` turn or not;
