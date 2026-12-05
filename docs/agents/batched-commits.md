@@ -72,16 +72,18 @@ same design):
 | Hook                                                                       | At `3cc91b8f`                                                                           |
 | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | a transaction held open by its body, with savepoints inside it             | still true: a body may await anything, and SQLite savepoints work inside `tx`           |
-| `Transaction.queued`, settling when another `ctx.db` call queues behind it | present, used by nothing; being removed (below)                                         |
-| `deferSql` / `undeferSql`, and the addon's `queryColumnsAfter`             | present, used by nothing; being removed (below)                                         |
+| `Transaction.queued`, settling when another `ctx.db` call queues behind it | last present at `3cc91b8f`, used by nothing there (below)                               |
+| `deferSql` / `undeferSql`, and the addon's `queryColumnsAfter`             | last present at `3cc91b8f`, used by nothing there (below)                               |
 | a `ctx.db` call from inside a transaction body refused, not deadlocked     | present (`3cc91b8f:packages/sessions/src/session.ts`); the body's async context decides |
 | `tx.send` made only by the real commit                                     | present, and stronger: the sends ride the commit's atomic group (S-31)                  |
 
 ## The ground moved
 
-- **Heartbeats only inside scopes.** On this branch an attempt writes nothing while no scope is open and no database
-  call waits (S-10), and Restate shuts down an attempt silent for its inactivity timeout (A-4). An open batch is
-  neither: holding a transaction open does not keep the attempt alive. This is what removed the mode (below).
+- **Not new: heartbeats only inside scopes.** An attempt has written nothing of its own accord while no scope is open
+  since `ce2ac113`, which came before the mode (`5822c74e`); on this branch that is S-10, and Restate shuts down an
+  attempt silent for its inactivity timeout (A-4). An open batch is neither a scope nor a waiting database call, so
+  holding a transaction open does not keep the attempt alive. The stall below was there from the start; it was found
+  later.
 - **`ctx.suspendable`.** A tool's call in `ctx.suspendable` lets the invocation suspend; a suspension ends the attempt,
   and whatever the batch held is lost with it.
 - **A commit is one atomic group with its sends** (S-31). A pi commit's `tx.send` inside a savepoint that rolls back is
@@ -154,7 +156,7 @@ tests at `a333cc1b` and `79e72468` were in the suites CI ran.
 
 ## The sessions helpers only the batch used
 
-All present at `3cc91b8f`, used by nothing there, and being removed. Each was added by `5822c74e`.
+Last present at `3cc91b8f`, used by nothing there; each was added by `5822c74e`.
 
 | Helper                                                     | What it did                                                                                                                                                                                                                                                                               | Where it lived at `3cc91b8f`                                                                                                                                                                           | Its tests at `3cc91b8f`                                                                                                                                                                                                                                                                                                                   |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -166,3 +168,12 @@ All present at `3cc91b8f`, used by nothing there, and being removed. Each was ad
 
 The user-facing text about them at `3cc91b8f`: `packages/sessions/README.md`, the paragraph on `tx.queued` under the
 database's transactions and the list of `@restatedev/sessions/internal`.
+
+They stood on the addon's session (`NativeSession` in `database.ts`) and on the connection's queue, which runs a
+session's calls one at a time in the order they are made (`Connection.serial`). Nothing moved under them: they work
+on this protocol, and simply have no user. What was learned in writing them: deferred statements are taken when a call
+is made, not when it runs, so a call made before the deferral runs before it; a call's parameters are checked before
+it takes them, so a call the addon refuses up front takes none and they wait for the next; a statement deferred and
+never taken runs before the commit, and its failure rolls the transaction back. No problem was recorded against them.
+To bring them back, restore the functions, the addon call and the tests listed above from `3cc91b8f`, and the
+README's paragraph on `tx.queued`.

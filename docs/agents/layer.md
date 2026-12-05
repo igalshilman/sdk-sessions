@@ -24,7 +24,11 @@ Three commits have the whole layer:
 | `ec8ab42d` (2026-12-05) | the last commit of the protocol's line before the merge `8f701bb1`: the layer on the **explicit recovery protocol**, with `packages/sessions` still exporting every seam it used (`ec8ab42d:packages/sessions/src/internal.ts`). It differs from `6bee9fec` in `packages/agents` by `01204b88` (the context agentlib's tools get has `ctx.span`, which just runs, and a `ctx.request.attempt` that throws, since the journaled context counts no attempts) and `ec8ab42d` (pi's batched mode removed) |
 
 `ec8ab42d` is where a rebuild should start: its sessions package is the present protocol, and its layer is the
-record's. Its tests are `ec8ab42d:packages/agents/test/` (scripted models in `test/fakes/`, crash support
+record's. The seams are wired to the explicit recovery driver there, not only exported: the attempt's host context
+(`ec8ab42d:packages/sessions/src/handler.ts`, `serveSession`) gives `genericCall`, `invocation(id).attach`,
+`cancellation` and `cancelPreviousCalls` from `AttemptDriver` (`ec8ab42d:packages/sessions/src/driver.ts`), and
+`start`, `attach`, `cancelled` and `cancelCalls` (`ec8ab42d:packages/sessions/src/object.ts`) reach them through
+the attempt's scope. Its tests are `ec8ab42d:packages/agents/test/` (scripted models in `test/fakes/`, crash support
 `test/support.ts`, the storage suites), its e2e suites `ec8ab42d:packages/e2e/steering.ts`,
 `ec8ab42d:packages/e2e/agentlib.ts`, `ec8ab42d:packages/e2e/restate-tools.ts` and the agents' arms of
 `ec8ab42d:packages/e2e/crash.ts`, and its CI `ec8ab42d:.github/workflows/checks.yml`. Whether those suites pass at
@@ -88,7 +92,7 @@ was tried and dropped, the invariants the tests pin, and the mutants of past bug
   closed): each running call fails with our result"; "d: a prompt queued (delivery 'queue') while a drain runs joins
   that turn at its next step"): findings about OpenCode recorded as tests that fail.
 - At `ec8ab42d`, CI still ran `pnpm --filter e2e identity`, whose script and file `0d7e62c7` had removed
-  ([testing.md](testing.md#ci-jobs)).
+  ([testing.md](testing.md#e2e-suites-and-ci-jobs)).
 - The open questions of [sessions-seams.md](sessions-seams.md) ("decide before the first release").
 
 ## A checklist to bring it back

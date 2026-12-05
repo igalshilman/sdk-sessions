@@ -203,7 +203,7 @@ SDK's re-exports (`TerminalError`, `CancelledError`, the definition types). Its 
   `SqlKvDatabase` keeps the `commits` option. **Additive later** in any case (an export, an option, and a public
   promise already shipped), but pruning them breaks `@restatedev/ai`, not only the layer.
 - **On this branch:** the mode is gone from `@restatedev/ai` too (`309f9065`), and the helpers, used by nothing at
-  `3cc91b8f`, are being removed. What each did, where it lived and why the mode was removed:
+  `3cc91b8f`, are last present there. What each did, where it lived and why the mode was removed:
   [batched-commits.md](batched-commits.md).
 
 ### 10. `start` / `attach`: a call by its invocation id
@@ -369,29 +369,29 @@ of an agent object (`signal`, `pending`, `status`, `stop`, `notifications`, `wat
 
 ## Summary
 
-| Seam                                                     | For                                              | Verdict                       | At `3cc91b8f`                                    |
-| -------------------------------------------------------- | ------------------------------------------------ | ----------------------------- | ------------------------------------------------ |
-| `/internal` published                                    | everything non-public                            | decide before                 | present, in `publishConfig`                      |
-| handler options pass-through (`Entry`)                   | `explicitCancellation`, `ingressPrivate`, serdes | decide before (public type)   | present                                          |
-| cancellation default without the option                  | what a stop does                                 | decide before (default)       | decided: S-18 to S-22 (owed, delivered, `[409]`) |
-| `cancelled` / `cancelCalls`                              | stop a turn's work and calls                     | additive later                | gone (`ec8ab42d`); `ctx.stoppable`, S-23         |
-| `cancelled` does not suspend alone                       | a turn waiting on its cancellation               | additive later (keep a test)  | moot on this protocol (S-24, A-6)                |
-| `needing`                                                | companion served beside its agent                | additive later                | gone (`ec8ab42d`)                                |
-| `definitionOf`                                           | settings and companion from a context            | additive later                | gone (`ec8ab42d`)                                |
-| `ScopeKey`                                               | per-attempt state                                | additive later                | gone (`ec8ab42d`)                                |
-| `Link`                                                   | the layer's own links                            | additive later / not needed   | internal, not exported                           |
-| `rideCommit` / `flushRiders`                             | call records ride the result's commit            | additive later                | gone (`ec8ab42d`)                                |
-| `deferSql` / `undeferSql`, `queued`, `commits: effects`  | pi's batched commits (mode since removed)        | additive later                | mode gone; helpers present, being removed        |
-| `start` / `attach`                                       | a workflow run once per id                       | additive later                | gone (`ec8ab42d`)                                |
-| `reset`                                                  | `clear`                                          | additive later                | gone (`ec8ab42d`)                                |
-| `database(db, name)`                                     | OpenCode's own database                          | decide before (stored, names) | present, unused by any library                   |
-| schema record and its names                              | library tables applied where used                | decide before (stored, names) | present                                          |
-| `restate_` table prefix                                  | library tables beside users'                     | decide before (namespace)     | present (README names `@restatedev/ai`)          |
-| `<object>.prebuilt.restate`                              | the companion                                    | additive later (reserve now?) | not reserved                                     |
-| `[kind]` key of `remote` handles                         | keyed targets in tools                           | additive later                | present                                          |
-| `sdk`                                                    | journaled companion, webhook, agentlib           | additive later                | present (SDK 1.18.2)                             |
-| context behaviours (ids, signals, views, outbox, errors) | turns, stop, sync, steering, bookkeeping         | decide before (defaults)      | changed: see seam 18's note                      |
-| `@restatedev/sessions/test/*`                            | the layer's tests                                | additive later                | present                                          |
+| Seam                                                     | For                                              | Verdict                       | At `3cc91b8f`                                         |
+| -------------------------------------------------------- | ------------------------------------------------ | ----------------------------- | ----------------------------------------------------- |
+| `/internal` published                                    | everything non-public                            | decide before                 | present, in `publishConfig`                           |
+| handler options pass-through (`Entry`)                   | `explicitCancellation`, `ingressPrivate`, serdes | decide before (public type)   | present                                               |
+| cancellation default without the option                  | what a stop does                                 | decide before (default)       | decided: S-18 to S-22 (owed, delivered, `[409]`)      |
+| `cancelled` / `cancelCalls`                              | stop a turn's work and calls                     | additive later                | gone (`ec8ab42d`); `ctx.stoppable`, S-23              |
+| `cancelled` does not suspend alone                       | a turn waiting on its cancellation               | additive later (keep a test)  | moot on this protocol (S-24, A-6)                     |
+| `needing`                                                | companion served beside its agent                | additive later                | gone (`ec8ab42d`)                                     |
+| `definitionOf`                                           | settings and companion from a context            | additive later                | gone (`ec8ab42d`)                                     |
+| `ScopeKey`                                               | per-attempt state                                | additive later                | gone (`ec8ab42d`)                                     |
+| `Link`                                                   | the layer's own links                            | additive later / not needed   | internal, not exported                                |
+| `rideCommit` / `flushRiders`                             | call records ride the result's commit            | additive later                | gone (`ec8ab42d`)                                     |
+| `deferSql` / `undeferSql`, `queued`, `commits: effects`  | pi's batched commits (mode since removed)        | additive later                | mode gone; helpers unused, last present at `3cc91b8f` |
+| `start` / `attach`                                       | a workflow run once per id                       | additive later                | gone (`ec8ab42d`)                                     |
+| `reset`                                                  | `clear`                                          | additive later                | gone (`ec8ab42d`)                                     |
+| `database(db, name)`                                     | OpenCode's own database                          | decide before (stored, names) | present, unused by any library                        |
+| schema record and its names                              | library tables applied where used                | decide before (stored, names) | present                                               |
+| `restate_` table prefix                                  | library tables beside users'                     | decide before (namespace)     | present (README names `@restatedev/ai`)               |
+| `<object>.prebuilt.restate`                              | the companion                                    | additive later (reserve now?) | not reserved                                          |
+| `[kind]` key of `remote` handles                         | keyed targets in tools                           | additive later                | present                                               |
+| `sdk`                                                    | journaled companion, webhook, agentlib           | additive later                | present (SDK 1.18.2)                                  |
+| context behaviours (ids, signals, views, outbox, errors) | turns, stop, sync, steering, bookkeeping         | decide before (defaults)      | changed: see seam 18's note                           |
+| `@restatedev/sessions/test/*`                            | the layer's tests                                | additive later                | present                                               |
 
 ## What the layer's frameworks imported from the adapter files
 

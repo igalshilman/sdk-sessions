@@ -157,7 +157,8 @@ From the doc pages, the tests' findings and the rules' limits at `fd258642`:
 4. Widen `packages/e2e/turns.ts` back to three frameworks on top of its present closing checks, and the LangGraph and
    OpenCode arms of `real-model.ts` and `packaging.ts`.
 5. Re-add the rules from `fd258642:docs/semantics.md` under their old ids, widen T-1, T-7, T-9, C-11 and A-38, and
-   regenerate section 8; `check6.py`-style checks (every id has a row, every Source resolves) must pass.
+   regenerate section 8, so that every id the document defines has its row there and every Source names a file
+   and a symbol that exist.
 6. Restore the text of `docs/ai/{README,limits,tools,turns}.md`, `packages/ai/README.md`, the root `README.md` and
    `coverage.md` from `fd258642`.
 7. Run `pnpm --filter @restatedev/ai test` and `pnpm --filter e2e turns`; the two `it.fails` above should still

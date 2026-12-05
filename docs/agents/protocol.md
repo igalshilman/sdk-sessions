@@ -38,7 +38,12 @@ protocol change (`cefd1cf3`):
 
 Removed in `cefd1cf3` (2026-12-04) on the protocol's line, and brought onto this branch by the merge `8f701bb1`.
 
-## What depended on it
+## What it stood on in `packages/sessions`, and what depended on it
+
+It was part of `packages/sessions`: a database's records beside its tables, stored with a commit (`setRecord`,
+`record`, still at `3cc91b8f:packages/sessions/src/database.ts`), the commit's hook run between its writes and its
+wait (`withCommit`, still there, used now for a test's store without a VM), and Restate keeping an attempt's commands
+in order. What depended on it:
 
 - **The agents layer's steering `taken`** rode the transaction that stored the steered message, through the outbox, so
   the companion heard of it once and only once it was stored ([turns.md](turns.md#commits-per-turn-and-what-rides-them),
@@ -59,7 +64,7 @@ Removed in `cefd1cf3` (2026-12-04) on the protocol's line, and brought onto this
 - **No journal**: no state read is journaled, there is no journal view to hide the database from.
 - **Only the runtime image serves the protocol** (`ghcr.io/restatedev/restate:session-objects-protocol`, with
   `RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`); no Restate release does yet, so the CI job that ran
-  the suites on the newest release was dropped ([testing.md](testing.md#ci-jobs)).
+  the suites on the newest release was dropped ([testing.md](testing.md#e2e-suites-and-ci-jobs)).
 
 ## What was learned the hard way
 
