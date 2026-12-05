@@ -6,7 +6,7 @@
  *
  *   OPENAI_API_KEY=… node basic/pi.ts
  *   # Restate, in another terminal, from its image: docs/getting-started.md, "Run it"
- *   npx @restatedev/restate deployments register http://host.docker.internal:9080
+ *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/pi_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
  *   curl localhost:8080/pi_teller/alice/history
  */

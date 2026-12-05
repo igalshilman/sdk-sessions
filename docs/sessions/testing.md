@@ -103,7 +103,7 @@ node notes.ts
 docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
   -e RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true \
   ghcr.io/restatedev/restate:session-objects-protocol
-npx @restatedev/restate deployments register http://host.docker.internal:9080
+npx @restatedev/restate -y deployments register http://host.docker.internal:9080
 curl localhost:8080/notes/alice/add --json '"Buy milk"'
 ```
 

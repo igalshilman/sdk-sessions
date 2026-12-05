@@ -80,7 +80,7 @@ In a third terminal, tell Restate where the service is, then call it. Restate ru
 at `host.docker.internal`:
 
 ```sh
-npx @restatedev/restate deployments register http://host.docker.internal:9080
+npx @restatedev/restate -y deployments register http://host.docker.internal:9080
 curl localhost:8080/notes/alice/add --json '"Buy milk"'
 curl localhost:8080/notes/alice/list           # ["Buy milk"]
 ```
