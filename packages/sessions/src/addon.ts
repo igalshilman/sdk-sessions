@@ -6,6 +6,8 @@ import { PLATFORMS, platform } from './platform.ts';
 /** What the addon exports. Its types live with what uses them. */
 interface Addon {
   open(namespace: string, store: unknown, reader: boolean): Promise<unknown>;
+  /** The class of the sessions the opens resolve with. */
+  Database: { prototype: object };
   Vm: unknown;
   Identity: unknown;
   explicitRecoveryProtocolRange: unknown;

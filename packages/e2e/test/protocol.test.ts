@@ -5,15 +5,7 @@
 // What the runtime saw is read from the attempt record (`sys_journal_events`).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
-import {
-  attach as attachTo,
-  flush,
-  goAway,
-  invocationState,
-  readSignal,
-  rideCommit,
-  sendSignal,
-} from '@restatedev/sessions/internal';
+import { flush, goAway, invocationState, readSignal, sendSignal } from '@restatedev/sessions/internal';
 import {
   admin,
   attach,
@@ -63,17 +55,6 @@ const ledger = restate.sessionObject({
       });
       return 'sent';
     },
-    /** A rider, then a transaction that commits a row and a send: one group. */
-    rides: async (ctx: restate.SessionContext) => {
-      rideCommit(ctx.db, 'note', async (tx) => {
-        await tx.execute("INSERT INTO entries (body) VALUES ('rider')");
-      });
-      await ctx.db.transaction(async (tx) => {
-        await tx.execute("INSERT INTO entries (body) VALUES ('row')");
-        tx.send({ service: 'Mailer', key: ctx.key, handler: 'notify', input: 'row' });
-      });
-      return 'rode';
-    },
     /** A call with an idempotency key, so a later attempt reaches the same invocation. */
     charge: async (ctx: restate.SessionContext) => {
       const answer = await ctx.rpc<string>({
@@ -110,7 +91,7 @@ const ledger = restate.sessionObject({
       await flush(ctx);
       return 'rejected';
     },
-    /** Cancels, signals and attaches to each malformed id, catching what each throws; then cancels `other`. */
+    /** Cancels and signals each malformed id, catching what each throws; then cancels `other`. */
     malformedIds: async (ctx: restate.SessionContext, other: string) => {
       const caught: string[] = [];
       const note = (error: unknown) => {
@@ -128,7 +109,6 @@ const ledger = restate.sessionObject({
         } catch (error) {
           note(error);
         }
-        await attachTo(ctx, malformed).catch(note);
       }
       ctx.cancel(other);
       await ctx.db.transaction(async (tx) => {
@@ -257,19 +237,12 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     expect(made.map((c) => [c.target, c.idempotency_key ?? null])).toEqual([['Mailer/a/notify', null]]);
   });
 
-  it('a transaction that writes nothing sends in a group of its own; a rider rides the commit and its send', async () => {
+  it('[S-31] a transaction that writes nothing sends in a group of its own', async () => {
     expect((await call('Ledger/b/onlySends')).body).toBe('sent');
     const bare = await invocationOf('Ledger', 'b', 'onlySends');
     const bareGroups = recorded(await events(bare), 'AtomicGroup');
     expect(bareGroups.filter((g) => (g.members as unknown[]).length > 0)).toHaveLength(1);
     expect(await callees(bare)).toHaveLength(1);
-
-    expect((await call('Ledger/c/rides')).body).toBe('rode');
-    const rides = await invocationOf('Ledger', 'c', 'rides');
-    // The schema's commit and the transaction's: the rider cost no commit of its own.
-    expect(recorded(await events(rides), 'AtomicGroup')).toHaveLength(2);
-    expect(await entries('c')).toEqual(['row', 'rider']);
-    expect(await callees(rides)).toHaveLength(1);
   });
 
   it('a call that outlives its attempt is answered to the next one, by its idempotency key', async () => {
@@ -344,7 +317,7 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     const answer = await call('Ledger/mal/malformedIds', other);
     expect(answer.status).toBe(200);
     const caught = answer.body as string[];
-    expect(caught).toHaveLength(3 * MALFORMED_IDS.length + 1);
+    expect(caught).toHaveLength(2 * MALFORMED_IDS.length + 1);
     for (const one of caught.slice(0, -1)) expect(one).toMatch(/^400 .*is not an invocation id/);
     expect(caught.at(-1)).toBe('in the transaction');
     // Nothing malformed reached Restate: one attempt, and only the good cancel.

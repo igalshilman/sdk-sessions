@@ -1,48 +1,32 @@
-// For tests: an attempt's session over a context of their own, the store's
-// fault injection, and a database over a store of their own. For this
-// repository's libraries: the schemas their tables are in,
-// databases of their own, and the Restate SDK as @restatedev/sessions runs it (its
-// own copy, so that a library's journaled handlers serve beside its objects).
+// Internal exports. For tests: attempts and databases over their own hosts
+// and stores. For the libraries in this repository: schemas, extra databases,
+// keep-alive scopes, and the copy of the Restate SDK that @restatedev/sessions
+// runs, so that journaled handlers of a library serve beside its objects.
 export * as sdk from '@restatedev/restate-sdk';
 export { ensureSchemas, Schema } from './schema.ts';
+export { asDatabase, lazyDatabase, database, deferSql, undeferSql, Attempt } from './session.ts';
 export {
-  asDatabase,
-  lazyDatabase,
-  database,
-  reset,
-  deferSql,
-  undeferSql,
-  rideCommit,
-  flushRiders,
-  Attempt,
-  withAttempt,
-} from './session.ts';
-export type { ObjectConfig, SqlHost } from './session.ts';
-export { Link } from './link.ts';
-export { ScopeKey } from './scope.ts';
-export { open, type Connection, type Store, type ConnectionTransaction, type Working } from './database.ts';
-// The attempt on the explicit recovery VM, for the tests that drive one.
-export { AttemptDriver, AttemptFailed, AttemptShutDown } from './driver.ts';
-export { Vm, isShutDown, refusedStatus, explicitRecoveryProtocolRange } from './vm.ts';
-export { serveSession, goAway, CONTENT_TYPE, type Stream } from './handler.ts';
-export { needing, served } from './serve.ts';
-export { invokeRoute, patchEndpoint, manifestV6 } from './endpoint.ts';
-export {
-  attach,
-  cancelCalls,
-  cancelled,
-  configOf,
-  contextOf,
-  definitionOf,
-  HEAD_KEY,
-  invoke,
-  start,
-  withStoreWrapper,
-  type AttemptContext,
-  // The explicit recovery protocol's additions, provisional.
-  invocationState,
-  readSignal,
-  sendSignal,
-  flush,
-  type InvocationState,
-} from './object.ts';
+  open,
+  type Connection,
+  type Store,
+  type ConnectionTransaction,
+  type Stoppable,
+  type Suspendable,
+  type Working,
+} from './database.ts';
+// For tests that drive an attempt on the VM.
+export { AttemptDriver, AttemptShutDown } from './driver.ts';
+export type { AttemptHost } from './host.ts';
+// For test attempts, and for integrations whose framework hooks hold scopes open (see stop.ts).
+export { locateScopes, type Scope, Stop } from './stop.ts';
+export { Vm } from './vm.ts';
+export { served } from './serve.ts';
+export { configOf, contextOf, HEAD_KEY, invoke, openScope, withAttempt } from './object.ts';
+// The explicit recovery protocol: its content type and versions, the 415 of
+// another protocol, the discovery manifest this package serves, and the end
+// of the attempts a process serves when it goes away (endpoint.ts).
+export { refusedStatus, explicitRecoveryProtocolRange } from './vm.ts';
+export { goAway, CONTENT_TYPE } from './handler.ts';
+export { manifestV6 } from './endpoint.ts';
+// What the protocol adds beyond calls and sends, for libraries (provisional).
+export { invocationState, readSignal, sendSignal, flush, type InvocationState } from './object.ts';

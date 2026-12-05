@@ -6,9 +6,10 @@
 // can hand it an HTTP/2 one. It is reached only for a session object's
 // handler; everything else a deployment serves stays the SDK's.
 import * as restate from '@restatedev/restate-sdk';
-import { millisOrDurationToMillis, type Serde } from '@restatedev/restate-sdk-core';
-import { AttemptDriver, AttemptFailed, AttemptShutDown } from './driver.ts';
-import { handlerEntry, invoke, type AttemptContext } from './object.ts';
+import { millisOrDurationToMillis, type Duration } from '@restatedev/restate-sdk-core';
+import { AttemptDriver, AttemptFailed, AttemptShutDown, quiet } from './driver.ts';
+import type { AttemptHost } from './host.ts';
+import { handlerEntry, invoke, type SessionRequest } from './object.ts';
 import { refusedStatus, Vm, type VmHeader } from './vm.ts';
 
 /** The content type of the explicit recovery protocol's invocations, version 1. */
@@ -144,7 +145,8 @@ export async function serveSession(definition: { name: string }, name: string, s
         errorCode: 400,
       });
     }
-    const output = await invoke(definition, name, contextOf(driver, stream.headers, vm), input);
+    const request = driver.request(new Map(Object.entries(stream.headers)));
+    const output = await invoke(definition, name, hostOf(driver, request, vm), input);
     // A cancellation that arrived while the handler ran is still cancelling
     // its calls: they go out before the attempt ends, or not at all.
     await driver.cancellingCalls;
@@ -176,8 +178,7 @@ export async function serveSession(definition: { name: string }, name: string, s
 /** End the attempt the way `error` says to. */
 function endWith(driver: AttemptDriver, error: unknown, asTerminalError?: (error: unknown) => Error | undefined): void {
   if (error instanceof AttemptShutDown) return; // the attempt is over; nothing more is sent
-  // The handler option of the same name: an error it names ends the
-  // invocation rather than being retried. The SDK applies it, so this does.
+  // The `asTerminalError` handler option, applied as the SDK does.
   if (asTerminalError !== undefined && !(error instanceof restate.TerminalError)) {
     const terminal = asTerminalError(error);
     if (terminal !== undefined) {
@@ -192,45 +193,26 @@ function endWith(driver: AttemptDriver, error: unknown, asTerminalError?: (error
     return;
   }
   if (error instanceof AttemptFailed) return; // the VM wrote why
-  const retryable = error as { retryAfter?: number };
+  const { retryAfter } = error as { retryAfter?: number | Duration };
   const thrown = error instanceof Error ? error : new Error(String(error));
-  driver.fail(thrown.message, thrown.stack, retryable.retryAfter);
+  // The VM takes a whole number of milliseconds.
+  driver.fail(
+    thrown.message,
+    thrown.stack,
+    retryAfter === undefined ? undefined : Math.round(millisOrDurationToMillis(retryAfter)),
+  );
 }
 
-/**
- * What `invoke` needs of a handler's context, over `driver`: the members of
- * the SDK's that a session object's attempt uses, and no others.
- */
-function contextOf(
-  driver: AttemptDriver,
-  attemptHeaders: Readonly<Record<string, string | string[] | undefined>>,
-  vm: Vm,
-): AttemptContext {
-  const headers = new Map(Object.entries(attemptHeaders));
-  const request = driver.request(headers);
-
-  /** The attempt's end, as `invocationEndPromise` gives it: a promise that rejects. */
-  const ending = Promise.withResolvers<never>();
-  ending.promise.catch(() => {});
-  driver.whenEnded(() => ending.reject(driver.over ?? new AttemptShutDown()));
-
-  const context = {
+/** The attempt over `driver`, as a session object handler sees it (object.ts). */
+function hostOf(driver: AttemptDriver, request: SessionRequest, vm: Vm): AttemptHost {
+  return {
     key: driver.key,
-    request: () => request,
-    // The object's state is the addon's: it reads and writes it as the VM's
-    // own commands, so nothing of it is implemented here. A session opened on
-    // a VM never asks (see `commitOnly` in `session.ts`); anything else that
-    // does is a mistake, and says so.
-    get: servedByVm('get'),
-    set: servedByVm('set'),
-    clear: servedByVm('clear'),
-    stateKeys: servedByVm('stateKeys'),
-    run: () => {
-      throw new restate.TerminalError(
-        'a session object has no ctx.run: put journaled work in a restate.object, service or workflow, and call it with ctx.rpc',
-      );
-    },
-    genericCall: (call: GenericCall) => {
+    request,
+    stop: driver.stop,
+    // The addon reads and writes the object state on the VM (see `openOnVm`).
+    vm,
+    driver,
+    call: (call) => {
       const { result, invocationId } = driver.call({
         service: call.service,
         handler: call.method,
@@ -239,83 +221,24 @@ function contextOf(
         idempotencyKey: call.idempotencyKey,
         headers: Object.entries(call.headers ?? {}).map(([key, value]) => ({ key, value })),
       });
-      // Marked handled: `start()` awaits only the invocation id, so nothing
-      // holds this, and it rejects when the callee fails, on a cancellation,
-      // and at the end of every attempt — including a successful one.
+      // Marked handled: a handler need not await a call (a lost race), and it
+      // rejects at the end of every attempt, even a successful one.
       const answered = quiet(
         result.then((value) => (call.outputSerde ?? restate.serde.json).deserialize(value ?? new Uint8Array())),
       );
       return Object.assign(answered, { invocationId });
     },
-    genericSend: (send: GenericSend) =>
-      void driver.send({
+    send: (send) =>
+      driver.send({
         service: send.service,
         handler: send.method,
         key: send.key,
         input: (send.inputSerde ?? restate.serde.json).serialize(send.parameter),
-        // `SendOptions.delay` is milliseconds or a `Duration`; the VM takes
-        // milliseconds.
+        // The VM takes milliseconds.
         delay: send.delay === undefined ? undefined : millisOrDurationToMillis(send.delay),
         idempotencyKey: send.idempotencyKey,
         headers: Object.entries(send.headers ?? {}).map(([key, value]) => ({ key, value })),
       }),
-    invocation: (invocationId: unknown) => ({
-      cancel: () => driver.cancel(String(invocationId)),
-      attach: (serde?: Serde<unknown>) =>
-        quiet(
-          driver
-            .attach(String(invocationId))
-            .then((value) => (serde ?? restate.serde.json).deserialize(value ?? new Uint8Array())),
-        ),
-    }),
-    cancellation: () => driver.cancellation(),
-    // A cancellation owed to the handler's next await, which a call of its
-    // database takes before it issues anything (`session.ts`).
-    takeCancellation: () => driver.takeCarriedCancellation(),
-    cancelPreviousCalls: () => driver.cancelPreviousCalls(),
-    // What `ctx.working` keeps alive, and the database's own calls too (`session.ts`).
-    working: <T>(fn: () => T | Promise<T>) => driver.working(fn),
-    invocationEndPromise: { promise: ending.promise },
-    defaultSerde: restate.serde.json,
-    // The addon reads and writes the object's state on this, rather than
-    // calling back into JavaScript for every page (see `openOnVm`).
-    vm,
-    // What the protocol adds beyond the SDK's context: invocation state,
-    // signals, flush and spans (`object.ts`).
-    driver,
+    cancel: (invocationId) => driver.cancel(invocationId),
   };
-  return context as unknown as AttemptContext;
-}
-
-/**
- * Mark a promise handled, so that one the handler never awaits does not bring
- * the process down when the attempt ends. The caller still sees the rejection.
- */
-function quiet<T>(promise: Promise<T>): Promise<T> {
-  promise.catch(() => {});
-  return promise;
-}
-
-/** What a state member of the context does if anything calls it. */
-const servedByVm = (of: string) => () => {
-  throw new restate.TerminalError(
-    `@restatedev/sessions: the VM serves the object's state in the addon; ctx.${of} is not called`,
-  );
-};
-
-/** `ctx.genericCall`'s argument, as this package makes it (`calls.ts`). */
-interface GenericCall {
-  service: string;
-  method: string;
-  key?: string;
-  parameter: unknown;
-  inputSerde?: Serde<unknown>;
-  outputSerde?: Serde<unknown>;
-  idempotencyKey?: string;
-  headers?: Record<string, string>;
-}
-
-/** `ctx.genericSend`'s argument. */
-interface GenericSend extends GenericCall {
-  delay?: number | Parameters<typeof millisOrDurationToMillis>[0];
 }

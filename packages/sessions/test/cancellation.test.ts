@@ -6,7 +6,7 @@
 // as any await does. A transaction that committed has its sends, made once
 // with the commit, however the attempt ends.
 import * as restate from '@restatedev/sessions';
-import { open } from '@restatedev/sessions/internal';
+import { database, open, Schema } from '@restatedev/sessions/internal';
 import { describe, expect, it } from 'vitest';
 import { memoryStore, sqlAttempt } from './support.ts';
 
@@ -194,6 +194,32 @@ describe('a cancellation that reaches another call of ctx.db', () => {
       await a.db.execute('CREATE TABLE balance (v INTEGER)');
     });
     expect(await o.rows()).toEqual([]);
+  });
+
+  it('[S-19] an owed one fails the next call of a database from database() before it asks the store anything; the call after works', async () => {
+    let requests = 0;
+    const a = sqlAttempt({ map: new Map(), onRequest: () => void requests++ });
+    await a.end(async () => {
+      // Nothing waits, and no stoppable scope is open: the cancellation is owed.
+      a.cancel();
+      const other = database(a.db, 'other');
+      await expect(other.values('SELECT 1')).rejects.toBeInstanceOf(restate.CancelledError);
+      expect(requests).toBe(0);
+      expect(await other.values('SELECT 1')).toEqual([[1]]);
+    });
+  });
+
+  it('[S-19] an owed one fails a schema ensure before it asks the store anything; the ensure after applies it', async () => {
+    let requests = 0;
+    const a = sqlAttempt({ map: new Map(), onRequest: () => void requests++ });
+    const library = new Schema('library', ['CREATE TABLE library_items (item TEXT)']);
+    await a.end(async () => {
+      a.cancel();
+      await expect(library.ensure(a.db)).rejects.toBeInstanceOf(restate.CancelledError);
+      expect(requests).toBe(0);
+      await library.ensure(a.db);
+      expect(await a.db.values('SELECT count(*) FROM library_items')).toEqual([[0]]);
+    });
   });
 
   it('fails a view’s read; the next read works', async () => {

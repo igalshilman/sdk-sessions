@@ -226,12 +226,6 @@ function parse(url: string): { path: string; service: string; handler: string } 
   return service === '' || handler === '' ? undefined : { path, service, handler };
 }
 
-/** The route of an invocation's path, as the SDK reads it. */
-export function invokeRoute(url: string): { service: string; handler: string } | undefined {
-  const route = parse(url);
-  return route === undefined ? undefined : { service: route.service, handler: route.handler };
-}
-
 /** The path of `url`, if it is one; `undefined` for anything `URL` refuses. */
 function pathOf(url: string): string | undefined {
   try {

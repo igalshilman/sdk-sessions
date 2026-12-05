@@ -5,7 +5,7 @@
 // are read from Restate (`sys_invocation`).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
-import { CancelledError, TerminalError } from '@restatedev/restate-sdk';
+import { CancelledError, TerminalError } from '@restatedev/sessions';
 import {
   admin,
   attach,
