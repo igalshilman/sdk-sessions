@@ -53,17 +53,21 @@ function signature(audience: string, { expired = false } = {}): Record<string, s
   };
 }
 
-/** The status a request of this test's own gets from the endpoint, before any runtime reads it. */
+/**
+ * The status a request of this test's own gets from the endpoint, before any runtime reads it. The request is ended
+ * and its response read to the end: otherwise the stream stays open, the client's graceful close waits for it, and so
+ * does the server's close at the end of the file.
+ */
 async function status(port: number, path: string, headers: Record<string, string>, method = 'POST'): Promise<number> {
   const client = http2.connect(`http://127.0.0.1:${port}`);
   try {
     const request = client.request({ ':method': method, ':path': path, ...headers });
-    const code = await new Promise<number>((resolve, reject) => {
+    request.end();
+    request.resume();
+    return await new Promise<number>((resolve, reject) => {
       request.on('response', (head) => resolve(Number(head[':status'])));
       request.on('error', reject);
     });
-    request.close();
-    return code;
   } finally {
     client.close();
   }
