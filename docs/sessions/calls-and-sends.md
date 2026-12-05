@@ -28,7 +28,7 @@ async function place(ctx: restate.SessionContext, { sku, qty }: Order) {
 }
 ```
 
-When it expires, the order releases the stock with a send:
+When it expires, the order releases the stock with a send, and removes itself:
 
 <!-- from: packages/examples/docs/calls-and-sends.ts#expire -->
 
@@ -38,8 +38,15 @@ async function expire(ctx: restate.SessionContext) {
   if (order === undefined) return;
   // A one-way message, made at once. With its key, Restate drops the repeat a retry makes.
   ctx.send(stock, order.sku, { idempotencyKey: `${ctx.request.id}:release` }).release(ctx.key);
-  // A target known only at run time: untyped, and JSON unless you pass serdes.
-  ctx.send({ service: 'audit', handler: 'record', input: `expired ${ctx.key}` });
+  // A target known only at run time: untyped, and JSON unless you pass serdes. Keyed too, for the same reason.
+  ctx.send({
+    service: 'audit',
+    handler: 'record',
+    input: `expired ${ctx.key}`,
+    idempotencyKey: `${ctx.request.id}:audit`,
+  });
+  // Last: a retry after this finds no order and sends nothing; one before it sends again, under the same keys.
+  await ctx.db.execute('DELETE FROM orders');
 }
 ```
 

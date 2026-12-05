@@ -72,13 +72,20 @@ framework's signal to the work, so a cancellation stops it:
 <!-- from: packages/examples/docs/tools-work.ts#pi -->
 
 ```ts
+// The model picks the URL: the tool fetches only from the hosts it names.
+const HOSTS = new Set(['docs.restate.dev', 'en.wikipedia.org']);
+
 const piReadPage = defineTool({
   name: 'read_page',
   description: 'Read a web page.',
   parameters: obj({ url: str() }),
   replay: 'safe',
   execute: async ({ url }, _api, context) => {
-    const page = await fetch(url, { signal: context.abortSignal });
+    const target = URL.parse(url);
+    if (target?.protocol !== 'https:' || !HOSTS.has(target.hostname)) {
+      return { isError: true, output: [{ type: 'text', text: `Only https pages of ${[...HOSTS].join(', ')}.` }] };
+    }
+    const page = await fetch(target, { signal: context.abortSignal, redirect: 'error' });
     return { output: [{ type: 'text', text: (await page.text()).slice(0, LIMIT) }] };
   },
 });

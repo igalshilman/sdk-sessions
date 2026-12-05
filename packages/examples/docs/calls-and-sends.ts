@@ -1,20 +1,29 @@
 /**
  * docs/sessions/calls-and-sends.md: an order per key that reserves stock
- * (a call), schedules its own expiry with its commit (`tx.send`), and releases
- * the stock when it expires (`ctx.send`).
+ * (a call), schedules its own expiry with its commit (`tx.send`), and, when it
+ * expires, releases the stock (`ctx.send`) and is removed.
  *
  *   node docs/calls-and-sends.ts
+ *   curl localhost:8080/orders/o1/place --json '{"sku": "pen", "qty": 3}'
  */
 import * as restate from '@restatedev/sessions';
+
+/** How many of each sku there are to reserve. */
+const CAPACITY = 100;
 
 const stock = restate.sessionObject({
   name: 'stock',
   schema: ['CREATE TABLE reserved (order_id TEXT PRIMARY KEY, qty INTEGER NOT NULL)'],
   handlers: {
-    reserve: async (ctx, { order, qty }: { order: string; qty: number }) => {
-      await ctx.db.execute('INSERT OR IGNORE INTO reserved (order_id, qty) VALUES (?, ?)', [order, qty]);
-      return true;
-    },
+    /** Whether `qty` more fit: an order reserved already is found again, as a retried call finds it. */
+    reserve: async (ctx, { order, qty }: { order: string; qty: number }) =>
+      ctx.db.transaction(async (tx) => {
+        if (await tx.get('SELECT 1 FROM reserved WHERE order_id = ?', [order])) return true;
+        const held = await tx.get<{ n: number }>('SELECT coalesce(sum(qty), 0) AS n FROM reserved');
+        if ((held?.n ?? 0) + qty > CAPACITY) return false;
+        await tx.execute('INSERT INTO reserved (order_id, qty) VALUES (?, ?)', [order, qty]);
+        return true;
+      }),
     release: async (ctx, order: string) => {
       await ctx.db.execute('DELETE FROM reserved WHERE order_id = ?', [order]);
     },
@@ -58,8 +67,15 @@ async function expire(ctx: restate.SessionContext) {
   if (order === undefined) return;
   // A one-way message, made at once. With its key, Restate drops the repeat a retry makes.
   ctx.send(stock, order.sku, { idempotencyKey: `${ctx.request.id}:release` }).release(ctx.key);
-  // A target known only at run time: untyped, and JSON unless you pass serdes.
-  ctx.send({ service: 'audit', handler: 'record', input: `expired ${ctx.key}` });
+  // A target known only at run time: untyped, and JSON unless you pass serdes. Keyed too, for the same reason.
+  ctx.send({
+    service: 'audit',
+    handler: 'record',
+    input: `expired ${ctx.key}`,
+    idempotencyKey: `${ctx.request.id}:audit`,
+  });
+  // Last: a retry after this finds no order and sends nothing; one before it sends again, under the same keys.
+  await ctx.db.execute('DELETE FROM orders');
 }
 // #endregion
 
