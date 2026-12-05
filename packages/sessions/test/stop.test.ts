@@ -25,6 +25,18 @@ describe("an attempt's scopes", () => {
     expect(alive).toBe(2);
   });
 
+  it('[S-8] a working scope whose work throws is closed: it counts no more, and the error is the work’s', async () => {
+    const stop = new Stop();
+    const failure = new Error('the work failed');
+    await expect(
+      stop.working(async () => {
+        expect(stop.alive).toBe(1);
+        throw failure;
+      }),
+    ).rejects.toBe(failure);
+    expect(stop.alive).toBe(0);
+  });
+
   it('[S-26] closed while a suspendable inside is pending, count neither twice down nor up again when it settles', async () => {
     let alive = 0;
     const stop = new Stop(() => alive++);

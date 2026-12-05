@@ -252,7 +252,10 @@ const sem = restate.sessionObject({
      * `next` says: the next database calls, a send first, or a call made
      * before and not awaited; and a TerminalError of its own if `fail`.
      */
-    ignores: async (ctx: restate.SessionContext, input: { next: 'db' | 'send' | 'unawaited'; fail?: boolean }) => {
+    ignores: async (
+      ctx: restate.SessionContext,
+      input: { next: 'db' | 'send' | 'unawaited' | 'rpc'; fail?: boolean },
+    ) => {
       let unawaited: Promise<unknown> | undefined;
       if (input.next === 'unawaited') unawaited = slow(ctx).catch((error: unknown) => (error as Error).name);
       await ctx.working(async () => {
@@ -260,6 +263,7 @@ const sem = restate.sessionObject({
         await gate(`ignores/${ctx.key}`);
       });
       const steps: string[] = [];
+      if (input.next === 'rpc') steps.push(await said(() => echo(ctx, 'owed')));
       if (input.next === 'send') {
         steps.push(await said(() => ctx.send({ service: 'SemEcho', key: ctx.key, handler: 'echo', input: 'x' })));
         steps.push(await said(() => ctx.cancel(NO_INVOCATION)));
@@ -287,6 +291,16 @@ const sem = restate.sessionObject({
         await gate(`unawaited/${ctx.key}`);
       }
       return `attempt ${ctx.request.attempt}`;
+    },
+    /** Starts a call it neither awaits nor catches, and returns: the call rejects at the attempt's end, unhandled by it. */
+    startsAndReturns: async (ctx: restate.SessionContext) => {
+      void slow(ctx);
+      return 'returned';
+    },
+    /** A send with a delay given as a Duration. */
+    delayedSend: async (ctx: restate.SessionContext) => {
+      ctx.send({ service: 'SemEcho', key: ctx.key, handler: 'echo', input: 'later', delay: { seconds: 2 } });
+      return 'sent';
     },
     /** A send Restate would refuse (an empty idempotency key). */
     refusedSend: async (ctx: restate.SessionContext) => {
@@ -506,6 +520,21 @@ describe.skipIf(skip)('the semantics of a session handler, against a Restate ser
       expect(await attach(victim)).toMatchObject({ status: 200, body: 'alive' });
     });
 
+    it('[S-12] a handler that starts a call and returns answers; the call rejects at the end, and nothing is left unhandled', async () => {
+      // vitest fails the run on an unhandled rejection in this process.
+      expect((await call('Sem/s2/startsAndReturns')).body).toBe('returned');
+      await until('the held call', () => held.has('SemSlow/s2'));
+      await sleep(500);
+    });
+
+    it('[S-30] a send takes its delay as a Duration: the callee is scheduled, and runs after it', async () => {
+      expect((await call('Sem/s3/delayedSend')).body).toBe('sent');
+      const id = await invocationOf('Sem', 's3', 'delayedSend');
+      const [callee] = await made(id, 'SemEcho/s3/echo');
+      expect(callee?.status).toBe('scheduled');
+      await until('the delayed callee', async () => (await made(id, 'SemEcho/s3/echo'))[0]?.status === 'completed');
+    });
+
     it('[S-30] a send Restate would refuse throws a TerminalError of code 400 at once', async () => {
       expect((await call('Sem/s1/refusedSend')).body).toBe('400 the idempotency key is empty');
     });
@@ -652,6 +681,13 @@ describe.skipIf(skip)('the semantics of a session handler, against a Restate ser
       const id = await send('Sem/n5/ignores', { next: 'db', fail: true });
       await cancelWhileHeld(id, 'n5');
       expect((await attach(id)).status).toBe(409);
+    });
+
+    it('[S-19] an owed cancellation refuses the next ctx.rpc before it is made: no callee; the database calls after it work', async () => {
+      const id = await send('Sem/n9/ignores', { next: 'rpc' });
+      await cancelWhileHeld(id, 'n9');
+      expect(await attach(id)).toMatchObject({ status: 200, body: 'CancelledError,ok,ok' });
+      expect(await made(id, 'SemEcho/n9/echo')).toEqual([]);
     });
 
     it('[S-20][S-36] a send and a cancel do not take an owed cancellation: the database call after them does', async () => {
