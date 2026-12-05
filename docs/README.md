@@ -41,4 +41,4 @@ These pages tell you how to build on session objects (`@restatedev/sessions`) an
   the specification is right.
 - The package READMEs: [`@restatedev/sessions`](../packages/sessions/README.md) and
   [`@restatedev/ai`](../packages/ai/README.md), and the addon's [storage](../packages/sessions/native/README.md).
-- [`agents/`](agents/README.md): the design record of `@restatedev/agents`, a layer removed before the first release; no API you can call.
+- [`agents/`](agents/README.md): internal design notes, not documentation of an API you can call.

@@ -19,7 +19,7 @@ It runs beside the published SDK, version 1.18.2, which it pins
 
 A session object runs on Restate's **explicit recovery protocol**, version 1
 (content type `application/vnd.restate.invocation.explicitrecovery.v1`), over
-HTTP/2 only. No released Restate serves it yet: it needs the runtime image
+HTTP/2 only. It needs the runtime image
 `ghcr.io/restatedev/restate:session-objects-protocol`, with the experimental
 flag on (`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`). This
 package serves discovery itself, as manifest v6: every session object's

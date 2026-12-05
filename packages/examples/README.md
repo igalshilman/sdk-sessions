@@ -5,10 +5,11 @@ Each one is a file you run with Node (24 or later), from here, after
 [Run an example](#run-an-example)). New to it all? Begin with
 [the tutorial](../template/README.md), one concept per file.
 
-| File                         | What                                                                                              |
-| ---------------------------- | ------------------------------------------------------------------------------------------------- |
-| [`notes.ts`](basic/notes.ts) | SQL in a virtual object, with `ctx.db`                                                            |
-| [`pi.ts`](basic/pi.ts)       | pi-durable on a session object, with a tool that moves money in another object (`OPENAI_API_KEY`) |
+| File                                                 | What                                                                                                                                                                                                                                             |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`notes.ts`](basic/notes.ts)                         | SQL in a virtual object, with `ctx.db`                                                                                                                                                                                                           |
+| [`pi.ts`](basic/pi.ts)                               | pi-durable on a session object, with a tool that moves money in another object (`OPENAI_API_KEY`)                                                                                                                                                |
+| [`explicit-recovery.ts`](basic/explicit-recovery.ts) | The explicit recovery protocol end to end: a commit and its send in one atomic group, a call that outlives its attempt, a signal, invocation state, heartbeats, cancellation (with the provisional functions of `@restatedev/sessions/internal`) |
 
 The pi example uses pi's own API, with [`@restatedev/ai`](../ai/README.md)
 for its storage and for what a turn needs to survive a crash and to stop.
@@ -23,8 +24,8 @@ is answered with one model request.
 
 ## Run an example
 
-Restate runs from its image, since no released Restate serves session
-objects yet ([getting started](../../docs/getting-started.md#run-it)):
+Restate runs from its image, with the explicit recovery protocol's flag on
+([getting started](../../docs/getting-started.md#run-it)):
 
 ```sh
 node basic/notes.ts                                                           # the example, on port 9080

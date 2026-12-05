@@ -32,8 +32,8 @@ curl localhost:8080/wallet/alice/hello
 ```
 
 Restate runs from the image of the runtime's `session-objects-protocol`
-branch, with the explicit recovery protocol's flag on: no released Restate
-serves session objects yet ([getting started](../../docs/getting-started.md#run-it)).
+branch, with the explicit recovery protocol's flag on
+([getting started](../../docs/getting-started.md#run-it)).
 It runs in Docker, so it reaches the lesson at `host.docker.internal`.
 
 To move on, stop the lesson, start the next one, and run the `register`
