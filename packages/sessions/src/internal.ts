@@ -4,7 +4,7 @@
 // runs, so that journaled handlers of a library serve beside its objects.
 export * as sdk from '@restatedev/restate-sdk';
 export { ensureSchemas, Schema } from './schema.ts';
-export { asDatabase, lazyDatabase, database, deferSql, undeferSql, Attempt } from './session.ts';
+export { asDatabase, lazyDatabase, database, Attempt } from './session.ts';
 export {
   open,
   type Connection,

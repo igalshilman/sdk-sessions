@@ -68,22 +68,6 @@ export interface DatabaseWriter extends DatabaseReader {
   execute(sql: string, params?: SqlParam[]): Promise<void>;
 }
 
-/** Throw for a parameter the addon would refuse before running anything (see `OpenTransaction`). */
-function checkParams(params: SqlParam[] | undefined): void {
-  for (const param of params ?? []) {
-    const type = typeof param;
-    if (type === 'bigint' && ((param as bigint) > 2n ** 63n - 1n || (param as bigint) < -(2n ** 63n))) {
-      throw new Error('a bigint parameter exceeds 64 bits');
-    }
-    if (type === 'symbol' || type === 'function') {
-      throw new Error(`unsupported SQL value: ${type === 'symbol' ? 'Symbol' : 'Function'}`);
-    }
-    if (type === 'object' && param !== null && !(param instanceof Uint8Array)) {
-      throw new Error('unsupported SQL value: Object');
-    }
-  }
-}
-
 const nothing = (): void => {};
 
 /** The rows as objects by column name. A repeated column name is an {@link SqlError}. */
@@ -172,8 +156,6 @@ export interface Store {
 /** An addon session. A call that needs nothing from the store returns its value or throws. */
 export interface NativeSession {
   queryColumns(sql: string, params?: SqlParam[]): Answer<SqlQueryResult>;
-  /** `queryColumns`, after the statements in `before`, in the same call. */
-  queryColumnsAfter(before: string[], sql: string, params?: SqlParam[]): Answer<SqlQueryResult>;
   begin(): Answer<void>;
   /**
    * On the VM, `withCommit` is what commits with the transaction: its sends,
@@ -328,11 +310,6 @@ abstract class Sql implements DatabaseWriter {
   /** The rows of one statement with their columns; synchronous if the addon answered so. A failure rejects. */
   abstract queryColumnsNow(sql: string, params?: SqlParam[]): Answer<SqlQueryResult>;
 
-  queryColumns(sql: string, params?: SqlParam[]): Promise<SqlQueryResult> {
-    const result = this.queryColumnsNow(sql, params);
-    return result instanceof Promise ? result : Promise.resolve(result);
-  }
-
   query<T = Row>(sql: string, params?: SqlParam[]): Promise<T[]> {
     return this.over.query<T>(sql, params);
   }
@@ -459,7 +436,7 @@ export class Connection extends Sql {
     let result: T;
     try {
       result = await this.running.run(tx, () => body(tx));
-      await tx.drain();
+      await tx.end();
     } catch (error) {
       await tx.end();
       await this.rollback();
@@ -533,8 +510,7 @@ export class Connection extends Sql {
 
 /** SQL in one transaction while its body runs, and the records it commits with. */
 export interface ConnectionTransaction extends DatabaseWriter {
-  queryColumns(sql: string, params?: SqlParam[]): Promise<SqlQueryResult>;
-  /** {@link queryColumns}, synchronous if the addon answered so (package code only). */
+  /** The rows of one statement with their columns, synchronous if the addon answered so (package code only). */
   queryColumnsNow(sql: string, params?: SqlParam[]): Answer<SqlQueryResult>;
   /**
    * Set the record `name` to `value` in this commit: a value kept outside the
@@ -558,14 +534,6 @@ export interface ConnectionTransaction extends DatabaseWriter {
    * replaces it.
    */
   commitWith(commit: VmCommit): void;
-  /**
-   * Run `sql` (one statement, no parameters) just before the next call, in the
-   * same call into the addon. Returns false once the transaction has ended.
-   * Statements left when the body settles run before the commit.
-   */
-  defer(sql: string): boolean;
-  /** Take back the last `sql` queued by {@link defer} that no call has taken yet. Returns whether it did. */
-  undefer(sql: string): boolean;
   /**
    * Settles (never rejects) once another call queues behind this transaction,
    * so a body holding it open can return. A call made before the transaction
@@ -596,7 +564,6 @@ class OpenTransaction extends Sql implements ConnectionTransaction {
   private readonly release = (): void => {
     this.inflight--;
   };
-  private deferred: string[] = [];
   private ended = false;
   readonly queued: Promise<void>;
 
@@ -621,19 +588,7 @@ class OpenTransaction extends Sql implements ConnectionTransaction {
 
   queryColumnsNow(sql: string, params?: SqlParam[]): Answer<SqlQueryResult> {
     if (this.ended) return Promise.reject(new SqlError('the transaction has ended'));
-    // Check parameters before taking the deferred statements: a call the addon refuses up front must not
-    // take them, or nothing would run them. After the fact this cannot be told from a failure of the SQL.
-    if (this.deferred.length > 0) {
-      try {
-        checkParams(params);
-      } catch (error) {
-        return Promise.reject(this.failure(error));
-      }
-    }
-    // Taken when the call is made, not when it runs: a call made before the deferral runs before it.
-    const before = this.deferred.splice(0);
-    const call = () =>
-      before.length === 0 ? this.native.queryColumns(sql, params) : this.native.queryColumnsAfter(before, sql, params);
+    const call = () => this.native.queryColumns(sql, params);
     if (this.inflight === 0) {
       const result = this.requestNow(call);
       if (!(result instanceof Promise)) return result;
@@ -642,25 +597,6 @@ class OpenTransaction extends Sql implements ConnectionTransaction {
       return result;
     }
     return this.serial(() => this.request(call));
-  }
-
-  defer(sql: string): boolean {
-    if (this.ended) return false;
-    this.deferred.push(sql);
-    return true;
-  }
-
-  undefer(sql: string): boolean {
-    const at = this.deferred.lastIndexOf(sql);
-    if (at < 0) return false;
-    this.deferred.splice(at, 1);
-    return true;
-  }
-
-  /** {@link end}, then run deferred SQL that no call took. Its failure fails the transaction. */
-  async drain(): Promise<void> {
-    await this.end();
-    for (const sql of this.deferred.splice(0)) await this.request(() => this.native.queryColumns(sql));
   }
 
   setRecord(name: string, value: Uint8Array): void {

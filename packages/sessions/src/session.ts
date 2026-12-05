@@ -161,23 +161,6 @@ function forBody(tx: ConnectionTransaction): DatabaseWriter & { readonly queued:
   };
 }
 
-/** The connection transaction behind a body's `tx`, for {@link deferSql}. */
-const DEFERRED = new Link<ConnectionTransaction>('deferred sql');
-
-/**
- * Queue `sql` (one statement, no parameters) to run just before the next call
- * on `tx`, saving one addon crossing (see `ConnectionTransaction.defer`).
- * Returns false if `tx` cannot defer: then use `tx.execute`.
- */
-export function deferSql(tx: Transaction, sql: string): boolean {
-  return DEFERRED.of(tx)?.defer(sql) ?? false;
-}
-
-/** Take back the last `sql` queued by {@link deferSql} that no call has taken yet. Returns whether it did. */
-export function undeferSql(tx: Transaction, sql: string): boolean {
-  return DEFERRED.of(tx)?.undefer(sql) ?? false;
-}
-
 /**
  * `connection` (opened without the SDK) as a `ctx.db`, for library tests and
  * tools. Its transactions cannot send. `Schema.ensure` works on it.
@@ -185,7 +168,7 @@ export function undeferSql(tx: Transaction, sql: string): boolean {
 export function asDatabase(connection: Connection): Database {
   const db: Database = {
     ...sqlOver((sql, params) => connection.queryColumnsNow(sql, params)),
-    transaction: (body) => connection.transaction((tx) => body(DEFERRED.on({ ...forBody(tx), send: refusedSend }, tx))),
+    transaction: (body) => connection.transaction((tx) => body({ ...forBody(tx), send: refusedSend })),
   };
   return ensuring(db, (schemas) => apply(connection, schemas));
 }
@@ -441,7 +424,6 @@ export class Attempt {
       db.transaction(async (handle) => {
         const sends = this.sends ? new Sends() : undefined;
         const tx: Transaction = { ...forBody(handle), send: sends?.send ?? refusedSend };
-        DEFERRED.on(tx, handle);
         let made: PendingSend[] = [];
         let result: T;
         try {
