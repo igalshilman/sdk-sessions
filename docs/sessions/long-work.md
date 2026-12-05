@@ -104,8 +104,10 @@ sequenceDiagram
 - A paused `ctx.stoppable` still gets the signal at a cancellation.
 - Keep twice the heartbeat interval below Restate's inactivity timeout. A deployment that shortens the timeout
   (`RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT`) must shorten `RESTATE_SESSIONS_HEARTBEAT` too.
-- The integrations of `@restatedev/ai` open their own scopes for model requests and tools. OpenCode's scope is pinned:
-  `ctx.suspendable` has no effect in an OpenCode tool ([OpenCode](../ai/opencode.md#tools)).
+- The pi integration of `@restatedev/ai` opens its own scopes for model requests and tools
+  ([tools](../ai/tools.md#waiting-on-another-service)).
+- A scope opened _pinned_ (`openScope(ctx, { pinned: true })`, from `@restatedev/sessions/internal`) is never paused:
+  for an integration whose framework cannot pick up a suspended call.
 
 ## Exactly
 
@@ -118,4 +120,4 @@ sequenceDiagram
   [S-28](../semantics.md#suspension): when an invocation suspends, what `ctx.suspendable` pauses, and the attempt that
   resumes.
 - [A-4](../semantics.md#restate), [A-6](../semantics.md#restate): Restate's inactivity timeout, and resumption.
-- [Known limits](../semantics.md#7-known-limits-and-open-decisions): the S-12 row, and U-6 for OpenCode.
+- [Known limits](../semantics.md#7-known-limits-and-open-decisions): the S-12 row.

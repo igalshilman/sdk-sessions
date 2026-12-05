@@ -1,9 +1,8 @@
 // The turn semantics of docs/semantics.md against a real Restate server: a
-// turn of each integration (pi, LangGraph, OpenCode) kept alive, suspended,
-// cancelled, crashed and failed, each check naming the rules it shows. The
-// services are the integrations' slow test services (packages/ai/test/slow.ts,
-// slow-langgraph.ts, slow-opencode.ts), each in a process of its own (a check
-// kills one), with a scripted model: no key, no network. Each turn gives its
+// pi turn kept alive, suspended, cancelled, crashed and failed, each check
+// naming the rules it shows. The service is pi's slow test service
+// (packages/ai/test/slow.ts), in a process of its own (a check kills it),
+// with a scripted model: no key, no network. Each turn gives its
 // own settings (`Turn` of packages/ai/test/fakes/slow.ts: the model's seconds,
 // a tool round's call or work, `ctx.suspendable`, a model that fails), so one
 // process serves every check; the environment gives the defaults. What the
@@ -29,15 +28,11 @@
 //   - a check that kills a process or Restate waits for the work to be under
 //     way first (the service reports it), so the kill cuts it.
 // Every wait is on an event, Restate's or the service's, with a deadline whose
-// failure says what was awaited, but one: check 21 gives OpenCode a second to
-// store the part of a reply it got (STORED), which nothing outside its
-// process shows.
+// failure says what was awaited.
 //
-// The three frameworks run side by side, each in its own process and each
-// check on its own key; within a framework the checks run one after another
-// (a service's scripted model and its record are its process's). Killing
-// Restate stops everything, so that check (11) runs first, for the three at
-// once. The suite ends by asking Restate whether it left an invocation
+// Each check runs on its own key, one after another (the service's scripted
+// model and its record are its process's). Killing Restate stops everything,
+// so that check (11) runs first. The suite ends by asking Restate whether it left an invocation
 // suspended (suspensions.ts).
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
@@ -81,26 +76,15 @@ const PROMPT = INACTIVITY;
 const SHORT = 0.2;
 const started = Date.now();
 
-/** OpenCode's message asking the model to go on with a turn a restart interrupted (A-28). */
-const CONTINUE = /^The server restarted while you were working/;
-/** LangGraph's answer to a tool call a cancelled turn left open (T-26). */
-const CUT_OFF = 'This tool call was cancelled before it finished.';
-
 interface Framework {
-  name: 'pi' | 'LangGraph' | 'OpenCode';
+  name: 'pi';
   service: string;
   file: string;
   port: number;
-  /** Whether a tool's call in `ctx.suspendable` lets the turn suspend (U-1, U-4; not OpenCode: U-6). */
-  suspends: boolean;
   child?: ChildProcess;
 }
 
-const frameworks: Framework[] = [
-  { name: 'pi', service: 'Slow', file: 'slow.ts', port: 9185, suspends: true },
-  { name: 'LangGraph', service: 'SlowLangGraph', file: 'slow-langgraph.ts', port: 9186, suspends: true },
-  { name: 'OpenCode', service: 'SlowOpenCode', file: 'slow-opencode.ts', port: 9187, suspends: false },
-];
+const frameworks: Framework[] = [{ name: 'pi', service: 'Slow', file: 'slow.ts', port: 9185 }];
 
 // --- Processes
 
@@ -255,20 +239,12 @@ const suspensionsOf = async (id: string) => (await suspensions(ADMIN)).filter((s
 const checkOf = (fw: Framework | undefined, label: string, body: () => Promise<void>) =>
   check(fw ? labelled(fw.name, label) : label, body);
 
-const byName = <T>(fw: Framework, of: Record<Framework['name'], T>) => of[fw.name];
-
 /**
  * The history after a cancelled turn (check 10): the cancelled message, no
- * answer to it, then the next message and its answer, last. The fake writes no
- * partial reply in OpenCode's case (its response comes whole), so none is
- * expected; LangGraph answers a tool call the turn left open (T-26).
+ * answer to it, then the next message and its answer, last.
  */
-async function cancelledHistory(fw: Framework, key: string, cancelled: string, next: string, openCall: boolean) {
-  const label = byName(fw, {
-    pi: "[C-1, C-10, A-19] the history holds the cancelled message with no answer, then the next turn's",
-    LangGraph: "[C-2, C-10, T-26] the history holds the cancelled message with no answer, then the next turn's",
-    OpenCode: "[C-3, C-10, A-27, A-29] the history holds the cancelled message with no answer, then the next turn's",
-  });
+async function cancelledHistory(fw: Framework, key: string, cancelled: string, next: string) {
+  const label = "[C-1, C-10, A-19] the history holds the cancelled message with no answer, then the next turn's";
   await checkOf(fw, label.replace('] ', `] ${key}: `), async () => {
     const all = await history(fw, key);
     const said = all.filter((m) => m.role === 'user' || m.role === 'assistant');
@@ -281,14 +257,6 @@ async function cancelledHistory(fw: Framework, key: string, cancelled: string, n
       `no answer to the cancelled message: ${shown}`,
     );
     assert.ok(said.length - 1 > j && said.at(-1)!.text.startsWith('Answered'), `the next turn's answer last: ${shown}`);
-    if (fw.name === 'LangGraph' && openCall) {
-      const a = all.findIndex((m) => m.role === 'user' && m.text.includes(cancelled));
-      const b = all.findIndex((m) => m.role === 'user' && m.text.includes(next));
-      assert.ok(
-        all.slice(a + 1, b).some((m) => m.role === 'tool' && m.text === CUT_OFF),
-        `the open tool call answered as cut off before the next message: ${JSON.stringify(all)}`,
-      );
-    }
   });
 }
 
@@ -389,34 +357,21 @@ async function toolCalls(fw: Framework) {
 
 // 5.
 async function toolSuspends(fw: Framework) {
-  const label = byName(fw, {
-    pi: "[U-1, U-2, U-3, S-25, S-28, A-5, A-6] a tool's call in ctx.suspendable: suspended meanwhile, resumed when it answers, one call, the model not asked again",
-    LangGraph:
-      "[U-2, U-4, U-5, S-25, S-28, A-5, A-6] a tool's call in ctx.suspendable: suspended meanwhile, resumed when it answers, one call, the model not asked again",
-    OpenCode:
-      "[U-6, S-27] a tool's call in ctx.suspendable: still running meanwhile (the turn's scope open), one call, one attempt",
-  });
+  const label =
+    "[U-1, U-2, U-3, S-25, S-28, A-5, A-6] a tool's call in ctx.suspendable: suspended meanwhile, woken by its result, one call, the model not asked again";
   await checkOf(fw, label, async () => {
     const sent = await send(fw, 'c5', { text: 'First c5', seconds: SHORT, toolSeconds: LONG, suspends: true });
     await calling(fw, 'c5');
-    if (fw.suspends) {
-      await until('the turn suspended', LONG * 1000, async () => (await invocation(sent.id))?.status === 'suspended');
-      const [call] = await callsOf(fw, 'c5');
-      assert.equal(call?.status, 'running', 'suspended while the call runs');
-      answerOf(await sent.reply, 'the turn');
-      const suspended = await suspensionsOf(sent.id);
-      assert.ok(
-        suspended.length > 0 && suspended.every((s) => s.wokenBy === 'result'),
-        `suspended, and woken by the call's result: ${JSON.stringify(suspended)}`,
-      );
-      assert.ok((await attempts(fw, sent.id)) >= 2, 'resumed by a new attempt');
-    } else {
-      const seen = await statuses(sent.id, sent.reply);
-      answerOf(await sent.reply, 'the turn');
-      assert.ok(!seen.has('suspended'), `statuses while it called: ${[...seen].join(', ')}`);
-      assert.deepEqual(await suspensionsOf(sent.id), [], 'no suspension');
-      assert.equal(await attempts(fw, sent.id), 1, 'attempts');
-    }
+    await until('the turn suspended', LONG * 1000, async () => (await invocation(sent.id))?.status === 'suspended');
+    const [call] = await callsOf(fw, 'c5');
+    assert.equal(call?.status, 'running', 'suspended while the call runs');
+    answerOf(await sent.reply, 'the turn');
+    const suspended = await suspensionsOf(sent.id);
+    assert.ok(
+      suspended.length > 0 && suspended.every((s) => s.wokenBy === 'result'),
+      `suspended, and woken by the call's result: ${JSON.stringify(suspended)}`,
+    );
+    assert.ok((await attempts(fw, sent.id)) >= 2, 'resumed by a new attempt');
     assert.equal((await callsOf(fw, 'c5')).length, 1, 'one invocation of the callee');
     const records = await asked(fw, 'c5');
     assert.equal(
@@ -440,13 +395,8 @@ async function cancelPromptly(sent: Sent) {
 
 // 6. and 10.
 async function cancelledInRequest(fw: Framework) {
-  const label = byName(fw, {
-    pi: '[C-1, S-22, C-10, A-7, A-41] cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both',
-    LangGraph:
-      '[C-2, S-22, C-10, A-7, A-23] cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both',
-    OpenCode:
-      '[C-3, S-22, C-10, A-7, A-31, T-36] cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both',
-  });
+  const label =
+    '[C-1, S-22, C-10, A-7, A-41] cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both';
   await checkOf(fw, label, async () => {
     const sent = await send(fw, 'c6', { text: 'First c6', seconds: CUT });
     await out(fw, 'c6');
@@ -457,7 +407,7 @@ async function cancelledInRequest(fw: Framework) {
     assert.equal(request.how, 'aborted', 'the request');
     await nextMessage(fw, 'c6', 'Second c6');
   });
-  await cancelledHistory(fw, 'c6', 'First c6', 'Second c6', false);
+  await cancelledHistory(fw, 'c6', 'First c6', 'Second c6');
 }
 
 // 7. and 10.
@@ -485,16 +435,12 @@ async function cancelledInCall(fw: Framework) {
       );
     },
   );
-  await cancelledHistory(fw, 'c7', 'First c7', 'Second c7', true);
+  await cancelledHistory(fw, 'c7', 'First c7', 'Second c7');
 }
 
 // 8. and 10.
 async function cancelledInWork(fw: Framework) {
-  const label = byName(fw, {
-    pi: "[C-4, S-15, A-20] cancelled during a tool's own work: the work stopped, ends cancelled at once",
-    LangGraph: "[C-5, A-23] cancelled during a tool's own work: the work stopped, ends cancelled at once",
-    OpenCode: "[C-5] cancelled during a tool's own work: the work stopped, ends cancelled at once",
-  });
+  const label = "[C-4, S-15, A-20] cancelled during a tool's own work: the work stopped, ends cancelled at once";
   await checkOf(fw, label, async () => {
     const sent = await send(fw, 'c8', { text: 'First c8', seconds: SHORT, workSeconds: CUT });
     await out(fw, 'c8', true);
@@ -505,7 +451,7 @@ async function cancelledInWork(fw: Framework) {
     assert.equal(work.how, 'aborted', 'the work');
     answerOf(await (await send(fw, 'c8', { text: 'Second c8', seconds: SHORT })).reply, 'the next message');
   });
-  await cancelledHistory(fw, 'c8', 'First c8', 'Second c8', true);
+  await cancelledHistory(fw, 'c8', 'First c8', 'Second c8');
 }
 
 // 9. and 10.
@@ -523,7 +469,7 @@ async function cancelledSuspended(fw: Framework) {
       answerOf(await (await send(fw, 'c9', { text: 'Second c9', seconds: SHORT })).reply, 'the next message');
     },
   );
-  await cancelledHistory(fw, 'c9', 'First c9', 'Second c9', true);
+  await cancelledHistory(fw, 'c9', 'First c9', 'Second c9');
 }
 
 /** The retry found the turn's message and did not store it again (T-2): the history holds it once. */
@@ -552,13 +498,7 @@ async function restateKilled() {
     frameworks.map((fw) =>
       checkOf(
         fw,
-        byName(fw, {
-          pi: '[T-2, T-12, T-13, A-2] Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once',
-          LangGraph:
-            '[T-2, T-21, T-22, A-2] Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once',
-          OpenCode:
-            '[T-2, T-28, T-32, A-2] Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once',
-        }),
+        '[T-2, T-12, T-13, A-2] Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once',
         async () => {
           if (setup) throw setup;
           const { id } = sent.get(fw)!;
@@ -567,7 +507,6 @@ async function restateKilled() {
           const requests = requestsOf(await asked(fw, 'c11'));
           assert.equal(requests.length, 2, `the request cut off, and one more: ${brief(requests)}`);
           assert.equal(requests[1]!.how, 'answered');
-          if (fw.name === 'OpenCode') assert.match(requests[1]!.text, CONTINUE, 'asked to continue');
           await storedOnce(fw, 'c11', 'Hello c11');
         },
       ),
@@ -579,13 +518,7 @@ async function restateKilled() {
 async function killedInRequest(fw: Framework) {
   await checkOf(
     fw,
-    byName(fw, {
-      pi: '[T-2, T-12, T-13] the service killed during a model request and started again: the request is made again once, the turn answered, its message stored once',
-      LangGraph:
-        '[T-2, T-21, T-22] the service killed during a model request and started again: the request is made again once, the turn answered, its message stored once',
-      OpenCode:
-        '[T-2, T-28, T-29, T-32] the service killed during a model request and started again: the request is made again once, the turn answered, its message stored once',
-    }),
+    '[T-2, T-12, T-13] the service killed during a model request and started again: the request is made again once, the turn answered, its message stored once',
     async () => {
       const sent = await send(fw, 'c12', { text: 'Hello c12', seconds: LONG });
       await out(fw, 'c12');
@@ -601,20 +534,15 @@ async function killedInRequest(fw: Framework) {
 
 // 13.
 async function killedInCall(fw: Framework) {
-  const label = byName(fw, {
-    pi: "[T-14, U-3, A-9, A-16, A-32] the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)",
-    LangGraph:
-      "[T-23, A-9, A-22, A-32] the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)",
-    OpenCode:
-      "[T-32, A-28] the service killed during a tool's call and started again: the turn answered; the model calls again under a new id, so the callee is invoked twice",
-  });
+  const label =
+    "[T-14, U-3, A-9, A-16, A-32] the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)";
   await checkOf(fw, label, async () => {
     const sent = await send(fw, 'c13', { text: 'First c13', seconds: SHORT, toolSeconds: LONG });
     await calling(fw, 'c13');
     await restartService(fw);
     answerOf(await sent.reply, 'the turn');
     const calls = await callsOf(fw, 'c13');
-    assert.equal(calls.length, fw.name === 'OpenCode' ? 2 : 1, `invocations of the callee: ${JSON.stringify(calls)}`);
+    assert.equal(calls.length, 1, `invocations of the callee: ${JSON.stringify(calls)}`);
   });
 }
 
@@ -622,13 +550,7 @@ async function killedInCall(fw: Framework) {
 async function killedInWork(fw: Framework) {
   await checkOf(
     fw,
-    byName(fw, {
-      pi: "[T-14] the service killed during a tool's own work and started again: the work runs again, the turn answered",
-      LangGraph:
-        "[T-23] the service killed during a tool's own work and started again: the work runs again, the turn answered",
-      OpenCode:
-        "[T-32] the service killed during a tool's own work and started again: the work runs again, the turn answered",
-    }),
+    "[T-14] the service killed during a tool's own work and started again: the work runs again, the turn answered",
     async () => {
       const sent = await send(fw, 'c14', { text: 'First c14', seconds: SHORT, workSeconds: LONG });
       await out(fw, 'c14', true);
@@ -674,12 +596,9 @@ async function queued(fw: Framework) {
 
 // 16.
 async function readWhileRunning(fw: Framework) {
-  const view = fw.name === 'LangGraph';
   await checkOf(
     fw,
-    view
-      ? "[S-4, T-7, T-25] a history read while a turn runs answers at once (a view), without the running turn's answer"
-      : '[S-4, T-7, T-6] a history read while a turn runs answers after the turn (a handler), with its answer',
+    '[S-4, T-7, T-6] a history read while a turn runs answers after the turn (a handler), with its answer',
     async () => {
       const sent = await send(fw, 'c16', { text: 'Hello c16', seconds: LONG });
       await out(fw, 'c16');
@@ -687,26 +606,15 @@ async function readWhileRunning(fw: Framework) {
       const done = sent.settled();
       const answer = answerOf(await sent.reply, 'the turn');
       const answered = read.some((m) => m.text === answer);
-      if (view) {
-        assert.ok(!done && !answered, `read before the turn ended: ${JSON.stringify(read)}`);
-      } else {
-        assert.ok(done && answered, `read after the turn, with its answer: ${JSON.stringify(read)}`);
-      }
+      assert.ok(done && answered, `read after the turn, with its answer: ${JSON.stringify(read)}`);
     },
   );
 }
 
 // 17.
 async function leftTurn(fw: Framework) {
-  const label = byName(fw, {
-    pi: '[T-16, A-17] a turn left by an invocation killed mid-call, then a new message: the left run is aborted, the new message answered in one request',
-    LangGraph:
-      '[T-26, A-22] a turn left by an invocation killed mid-call, then a new message: the open tool call answered ahead of it',
-    OpenCode:
-      '[T-28, T-34, A-28] a turn left by an invocation killed mid-call, then a new message: the left turn resumed, its continue message (role `synthetic`) before the new one, which is answered last',
-  });
-  /** What OpenCode's model was asked, and the session, for the second OpenCode check. */
-  let resumed: { requests: Asked[]; said: { role: string; text: string }[] } | undefined;
+  const label =
+    '[T-16, A-17] a turn left by an invocation killed mid-call, then a new message: the left run is aborted, the new message answered in one request';
   await checkOf(fw, label, async () => {
     const turn = { seconds: SHORT, toolSeconds: 3 };
     const left = await send(fw, 'c17', { text: 'First c17', ...turn });
@@ -724,88 +632,25 @@ async function leftTurn(fw: Framework) {
       i >= 0 && j > i && said.at(-1)?.text === answer,
       `the left message, the new one, its answer last: ${shown}`,
     );
-    if (fw.name === 'OpenCode') {
-      resumed = { requests, said };
-      assert.ok(
-        said.slice(i + 1, j).some((m) => m.role === 'synthetic' && CONTINUE.test(m.text)),
-        `the left turn asked to continue (role synthetic) before the new message: ${shown}`,
-      );
-    } else {
-      assert.deepEqual(
-        answered.map((r) => r.text),
-        ['First c17', 'Second c17'],
-        `the left run not asked again: ${brief(requests)}`,
-      );
-      assert.equal(answered[1]!.users, 2, 'the new request holds both user messages');
-      if (fw.name === 'LangGraph') {
-        assert.ok(
-          said.slice(i + 1, j).some((m) => m.role === 'tool' && m.text === CUT_OFF),
-          `the open call answered: ${shown}`,
-        );
-      }
-    }
+    assert.deepEqual(
+      answered.map((r) => r.text),
+      ['First c17', 'Second c17'],
+      `the left run not asked again: ${brief(requests)}`,
+    );
+    assert.equal(answered[1]!.users, 2, 'the new request holds both user messages');
   });
-  if (fw.name !== 'OpenCode') return;
-  await checkOf(
-    fw,
-    "[T-34, A-30] c17: the new message joins the resumed turn's next model request: one request holds the left message, the continue message and the new one, and is answered once",
-    async () => {
-      assert.ok(resumed, 'the check before did not get this far');
-      const { requests, said } = resumed;
-      const shown = JSON.stringify(said.map((m) => `${m.role}: ${m.text.slice(0, 40)}`));
-      assert.ok(
-        !requests.some((r) => CONTINUE.test(r.text)),
-        `no model request for the resumed turn alone (its last message the continue): ${brief(requests)}`,
-      );
-      const answered = requests.filter((r) => r.how === 'answered');
-      assert.deepEqual(
-        answered.map((r) => r.text),
-        ['First c17', 'Second c17'],
-        `the left turn's request, then one for the resumed turn and the new message: ${brief(requests)}`,
-      );
-      assert.equal(
-        answered[1]!.users,
-        3,
-        `that request holds the left message, the continue and the new one: ${brief(requests)}`,
-      );
-      const k = said.findIndex((m) => CONTINUE.test(m.text));
-      const j = said.findIndex((m) => m.role === 'user' && m.text === 'Second c17');
-      assert.ok(
-        k >= 0 && j > k && said.slice(k + 1, -1).every((m) => m.role !== 'assistant'),
-        `one answer, last, after the new message: no reply of the resumed turn's own: ${shown}`,
-      );
-    },
-  );
 }
 
 // 18.
 async function modelFails(fw: Framework) {
-  if (fw.name === 'LangGraph') {
-    await checkOf(
-      fw,
-      '[T-24, A-3] a model request that fails: the invocation is retried by Restate (then cancelled, to end clean)',
-      async () => {
-        const sent = await send(fw, 'c18', { text: 'Hello c18', seconds: SHORT, fails: true });
-        await until('a third attempt', 30_000, async () => (await attempts(fw, sent.id)) >= 3);
-        const row = await invocation(sent.id);
-        assert.notEqual(row?.status, 'completed', 'not ended');
-        await admin(sent.id, 'cancel');
-        const end = await ended(sent.id, 30_000, 'the cancelled invocation to end');
-        assert.ok(cancelledFailure(end), `ended cancelled: ${end.completion_failure}`);
-      },
-    );
-    return;
-  }
   await checkOf(
     fw,
-    fw.name === 'pi'
-      ? '[T-15, T-11] a model request that fails: the turn ends with a terminal error, not retried'
-      : '[T-33, T-30, A-29] a model request that fails: the turn ends idle `failed`, a terminal error, not retried',
+    '[T-15, T-11] a model request that fails: the turn ends with a terminal error, not retried',
     async () => {
       const sent = await send(fw, 'c18', { text: 'Hello c18', seconds: SHORT, fails: true });
       const row = await ended(sent.id, 30_000, 'the turn to end');
       assert.equal(row.completion_result, 'failure');
-      assert.match(row.completion_failure ?? '', fw.name === 'OpenCode' ? /unanswered: failed/ : /unanswered/);
+      assert.match(row.completion_failure ?? '', /unanswered/);
       assert.equal(await attempts(fw, sent.id), 1, 'attempts');
     },
   );
@@ -842,31 +687,6 @@ async function cancelledBetweenAttempts(fw: Framework) {
   );
 }
 
-// 21.
-/** Ms: how long OpenCode is given to store the part of a reply it got, which nothing outside its process shows. */
-const STORED = 1000;
-async function cancelledMidReply(fw: Framework) {
-  await checkOf(
-    fw,
-    '[C-3, A-27] cancelled while the response streams its reply: ends cancelled at once, the response stopped, and the history keeps the part streamed',
-    async () => {
-      const sent = await send(fw, 'c21', { text: 'First c21', seconds: CUT, partial: 'Partly said c21' });
-      await out(fw, 'c21');
-      await sleep(STORED);
-      await cancelPromptly(sent);
-      const request = await until('the request to end', PROMPT, async () =>
-        requestsOf(await asked(fw, 'c21')).find((a) => a.text === 'First c21' && a.how !== undefined),
-      );
-      assert.equal(request.how, 'aborted', 'the request');
-      const all = await history(fw, 'c21');
-      const said = all
-        .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.text !== '')
-        .map((m) => `${m.role}: ${m.text}`);
-      assert.deepEqual(said, ['user: First c21', 'assistant: Partly said c21'], JSON.stringify(all));
-    },
-  );
-}
-
 // 20.
 async function oneKeyTwoCalls(fw: Framework) {
   await checkOf(
@@ -882,24 +702,23 @@ async function oneKeyTwoCalls(fw: Framework) {
   );
 }
 
-/** One framework's checks, one after another; those that kill its process last. */
+/** The checks, one after another; those that kill the service's process last. */
 async function checks(fw: Framework) {
   await keptAlive(fw);
-  if (fw.name === 'pi') await notKeptAlive(fw);
+  await notKeptAlive(fw);
   await toolWorks(fw);
   await toolCalls(fw);
   await toolSuspends(fw);
   await cancelledInRequest(fw);
   await cancelledInCall(fw);
   await cancelledInWork(fw);
-  if (fw.suspends) await cancelledSuspended(fw);
+  await cancelledSuspended(fw);
   await queued(fw);
   await readWhileRunning(fw);
   await leftTurn(fw);
   await modelFails(fw);
   await cancelledBetweenAttempts(fw);
-  if (fw.name === 'pi') await oneKeyTwoCalls(fw);
-  if (fw.name === 'OpenCode') await cancelledMidReply(fw);
+  await oneKeyTwoCalls(fw);
   await killedInRequest(fw);
   await killedInCall(fw);
   await killedInWork(fw);

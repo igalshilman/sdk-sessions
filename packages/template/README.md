@@ -74,6 +74,6 @@ Lesson 09 uses OpenAI's models, with your API key in `OPENAI_API_KEY`.
 
 - [`@restatedev/sessions`](../sessions/README.md) covers everything the
   lessons use, in full, and [`@restatedev/ai`](../ai/README.md) the
-  framework integrations, pi's among them.
-- [The examples](../examples/README.md) put LangGraph and OpenCode on a
-  session object the same way.
+  pi integration.
+- [The examples](../examples/README.md) put pi on a session object, with a
+  tool that moves money in another object.

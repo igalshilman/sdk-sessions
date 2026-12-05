@@ -7,9 +7,9 @@ TypeScript SDK, and integrations of agent frameworks with it:
   virtual object its own SQL database. We call these _session objects_, or
   _sessions_ for short. The database lives in Restate's state, so there is no
   separate database to run.
-- **[`@restatedev/ai`](packages/ai/README.md)** puts the storage of an
-  agent framework in a session's database: pi, LangGraph and OpenCode, each
-  used through its own API in a handler of yours.
+- **[`@restatedev/ai`](packages/ai/README.md)** puts the storage of the
+  pi agent framework in a session's database, used through pi's own API in a
+  handler of yours.
 
 The documentation, in the order a developer needs it, starts at [`docs/README.md`](docs/README.md).
 
@@ -150,7 +150,7 @@ pnpm format
 ```
 
 `pnpm --filter <package> test` runs a single package's tests, and you can
-add a filter such as `langgraph`: `pnpm --filter @restatedev/ai test langgraph`.
+add a filter such as `stop`: `pnpm --filter @restatedev/ai test stop`.
 
 ### Tests against a real Restate server
 
@@ -169,7 +169,7 @@ pnpm --filter e2e versions            # ~15 s: an object across deployments, a r
 pnpm --filter e2e crash               # ~4 min: the sessions through crashes
 pnpm --filter e2e explicit-recovery   # session objects on the explicit recovery protocol
 pnpm --filter e2e leak                # an attempt's VM freed once the attempt ends (no server)
-pnpm --filter e2e turns               # ~1.5 min: pi, LangGraph and OpenCode turns as docs/semantics.md says
+pnpm --filter e2e turns               # ~1.5 min: pi's turns as docs/semantics.md says
 ```
 
 `real-model` runs the turns with a real model, and is not in CI:

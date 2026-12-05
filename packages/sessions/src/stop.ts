@@ -99,7 +99,7 @@ const locators = new Set<() => Scope | undefined>();
 /**
  * Tell `suspendable` which scope a call is made inside when the async context
  * cannot: for a framework whose hooks open a scope around work they do not
- * call themselves (LangChain callbacks around a tool). `locate` runs where
+ * call themselves (callbacks around a tool). `locate` runs where
  * `suspendable` is called and returns the enclosing scope, if it knows one.
  */
 export function locateScopes(locate: () => Scope | undefined): void {

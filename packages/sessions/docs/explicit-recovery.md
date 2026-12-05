@@ -231,11 +231,11 @@ settles. So an attempt whose every open scope is paused is silent, and Restate
 may suspend it on the call, while one with other work beside it stays alive. A
 scope opened inside `fn` counts as ever. The enclosing scopes are found by an
 `AsyncLocalStorage` that each scope's work runs in or, for a scope a framework
-opens apart from the work it keeps alive (LangChain's callbacks, around a
+opens apart from the work it keeps alive (a framework's callbacks, around a
 tool's function), by a locator the integration registers (`locateScopes`).
 Where neither finds one, nothing is paused. A scope opened `pinned`
-(`openScope(ctx, { pinned: true })`) is never paused: the OpenCode integration
-pins the scope it holds for a whole turn, its tools included, because OpenCode
+(`openScope(ctx, { pinned: true })`) is never paused: for an integration that
+holds one scope for a whole turn, its tools included, because its framework
 cannot pick up a suspended tool call. Pausing changes only the count: a paused
 `stoppable` scope still takes a cancellation and gets its signal.
 

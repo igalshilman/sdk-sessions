@@ -1,8 +1,8 @@
-// The package's entries stay apart: it exports exactly the three integrations,
-// and walking each one's imports (type-only ones and re-exports included)
-// stays inside this package's src/, @restatedev/sessions (and its internal
-// entry), Node's own modules, and that framework's packages: no entry loads
-// another framework.
+// The package's entries stay apart: it exports exactly its integrations, and
+// walking each one's imports (type-only ones and re-exports included) stays
+// inside this package's src/, @restatedev/sessions (and its internal entry),
+// Node's own modules, and that framework's packages: no entry loads another
+// framework.
 import { readFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,8 +18,6 @@ const MANIFEST = JSON.parse(readFileSync(resolve(PACKAGE, 'package.json'), 'utf8
 /** Each entry, and the packages of its framework. */
 const FRAMEWORKS: Record<string, RegExp> = {
   pi: /^@earendil-works\//,
-  langgraph: /^@langchain\//,
-  opencode: /^(@opencode\/|effect(\/|$))/,
 };
 
 /** What any entry may import beside its framework's packages. */
@@ -53,7 +51,7 @@ function closure(entry: string) {
 }
 
 describe("the package's entries", () => {
-  it('are exactly the three integrations, published as they are in source', () => {
+  it('are exactly the integrations, published as they are in source', () => {
     const names = Object.keys(FRAMEWORKS).map((name) => `./${name}`);
     expect(Object.keys(MANIFEST.exports).toSorted()).toEqual(names.toSorted());
     expect(Object.keys(MANIFEST.publishConfig.exports).toSorted()).toEqual(names.toSorted());

@@ -1,4 +1,4 @@
-// Test only: what the slow services' scripted models (test/slow*.ts) share:
+// Test only: what the slow service's scripted model (test/slow.ts) rests on:
 // a request that takes a given number of seconds to answer, and the record
 // of every request of this process, which a service's `asked` handler
 // returns. A request ends at once when the framework hands the model an
@@ -70,9 +70,7 @@ export const attempted = (id: string, turn: Turn) => {
  * gives instead of the environment's defaults (SLOW_SECONDS and the rest);
  * `keepAlive: false` is NO_KEEPALIVE=1 (pi only), `fails` makes every
  * model request of the turn fail, after its seconds, with `FAILS`, and
- * `retryAfter` fails the invocation's first attempt (`attempted`); with
- * `partial` (OpenCode only), a request's response streams that text at once,
- * before its reply.
+ * `retryAfter` fails the invocation's first attempt (`attempted`).
  */
 export interface Turn extends Napping {
   text: string;
@@ -82,7 +80,6 @@ export interface Turn extends Napping {
   keepAlive?: boolean;
   fails?: boolean;
   retryAfter?: number;
-  partial?: string;
 }
 
 /** `input` as a turn: a plain message takes every default. */
@@ -139,7 +136,7 @@ export const slowWorkSeconds = (): number | undefined =>
 export const callsTool = (text: string, toolSeconds: number | undefined) =>
   toolSeconds !== undefined && /\bFirst\b/.test(text);
 
-/** The tool's description, as each framework declares it. */
+/** The tool's description, as pi declares it. */
 export const NAP = 'Waits a while.';
 
 /**
@@ -189,7 +186,7 @@ export async function slowAnswer(
 /**
  * A tool's own work, `seconds` long, recorded as `(work)`: it ends at once,
  * recorded as aborted, rejecting with the reason, when `signal` (the one the
- * framework hands the tool) aborts.
+ * integration hands the tool) aborts.
  */
 export async function work(seconds: number, signal?: AbortSignal, key?: string): Promise<string> {
   await recorded({ text: '(work)', users: 0, key }, seconds, signal);

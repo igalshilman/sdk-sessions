@@ -2,8 +2,7 @@
 
 This page says what a turn of an agent on a session object is, and how it
 ends: answered, cut off by the attempt's end, cancelled, or failed by the
-model. It says what the caller gets and what the history holds in each case,
-and where pi, LangGraph and OpenCode differ.
+model. It says what the caller gets and what the history holds in each case.
 
 ## What a turn is
 
@@ -19,10 +18,8 @@ until it answers it, then returns the answer's text.
 - **One at a time per key.** Restate runs one handler invocation per key at a
   time, so a second message waits until the first turn has ended, its retries
   included. A view runs beside it.
-- **One conversation per key.** pi's root conversation, LangGraph's thread
-  (`thread`, default `main`), OpenCode's session (`session`, default
-  `ses_main`). A turn finds earlier turns as the framework stored them. For
-  two conversations, use two keys.
+- **One conversation per key.** pi's root conversation. A turn finds earlier
+  turns as pi stored them. For two conversations, use two keys.
 
 A turn, and a view that cancels it:
 
@@ -53,51 +50,37 @@ message, the tool calls and their results, and the reply.
 down). Restate retries the invocation; the retry finds the message and
 resumes the run from what was stored. A model reply that was stored is not
 requested again. The caller waits and gets the answer of the same turn. A
-tool call that was running is the place the three differ most (table below).
+model request that was cut off is requested again; pi counts it with its
+model errors, and the fourth failure ends the turn unanswered. A tool call
+that was running runs again under the same call id if its tool is declared
+`replay: 'safe'`, and is otherwise answered "interrupted" (below).
 
 **Cancelled.** The model request or tool in flight is stopped, and the
 invocation ends with `CancelledError`: the caller gets `[409] Cancelled`.
-The history holds the message with no answer (OpenCode: with the part of
-the reply streamed so far). The next message's first model request holds the
+The history holds the message with no answer. The next message's first model request holds the
 cancelled message before the new one. Exceptions:
 
 - A cancellation that arrives after the answer was stored, while nothing is
-  running: pi still ends the invocation cancelled; LangGraph and OpenCode
-  answer it.
+  running: pi still ends the invocation cancelled.
+- A tool that ignores the stop signal runs to its end; then the turn ends
+  cancelled.
 - A cancellation of an invocation suspended on a tool's call ends the turn,
   but that call is not cancelled
   ([cancellation](../sessions/cancellation.md#a-cancellation-of-a-suspended-invocation)).
-- OpenCode: a request not yet streaming is aborted only when the host closes,
-  at the closure's end; a prompt OpenCode had not taken up stays queued, and
-  the next turn asks the model it first, alone.
 
 [Cancellation](../sessions/cancellation.md) has what a cancellation does to
 a handler in general, and when one that arrives while the invocation waits
 for a retry takes effect.
 
-**The model fails.** pi and OpenCode retry the request inside the attempt,
-then end the turn: `ask` rejects with `TerminalError('unanswered: …')`,
-which Restate does not retry, and the caller gets that error. LangGraph's
-error is retryable: Restate retries the invocation as its retry policy says
-(Restate 1.8 may pause it), and each retry resumes the run; this package
-sets no limit.
+**The model fails.** pi retries the request inside the attempt, then ends
+the turn: `ask` rejects with `TerminalError('unanswered: …')`, which Restate
+does not retry, and the caller gets that error.
 
-## Where the three differ
-
-|                                       | pi                                                                                  | LangGraph                                          | OpenCode                                         |
-| ------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------ |
-| History read in                       | a handler                                                                           | a handler or a view                                | a handler                                        |
-| A model request cut off               | requested again; counts with model errors, the 4th failure ends the turn unanswered | requested again, no limit                          | the model is asked to continue                   |
-| A tool call cut off                   | runs again, same call id, if `replay: 'safe'`; otherwise answered "interrupted"     | runs again, same call id                           | failed; the model may call again, under a new id |
-| A model request fails                 | `TerminalError` after pi's retries                                                  | retried by Restate                                 | `TerminalError` after up to 10 retries           |
-| Cancelled in a tool that ignores it   | the turn ends after the tool                                                        | the turn ends at once                              | the turn ends at once                            |
-| Cancelled after the answer was stored | ends cancelled                                                                      | answers                                            | answers                                          |
-| A turn another invocation left        | aborted; its message stays, with no reply                                           | its open tool calls answered with an error message | resumed; the next message joins it               |
-| `ctx.suspendable` in a tool           | suspends                                                                            | suspends, in a tool made with `tool`               | no effect                                        |
+A turn another invocation left (killed, or cancelled while nothing could
+stop it) is aborted before the next message: its message stays, with no
+reply. History is read in a handler, not a view.
 
 ## A turn cut off in a tool call, and resumed
-
-In pi and LangGraph:
 
 ```mermaid
 sequenceDiagram
@@ -125,18 +108,14 @@ sequenceDiagram
     R-->>C: answer
 ```
 
-The reply that called the tool is not requested again, and `books` runs once.
-In OpenCode attempt 2 instead adds a message asking the model to continue,
-fails the call `c1`, and asks the model; a new call has a new id, and `books`
-runs again ([tools](tools.md)).
+The reply that called the tool is not requested again, and `books` runs once
+([tools](tools.md)).
 
 ## Exactly
 
-- [T-1 to T-9](../semantics.md#common-to-the-three-integrations): a turn.
-- [T-12 to T-15](../semantics.md#pi), [T-21 to T-26](../semantics.md#langgraph),
-  [T-28 to T-34](../semantics.md#opencode): retries and failures per
-  framework.
-- [C-1 to C-11](../semantics.md#4-cancellation-of-a-turn): cancellation.
-- [U-1 to U-7](../semantics.md#5-suspension-in-a-turn): suspension.
-- [T-13, T-24, T-34, C-3, S-24](../semantics.md#7-known-limits-and-open-decisions):
+- [T-1 to T-9](../semantics.md#common-to-the-integrations): a turn.
+- [T-12 to T-15](../semantics.md#pi): retries and failures.
+- [C-1, C-4, C-6 to C-11](../semantics.md#4-cancellation-of-a-turn): cancellation.
+- [U-1 to U-3, U-7, U-8](../semantics.md#5-suspension-in-a-turn): suspension.
+- [T-13, S-24](../semantics.md#7-known-limits-and-open-decisions):
   known limits.

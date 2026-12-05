@@ -1,10 +1,9 @@
 // The packages as a user installs them: @restatedev/sessions, its addon's package
 // for this machine, and @restatedev/ai packed (pnpm pack, which builds their
 // JavaScript), checked (publint, and Are the Types Wrong?), then installed
-// with npm into a new project with pi's harness alone. A database opens
-// through the addon, the pi integration loads and type-checks in a session
-// object, the other integrations fail for their missing packages, and the
-// install is weighed.
+// with npm into a new project with pi's harness. A database opens through
+// the addon, the pi integration loads and type-checks in a session object,
+// and the install is weighed.
 //
 //   pnpm --filter @restatedev/sessions build:dist   # the addon as a package ships it
 //   pnpm --filter e2e packaging
@@ -134,19 +133,6 @@ writeFileSync(
 );
 run(bin('tsc'), ['-p', app]);
 console.log('@restatedev/ai/pi type-checks');
-
-// The other frameworks are not installed: their integrations say what is missing.
-for (const subpath of ['langgraph', 'opencode']) {
-  try {
-    output(process.execPath, ['--input-type=module', '-e', `await import('@restatedev/ai/${subpath}')`], app);
-  } catch (error) {
-    const missing = /Cannot find (?:package|module) '([^']+)'/.exec(String((error as { stderr?: string }).stderr));
-    if (!missing) throw error;
-    console.log(`@restatedev/ai/${subpath} needs ${missing[1]}`);
-    continue;
-  }
-  throw new Error(`@restatedev/ai/${subpath} loaded without its framework`);
-}
 
 // What the install weighs.
 const size = (path: string): number =>

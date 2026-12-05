@@ -47,16 +47,16 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   and outside it the attempt is shut down
   (`pnpm --filter e2e explicit-recovery`).
 - [`turns.ts`](turns.ts): the turn semantics of
-  [`docs/semantics.md`](../../docs/semantics.md) for pi, LangGraph and
-  OpenCode, each check naming the rule ids it shows: model requests, a tool's
-  work and a tool's calls kept alive past the inactivity timeout, a call in
-  `ctx.suspendable` suspending (pi, LangGraph), cancellations during a request,
+  [`docs/semantics.md`](../../docs/semantics.md) for pi, each check naming
+  the rule ids it shows: model requests, a tool's work and a tool's calls kept
+  alive past the inactivity timeout, a call in `ctx.suspendable` suspending
+  and woken by its result, cancellations during a request,
   a call, a tool's work and a suspension, with the history after each, Restate
   and the service processes killed mid-turn, queued messages, history reads
   beside a turn, a turn left by a killed invocation, and a model that fails
-  (`pnpm --filter e2e turns`, about a minute and a half). The services are the
-  integrations' slow test services (`packages/ai/test/slow*.ts`), with a
-  scripted model, each in a process of its own on ports 9185 to 9187. The
+  (`pnpm --filter e2e turns`, about a minute and a half). The service is pi's
+  slow test service (`packages/ai/test/slow.ts`), with a scripted model, in a
+  process of its own on port 9185. The
   server's inactivity timeout is 3 seconds and the services' heartbeat 750 ms
   (`RESTATE_SESSIONS_HEARTBEAT`), in place of a minute and 20 seconds, so that
   "longer than the inactivity timeout" is 6 seconds; the file's header says
@@ -67,11 +67,11 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   `concurrency.ts` and `crash.ts`'s tagged assertions; section 8 of the
   specification is generated from them (`packages/ai/test/semantics.test.ts`).
 - [`real-model.ts`](real-model.ts): the same shape with a real model (OpenAI,
-  as the examples in `packages/examples/basic` are wired), not in CI: a session
-  object per integration with a tool that calls a slow callee, the turns,
+  as the example in `packages/examples/basic` is wired), not in CI: a session
+  object with pi and a tool that calls a slow callee, the turns,
   cancellations and a crash whose histories a provider must accept
   (`OPENAI_API_KEY=… pnpm --filter e2e real-model`; without the key it says so
-  and exits 0). Its services run on ports 9188 to 9190, with Restate's default
+  and exits 0). Its service runs on port 9188, with Restate's default
   inactivity timeout and heartbeat.
 - [`leak.ts`](leak.ts): an attempt's VM is freed once the attempt ends,
   without a Restate server: the test drives the VM in its own process
@@ -88,6 +88,5 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   bytes, for databases up to 100 MB (`pnpm --filter e2e bench [out.json]`).
 - [`packaging.ts`](packaging.ts): the packages as a user installs them,
   without a Restate server: packed, linted (publint, Are the Types Wrong?),
-  and installed with npm into a project with pi alone, whose integration
-  loads and type-checks in a session object, the other integrations failing
-  for their missing frameworks (`pnpm --filter e2e packaging`).
+  and installed with npm into a project with pi, whose integration loads and
+  type-checks in a session object (`pnpm --filter e2e packaging`).

@@ -46,8 +46,9 @@ Its surface, at `6bee9fec` (`packages/agents/src/index.ts`, `package.json` expor
 
 ## What it gave that the thin integrations do not
 
-What ships first instead is `@restatedev/sessions` alone, plus `@restatedev/ai`: integrations (pi, LangGraph,
-DeepSeek, OpenCode) that put a framework's own storage in the session's database and nothing else; the user writes a
+What ships first instead is `@restatedev/sessions` alone, plus `@restatedev/ai`: integrations (in the first-release
+tree pi, LangGraph, DeepSeek and OpenCode; in this tree pi alone) that put a framework's own storage in the session's
+database and nothing else; the user writes a
 plain session object and uses the framework as its docs say (the first-release tree's `packages/ai/README.md`). Compared with
 that, the layer gave:
 

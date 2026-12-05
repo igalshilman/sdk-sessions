@@ -1,6 +1,6 @@
 # Documentation
 
-These pages tell you how to build on session objects (`@restatedev/sessions`) and how to run an agent framework on them
+These pages tell you how to build on session objects (`@restatedev/sessions`) and how to run pi on them
 (`@restatedev/ai`). Find the question you have below, and read that page.
 
 ## Start
@@ -26,15 +26,13 @@ These pages tell you how to build on session objects (`@restatedev/sessions`) an
 
 ## Agent frameworks
 
-| Page                         | Read it to                                                                  |
-| ---------------------------- | --------------------------------------------------------------------------- |
-| [Overview](ai/README.md)     | see the layers a turn passes through, and choose the factory or the pieces  |
-| [pi](ai/pi.md)               | run pi with `withPi`                                                        |
-| [LangGraph](ai/langgraph.md) | run LangGraph with `withLangGraph`                                          |
-| [OpenCode](ai/opencode.md)   | run OpenCode with `withOpenCode`                                            |
-| [Turns](ai/turns.md)         | know what a turn is, how it ends, and where the frameworks differ           |
-| [Tools](ai/tools.md)         | write a tool that survives a retry, does long work, or waits on a service   |
-| [Limits](ai/limits.md)       | know what the integrations do that you may not expect, and what to do today |
+| Page                     | Read it to                                                                   |
+| ------------------------ | ---------------------------------------------------------------------------- |
+| [Overview](ai/README.md) | see the layers a turn passes through, and choose the factory or the pieces   |
+| [pi](ai/pi.md)           | run pi with `withPi`                                                         |
+| [Turns](ai/turns.md)     | know what a turn is, and how it ends                                         |
+| [Tools](ai/tools.md)     | write a tool that survives a retry, does long work, or waits on a service    |
+| [Limits](ai/limits.md)   | know what the integration does that you may not expect, and what to do today |
 
 ## Reference
 

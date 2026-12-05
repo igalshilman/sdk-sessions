@@ -274,7 +274,7 @@ const DATABASE_NAME = /^[\w.-]{1,64}$/;
 
 /**
  * The key's database `name`, separate from `ctx.db` (`db`): for a library
- * whose tables must be alone, such as OpenCode. It opens on first use and
+ * whose tables must be alone. It opens on first use and
  * ends with the attempt. A name is 1 to 64 letters, digits, `_`, `-` or `.`.
  */
 export function database(db: Database, name: string): Database {

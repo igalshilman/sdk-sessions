@@ -122,7 +122,7 @@ const transfer = (ctx: restate.SessionContext) =>
   retried) is aborted at the next writing open, not resumed; its message
   stays in the history with no reply.
 
-[Turns](turns.md) compares these outcomes with LangGraph and OpenCode.
+[Turns](turns.md) says what the caller gets and what the history holds in each case.
 
 ## Options
 
@@ -163,7 +163,7 @@ exports the pieces (`openSqlKvStorage`, `SqlKvDatabase`, `keptModels`,
 
 ## Exactly
 
-- [T-1 to T-9](../semantics.md#common-to-the-three-integrations): the
+- [T-1 to T-9](../semantics.md#common-to-the-integrations): the
   factory, a turn, `messages()`.
 - [T-10 to T-18](../semantics.md#pi): pi's turn, retries, tools, `abortLeft`.
 - [C-1, C-4, C-9, C-10](../semantics.md#4-cancellation-of-a-turn): pi

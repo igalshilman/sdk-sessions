@@ -134,8 +134,7 @@ const inventory = restate.sessionObject({
   again.
 - A view applies missing steps only in its own session, which stores nothing. A key never written reads as empty
   tables.
-- `@restatedev/ai` keeps pi's and LangGraph's tables in the same database, named `restate_…`. Give yours other names.
-  OpenCode keeps its own database, `opencode` ([OpenCode](../ai/opencode.md#configure-once)).
+- `@restatedev/ai` keeps pi's tables in the same database, named `restate_pi_…`. Give yours other names.
 
 ## Exactly
 

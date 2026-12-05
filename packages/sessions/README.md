@@ -223,9 +223,9 @@ What then holds:
   cancellation, and a `ctx.stoppable` scope around it gets its signal
   ([cancelling an invocation](#cancelling-an-invocation), and its
   [known limits](#known-limits)).
-- A `ctx.suspendable` does not pause a _pinned_ scope: OpenCode's scope
-  for a whole turn, its tools included, is pinned, since OpenCode cannot
-  resume a suspended tool call.
+- A `ctx.suspendable` does not pause a _pinned_ scope
+  (`openScope(ctx, { pinned: true })`): for an integration whose framework
+  cannot resume a suspended tool call.
 
 ### Views
 

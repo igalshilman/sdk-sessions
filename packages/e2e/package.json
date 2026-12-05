@@ -22,13 +22,8 @@
     "@earendil-works/pi-ai": "1.7.0",
     "@earendil-works/pi-durable": "1.7.0",
     "@earendil-works/pi-schema": "1.7.0",
-    "@langchain/core": "1.4.0",
-    "@langchain/langgraph": "1.7.3",
-    "@langchain/openai": "1.8.4",
-    "@opencode/plugin": "2.2.7",
     "@restatedev/ai": "workspace:*",
-    "@restatedev/sessions": "workspace:*",
-    "zod": "4.6.7"
+    "@restatedev/sessions": "workspace:*"
   },
   "devDependencies": {
     "@restatedev/restate-server": "1.8.0",
