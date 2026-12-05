@@ -454,7 +454,7 @@ export class Connection extends Sql {
       // A failed COMMIT (a deferred constraint) leaves the transaction open:
       // without the rollback, later calls would run inside it.
       await this.rollback();
-      throw this.failure(error, { sends: withCommit !== undefined });
+      throw this.failure(error, { sends: (withCommit?.sends.length ?? 0) > 0 });
     } finally {
       unsynced = this.boundary.withSync;
       this.boundary.withSync = undefined;
