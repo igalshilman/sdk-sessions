@@ -60,8 +60,13 @@ invocation ends with `CancelledError`: the caller gets `[409] Cancelled`.
 The history holds the message with no answer. The next message's first model request holds the
 cancelled message before the new one. Exceptions:
 
-- A cancellation that arrives after the answer was stored, while nothing is
-  running: pi still ends the invocation cancelled.
+- A cancellation that arrives after pi stored the answer, but before `ask`
+  read it back: `ask`'s read takes it, and the invocation still ends
+  cancelled.
+- A cancellation that arrives once `ask` has returned waits for the
+  closure's next `ctx.db` call or `ctx.rpc`, which fails with it. A closure
+  that makes none (or catches that failure) returns, and the caller gets the
+  answer.
 - A tool that ignores the stop signal runs to its end; then the turn ends
   cancelled.
 - A cancellation of an invocation suspended on a tool's call ends the turn,

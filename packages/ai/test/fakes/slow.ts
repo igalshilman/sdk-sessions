@@ -71,8 +71,9 @@ export const attempted = (id: string, turn: Turn) => {
  * `keepAlive: false` is NO_KEEPALIVE=1 (pi only), `fails` makes every
  * model request of the turn fail, after its seconds, with `FAILS`, and
  * `retryAfter` fails the invocation's first attempt (`attempted`);
- * `afterSeconds` makes the closure wait that long after `ask` answered, with
- * no scope open, before it returns.
+ * `holds` makes the closure, once `ask` returned, wait with no scope open
+ * until the test releases it, and then make two database calls before it
+ * returns (`holdAfterAsk`).
  */
 export interface Turn extends Napping {
   text: string;
@@ -82,7 +83,41 @@ export interface Turn extends Napping {
   keepAlive?: boolean;
   fails?: boolean;
   retryAfter?: number;
-  afterSeconds?: number;
+  holds?: boolean;
+}
+
+/**
+ * What the closure of each key's held turn (`Turn.holds`) did: `returned`
+ * once `ask` returned and the closure waits, then `after`, how each of its
+ * two database calls after the release ended (`ok`, or the name of the error).
+ * A service's `held` handler returns it, and its `release` handler lets a key's
+ * closure go on.
+ */
+export const held: Record<string, { returned: boolean; after?: string[] }> = {};
+const releases = new Map<string, () => void>();
+
+/** Let the held closure of `key` go on. */
+export const release = (key: string) => {
+  releases.get(key)?.();
+  releases.delete(key);
+};
+
+/** The closure of a held turn after `ask` returned: wait, with no scope open, until released; then two `ctx.db` calls. */
+export async function holdAfterAsk(ctx: restate.SessionContext): Promise<void> {
+  const record: (typeof held)[string] = { returned: true };
+  const released = new Promise<void>((resolve) => releases.set(ctx.key, resolve));
+  held[ctx.key] = record;
+  await released;
+  const after: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    after.push(
+      await ctx.db.values('SELECT 1').then(
+        () => 'ok',
+        (error: unknown) => (error as Error).name,
+      ),
+    );
+  }
+  record.after = after;
 }
 
 /** `input` as a turn: a plain message takes every default. */

@@ -195,6 +195,13 @@ async function attempts(fw: Framework, id: string) {
   return (JSON.parse(r.text) as Record<string, number>)[id] ?? 0;
 }
 
+/** What the closure of `key`'s held turn did (`Turn.holds`), as `fw`'s process recorded it. */
+async function heldOf(fw: Framework, key: string) {
+  const r = await post(`${fw.service}/records/held`, null, 30_000);
+  if (r.status !== 200) throw new Error(`held: ${r.status} ${r.text}`);
+  return (JSON.parse(r.text) as Record<string, { returned: boolean; after?: string[] }>)[key];
+}
+
 /** The conversation at `key`, read through the factory's `messages()` (`history`, a handler or a view). */
 async function history(fw: Framework, key: string, ms = 60_000) {
   const r = await post(`${fw.service}/${key}/history`, null, ms);
@@ -691,14 +698,22 @@ async function cancelledBetweenAttempts(fw: Framework) {
 async function cancelledAfterAnswer(fw: Framework) {
   await checkOf(
     fw,
-    "[C-9] cancelled after the turn's answer was stored, no scope open: the cancellation is owed, nothing takes it, and the invocation answers",
+    "[C-9] cancelled once ask returned, no scope open: the cancellation is owed, the closure's next ctx.db call takes it, and the closure returns: the invocation answers",
     async () => {
-      const sent = await send(fw, 'c21', { text: 'Hello c21', seconds: SHORT, afterSeconds: 2 });
-      await until('the answer stored', 10_000, async () =>
-        requestsOf(await asked(fw, 'c21')).find((a) => a.text === 'Hello c21' && a.how === 'answered'),
-      );
+      const sent = await send(fw, 'c21', { text: 'Hello c21', seconds: SHORT, holds: true });
+      await until('ask returned, and the closure waits', 10_000, async () => (await heldOf(fw, 'c21'))?.returned);
       await admin(sent.id, 'cancel');
+      // The cancellation reaches the attempt meanwhile. With no scope open nothing beats, so the hold stays well
+      // inside the inactivity timeout.
+      await sleep(1000);
+      const r = await post(`${fw.service}/records/release`, 'c21', 10_000);
+      assert.equal(r.status, 200, `release: ${r.status} ${r.text}`);
       answerOf(await sent.reply, 'the turn');
+      assert.deepEqual(
+        (await heldOf(fw, 'c21'))?.after,
+        ['CancelledError', 'ok'],
+        "the closure's two database calls after the release: the first takes the owed cancellation",
+      );
       assert.equal(await attempts(fw, sent.id), 1, 'attempts');
     },
   );

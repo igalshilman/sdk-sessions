@@ -23,8 +23,10 @@
 // with SLOW_TOOL_SUSPENDS=1; with SLOW_WORK_SECONDS, `nap` works itself
 // instead, stopped by its context's signal. `chat` also takes a turn of its
 // own settings (`Turn`, fakes/slow.ts), `attempts` counts the attempts of each
-// invocation of `chat`, and `history` reads the conversation through the
-// factory's `messages()`, as `{ role, text }` (`user`, `assistant`, `tool`).
+// invocation of `chat`, `held` and `release` show and end the wait of a turn
+// held after `ask` returned (`Turn.holds`), and `history` reads the
+// conversation through the factory's `messages()`, as `{ role, text }`
+// (`user`, `assistant`, `tool`).
 import * as restate from '@restatedev/sessions';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Models } from '@earendil-works/pi-ai';
@@ -42,10 +44,13 @@ import {
   attempts,
   callsTool,
   FAILS,
+  held,
+  holdAfterAsk,
   NAP,
   napper,
   type Napping,
   napping,
+  release,
   slowAnswer,
   slowSeconds,
   slowToolSeconds,
@@ -137,7 +142,7 @@ export async function answer(
     fails = false,
     suspends = slowToolSuspends(),
     aroundSeconds,
-    afterSeconds,
+    holds = false,
   }: {
     seconds?: number;
     toolSeconds?: number;
@@ -146,7 +151,7 @@ export async function answer(
     keepAlive?: boolean;
     naps?: number;
     fails?: boolean;
-    afterSeconds?: number;
+    holds?: boolean;
   } & Napping = {},
 ) {
   const context = BACKGROUND_CONTEXT;
@@ -158,8 +163,8 @@ export async function answer(
     return withPi({ models, agent })(ctx, async ({ ask, registry }) => {
       registry.install(extension);
       const answered = await ask(message);
-      // Outside any scope: a cancellation that comes now is owed, and nothing of the closure takes it.
-      if (afterSeconds !== undefined) await new Promise((resolve) => setTimeout(resolve, afterSeconds * 1000));
+      // Outside any scope: a cancellation that comes now is owed to the closure's next database call.
+      if (holds) await holdAfterAsk(ctx);
       return answered;
     });
   }
@@ -215,6 +220,9 @@ export const slow = restate.sessionObject({
     // A handler, as the turn is; it reads this process's record, not the key's database.
     asked: async () => asked,
     attempts: async () => attempts,
+    held: async () => held,
+    /** Let the held turn of the key `key` go on (`Turn.holds`): called on another key, as `asked` is. */
+    release: async (_ctx: restate.SessionContext, key: string) => release(key),
     history,
     /**
      * Two calls of the tool object's `nap` through one client with one idempotency key, the second with another
