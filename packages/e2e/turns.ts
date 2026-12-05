@@ -33,7 +33,9 @@
 // Each check runs on its own key, one after another (the service's scripted
 // model and its record are its process's). Killing Restate stops everything,
 // so that check (11) runs first. What Restate recorded of suspensions, and what
-// woke each, is read from its attempt record (suspensions.ts).
+// woke each, is read from its attempt record (suspensions.ts). The suite ends by
+// asking Restate whether it left an invocation of the service or its tool object
+// suspended or unfinished.
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { mkdtempSync, openSync } from 'node:fs';
@@ -60,7 +62,7 @@ import {
   sleep,
   until,
 } from './turn-support.ts';
-import { suspensions } from './suspensions.ts';
+import { assertSessionObjectsDone, suspensions } from './suspensions.ts';
 
 /** Restate's inactivity timeout, ms. */
 const INACTIVITY = 3000;
@@ -773,6 +775,16 @@ for (const fw of frameworks) {
 
 await restateKilled();
 await Promise.all(frameworks.map(checks));
+await checkOf(
+  undefined,
+  '[S-11, A-6] no invocation of a session object is left suspended or unfinished: every one Restate suspended was woken again',
+  async () => {
+    await assertSessionObjectsDone(
+      ADMIN,
+      frameworks.flatMap((fw) => [fw.service, `${fw.service}Tool`]),
+    );
+  },
+);
 
 const took = Math.round((Date.now() - started) / 1000);
 console.log(

@@ -86,7 +86,10 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   (`pnpm --filter e2e leak`).
 - [`suspensions.ts`](suspensions.ts): what Restate recorded of suspensions
   (the attempt record): `turns` reads what woke each suspended invocation,
-  and `crash` prints how many there were. `concurrency` gives its
+  and `crash` prints how many there were. `concurrency`, `crash` and `turns`
+  end by asking Restate whether an invocation of one of their session objects
+  is left suspended, which would wait for a result nothing is left to send,
+  or otherwise unfinished. `concurrency` gives its
   server an inactivity timeout of its own (1 second). `crash` passes its
   environment to the server unchanged, so a short timeout set there reaches
   it:

@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { spawnServer } from './restate-server.ts';
+import { assertSessionObjectsDone } from './suspensions.ts';
 
 const INGRESS = 'http://127.0.0.1:8080';
 const ADMIN = 'http://127.0.0.1:9070';
@@ -580,6 +581,13 @@ await check('[S-33, S-34] an SQL error that the handler fails with is terminal',
   await assert.rejects(call('Db/e/sqlError'), /no such table: missing/);
   assert.ok(Date.now() - started < 5000, 'retried'); // terminal: not retried
 });
+
+await check(
+  '[S-11, A-6] no invocation of a session object is left suspended or unfinished: every one Restate suspended was woken again',
+  async () => {
+    await assertSessionObjectsDone(ADMIN, [conc.name, database.name]);
+  },
+);
 
 console.log(failed === 0 ? 'all passed' : `${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

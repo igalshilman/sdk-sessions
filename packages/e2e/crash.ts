@@ -18,7 +18,8 @@
 // it was sent; every transfer between accounts is on both of its keys or on
 // neither, and the money adds up; and every view read along the way saw a
 // committed state (books that balance, order statuses that only move forward,
-// a slow view's two reads alike).
+// a slow view's two reads alike); and at the end no invocation of the session
+// objects is left suspended or unfinished.
 //
 // Every random choice comes from one seed, printed at the start: ABORT_SEED=n
 // runs with the same abort points (counted in each process's state requests)
@@ -51,7 +52,7 @@ import type { Audit, Transfer } from '@restatedev/sessions/test/ledger';
 import type { Order, Reservation } from '@restatedev/sessions/test/shop';
 import { seeded, seedFromEnv } from '@restatedev/sessions/test/random';
 import { spawnServer } from './restate-server.ts';
-import { suspensions } from './suspensions.ts';
+import { assertSessionObjectsDone, suspensions } from './suspensions.ts';
 
 const INGRESS = 'http://127.0.0.1:8080';
 const ADMIN = 'http://127.0.0.1:9070';
@@ -789,6 +790,8 @@ console.error(`ledger: ${JSON.stringify(audit)}`);
 PROCESSES.forEach((p, i) => console.error(`${p.name} process started ${starts[i]} times`));
 PROCESSES.forEach((p, i) => assert.ok(p.perMille === 0 || (starts[i] ?? 0) > 1, `no abort happened in ${p.name}`));
 
+// No invocation of the session objects is left suspended or unfinished: every one Restate suspended was woken again.
+await assertSessionObjectsDone(ADMIN, ['Ledger', 'Warehouse', 'Orders', 'Account']);
 // How often Restate suspended an invocation while the transfers and orders waited.
 console.error(`suspensions: ${(await suspensions(ADMIN)).length}`);
 await Promise.all(services.map((s) => s.stop()));
