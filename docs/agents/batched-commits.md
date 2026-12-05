@@ -69,13 +69,14 @@ same design):
 
 ## What it stood on in `packages/sessions`
 
-| Hook                                                                       | At `3cc91b8f`                                                                           |
-| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| a transaction held open by its body, with savepoints inside it             | still true: a body may await anything, and SQLite savepoints work inside `tx`           |
-| `Transaction.queued`, settling when another `ctx.db` call queues behind it | last present at `3cc91b8f`, used by nothing there (below)                               |
-| `deferSql` / `undeferSql`, and the addon's `queryColumnsAfter`             | last present at `3cc91b8f`, used by nothing there (below)                               |
-| a `ctx.db` call from inside a transaction body refused, not deadlocked     | present (`3cc91b8f:packages/sessions/src/session.ts`); the body's async context decides |
-| `tx.send` made only by the real commit                                     | present, and stronger: the sends ride the commit's atomic group (S-31)                  |
+| Hook                                                                       | At `3cc91b8f`                                                                               |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| a transaction held open by its body, with savepoints inside it             | still true: a body may await anything, and SQLite savepoints work inside `tx`               |
+| `Transaction.queued`, settling when another `ctx.db` call queues behind it | last present at `3cc91b8f`, used by nothing there (below)                                   |
+| `deferSql` / `undeferSql`                                                  | last present at `3cc91b8f`, used by nothing there (below)                                   |
+| the addon's `queryColumnsAfter`                                            | remains in the addon (`packages/sessions/native/src/node.rs`), with no caller in TypeScript |
+| a `ctx.db` call from inside a transaction body refused, not deadlocked     | present (`3cc91b8f:packages/sessions/src/session.ts`); the body's async context decides     |
+| `tx.send` made only by the real commit                                     | present, and stronger: the sends ride the commit's atomic group (S-31)                      |
 
 ## The ground moved
 
@@ -140,8 +141,9 @@ tests at `a333cc1b` and `79e72468` were in the suites CI ran.
 
 ## A checklist to bring it back
 
-1. Re-add the sessions helpers (below) from `3cc91b8f`, with their tests in `packages/sessions/test/database.test.ts`
-   and `transaction.test.ts`, and `queryColumnsAfter` in `packages/sessions/native/src/node.rs`.
+1. Re-add the TypeScript side of the sessions helpers (below) from `3cc91b8f`, with their tests in
+   `packages/sessions/test/database.test.ts` and `transaction.test.ts`. The addon's half, `queryColumnsAfter`, never
+   left `packages/sessions/native/src/node.rs`.
 2. Restore `SqlKvDatabase`'s batch from `79e72468:packages/ai/src/pi/storage.ts` and `Effects` from
    `79e72468:packages/ai/src/pi/keepalive.ts`; re-export `Commits`, `SqlKvOptions`, `Effects` from
    `packages/ai/src/pi/index.ts`.
@@ -156,7 +158,10 @@ tests at `a333cc1b` and `79e72468` were in the suites CI ran.
 
 ## The sessions helpers only the batch used
 
-Last present at `3cc91b8f`, used by nothing there; each was added by `5822c74e`.
+The TypeScript side (`deferSql`, `undeferSql`, `ConnectionTransaction.defer` and `undefer` with the transaction's
+queue of deferred statements, and `Transaction.queued`) is last present at `3cc91b8f`, used by nothing there. The
+addon's `queryColumnsAfter` (`query_columns_after` in `packages/sessions/native/src/node.rs`) was not removed: it
+remains in the addon with no caller in TypeScript, and so does the VM binding. All were added by `5822c74e`.
 
 | Helper                                                     | What it did                                                                                                                                                                                                                                                                               | Where it lived at `3cc91b8f`                                                                                                                                                                           | Its tests at `3cc91b8f`                                                                                                                                                                                                                                                                                                                   |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -175,5 +180,5 @@ on this protocol, and simply have no user. What was learned in writing them: def
 is made, not when it runs, so a call made before the deferral runs before it; a call's parameters are checked before
 it takes them, so a call the addon refuses up front takes none and they wait for the next; a statement deferred and
 never taken runs before the commit, and its failure rolls the transaction back. No problem was recorded against them.
-To bring them back, restore the functions, the addon call and the tests listed above from `3cc91b8f`, and the
-README's paragraph on `tx.queued`.
+To bring them back, restore the TypeScript functions and the tests listed above from `3cc91b8f`, call the addon's
+`queryColumnsAfter` from `OpenTransaction.queryColumnsNow` again, and restore the README's paragraph on `tx.queued`.

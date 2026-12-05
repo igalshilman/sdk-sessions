@@ -203,7 +203,7 @@ SDK's re-exports (`TerminalError`, `CancelledError`, the definition types). Its 
   `SqlKvDatabase` keeps the `commits` option. **Additive later** in any case (an export, an option, and a public
   promise already shipped), but pruning them breaks `@restatedev/ai`, not only the layer.
 - **On this branch:** the mode is gone from `@restatedev/ai` too (`309f9065`), and the helpers, used by nothing at
-  `3cc91b8f`, are last present there. What each did, where it lived and why the mode was removed:
+  `3cc91b8f`, are last present there on the TypeScript side; the addon's `queryColumnsAfter` remains, unused. What each did, where it lived and why the mode was removed:
   [batched-commits.md](batched-commits.md).
 
 ### 10. `start` / `attach`: a call by its invocation id
