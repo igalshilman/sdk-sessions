@@ -250,6 +250,17 @@ const historyOn = (pi: ReturnType<typeof withPi>) => (ctx: restate.SessionContex
     (await messages()).flatMap((m) => (m.role === 'system' ? [] : [`${m.role}: ${textOf(m.content)}`])),
   );
 
+/** A tool `name` whose `execute` throws `error`. */
+const throwing = (name: string, error: Error) =>
+  defineTool({
+    name,
+    description: 'Throws.',
+    parameters: obj({}),
+    execute: async () => {
+      throw error;
+    },
+  });
+
 describe('withPi', () => {
   const model = { provider: 'teller', modelId: 'teller' };
 
@@ -740,6 +751,48 @@ describe('withPi', () => {
     expect((await object.run('read', historyOn(pi)).result).at(-1)).toBe('toolResult: the tool output');
   });
 
+  it('[A-47] answers a tool that throws, a TerminalError included, with an error result the model sees, and the turn goes on', async () => {
+    const results: unknown[] = [];
+    const models = createModels();
+    models.setProvider(
+      fakeProvider('teller', 'teller', (context) => {
+        const last = context.messages.at(-1)!;
+        if (last.role === 'user')
+          return callTools([
+            ['close', {}],
+            ['audit', {}],
+          ]);
+        results.push(...context.messages.filter((m) => m.role === 'toolResult'));
+        return say('The account could not be closed.');
+      }),
+    );
+    const { object, calls } = bankDyingIn(bank, []);
+    const pi = withPi({
+      models,
+      agent: { model },
+      tools: () => [
+        throwing('close', new restate.TerminalError('the account is frozen')),
+        throwing('audit', new Error('the auditor is out')),
+      ],
+    });
+    const answer = await object.run('inv1', (ctx) => pi(ctx, ({ ask }) => ask('Close my account'))).result;
+    expect(answer).toBe('The account could not be closed.');
+    expect(calls).toHaveLength(0);
+    // Each throw, a TerminalError as a plain Error, is an error result with the error's message, and nothing else.
+    expect(results).toEqual([
+      expect.objectContaining({
+        toolName: 'close',
+        isError: true,
+        content: [{ type: 'text', text: '<harness>\n[error] the account is frozen\n</harness>' }],
+      }),
+      expect.objectContaining({
+        toolName: 'audit',
+        isError: true,
+        content: [{ type: 'text', text: '<harness>\n[error] the auditor is out\n</harness>' }],
+      }),
+    ]);
+  });
+
   it('[T-11][A-46] keeps the agent a conversation was created with: a factory with another model or instructions on a key that chatted changes nothing', async () => {
     const systems: string[] = [];
     const models = createModels();
@@ -784,6 +837,70 @@ describe('withPi', () => {
     expect(await object.run('inv1', (ctx) => chat(ctx, 'Hello')).result).toMatch(/^Ask me/);
     await object.run('inv2', (ctx) => reconfigure(ctx, 'echo')).result;
     expect(await object.run('inv3', (ctx) => chat(ctx, 'Hello')).result).toBe('echo: Hello');
+  });
+});
+
+/**
+ * A model of an 8000-token window whose every answer is long (600 words), so that a few turns pass pi's compaction
+ * thresholds. A summarization request (its last message pi's `<conversation>` transcript) takes 300 ms, and ends as
+ * aborted if its signal aborts first. `requests` records each request: its invocation, whether it summarizes, and how
+ * it ended.
+ */
+function longAnswers() {
+  const requests: { inv: string; summary: boolean; how?: 'answered' | 'aborted' }[] = [];
+  const at = { inv: '' };
+  const faux = fauxProvider({ provider: 'teller', models: [{ id: 'teller', contextWindow: 8000 }] });
+  const reply: Parameters<typeof faux.setResponses>[0][number] = async (context, options) => {
+    faux.appendResponses([reply]);
+    const summary = textOf(context.messages.at(-1)!.content).startsWith('<conversation>');
+    const request: (typeof requests)[number] = { inv: at.inv, summary };
+    requests.push(request);
+    request.how = await new Promise<'answered' | 'aborted'>((resolve) => {
+      const timer = setTimeout(() => resolve('answered'), summary ? 300 : 0);
+      options?.signal?.addEventListener('abort', () => {
+        clearTimeout(timer);
+        resolve('aborted');
+      });
+    });
+    return say('word '.repeat(600));
+  };
+  faux.setResponses([reply]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  return { models, requests, at };
+}
+
+/** Eight turns on one key, each in an invocation of its own, under `compaction`. */
+async function eightTurns(compaction: { reserveTokens: number; keepRecentTokens: number; backgroundTokens: number }) {
+  const { models, requests, at } = longAnswers();
+  const pi = withPi({
+    models,
+    agent: { model: { provider: 'teller', modelId: 'teller' } },
+    settings: { compaction },
+  });
+  const object = objectOf(bank, async () => 'moved 5');
+  for (let i = 1; i <= 8; i++) {
+    at.inv = `inv${i}`;
+    expect(await object.run(at.inv, (ctx) => pi(ctx, ({ ask }) => ask(`Turn ${i}`))).result).toMatch(/^word /);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  return requests.filter((r) => r.summary);
+}
+
+describe("pi's compaction, at the closure's end", () => {
+  it('[A-48] a background compaction pi starts is aborted when the closure ends, and started again by the next turn: none completes in eight turns', async () => {
+    // pi's defaults scaled to the small window: background above 8000 - 1000 - 4000 tokens.
+    const summaries = await eightTurns({ reserveTokens: 1000, keepRecentTokens: 500, backgroundTokens: 4000 });
+    expect(summaries.length).toBeGreaterThanOrEqual(2);
+    expect(summaries.every((r) => r.how === 'aborted')).toBe(true);
+    // One per turn from the first over the threshold on.
+    expect(new Set(summaries.map((r) => r.inv)).size).toBe(summaries.length);
+  });
+
+  it('[A-48] with `backgroundTokens: 0`, pi compacts inside the turn that passes `contextWindow - reserveTokens`: the summary is answered', async () => {
+    const summaries = await eightTurns({ reserveTokens: 5000, keepRecentTokens: 500, backgroundTokens: 0 });
+    expect(summaries.length).toBeGreaterThanOrEqual(1);
+    expect(summaries.every((r) => r.how === 'answered')).toBe(true);
   });
 });
 

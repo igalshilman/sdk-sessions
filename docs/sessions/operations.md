@@ -15,9 +15,11 @@ await restate.serve(counter, clock);
 ```
 
 - `RESTATE_SERVE_ONLY=a,b` deploys one program in parts. A name it lists that the program does not serve throws.
-- `restate.connect({ services, name })` connects out to Restate Cloud instead of listening. `name` is the deployment
-  you register (`connect://name`), and the key is `RESTATE_CONNECT_KEY`. Use it rather than the SDK's own `connect`: it
-  honours `RESTATE_SERVE_ONLY` and refuses a `restate.remote` handle.
+- `restate.connect({ services, name })` connects out to Restate instead of listening. `name` is the deployment you
+  register (`connect://name`), and the key is `RESTATE_CONNECT_KEY`. The server must accept deployments that connect
+  out, and, as for every session object, serve the explicit recovery protocol with
+  `RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`: ask whoever runs a hosted server whether it does. Use it
+  rather than the SDK's own `connect`: it honours `RESTATE_SERVE_ONLY` and refuses a `restate.remote` handle.
 - For another port or server, bind what `restate.served` lists to the SDK's endpoint:
 
 <!-- from: packages/examples/docs/operations-endpoint.ts#endpoint -->
@@ -47,7 +49,7 @@ await endpoint.listen(9081);
 | ---------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `PORT`                       | `9080`                              | The port of `restate.serve`.                                                                     |
 | `RESTATE_SERVE_ONLY`         | every service                       | The services to serve, by name, separated by commas.                                             |
-| `RESTATE_SESSIONS_HEARTBEAT` | `20000`                             | The heartbeat interval in milliseconds ([long work](long-work.md)), read when an attempt starts. |
+| `RESTATE_SESSIONS_HEARTBEAT` | ⅓ of `inactivityTimeout`, else 20 s | The heartbeat interval in milliseconds ([long work](long-work.md)), read when an attempt starts. |
 | `RESTATE_SQL_CACHE`          | on                                  | `off`, `0`, `false` or `no` turns the page cache off.                                            |
 | `RESTATE_SQL_CACHE_MEMORY`   | `256MiB`                            | The page cache's memory; it also bounds the database states and idle engines kept.               |
 | `RESTATE_SQL_CACHE_DISK`     | `1GiB`                              | The page cache's disk file size.                                                                 |

@@ -109,13 +109,26 @@ the turn ends cancelled. A tool need not pass the signal to its `ctx.rpc`
 calls: a cancellation rejects and cancels the pending ones
 ([cancellation](../sessions/cancellation.md#how-a-cancellation-reaches-the-handler)).
 
+## A tool that throws
+
+pi answers a tool whose `execute` throws with an error result, and the run
+goes on: the model sees the result, marked as an error, with the error's
+message as its text, and answers. A `TerminalError` is no exception: it does
+not end the turn or the invocation, and Restate never sees it. For a tool
+whose failure the model should see, throw, or return a result with
+`isError: true` and the text you choose. For a failure that must end the
+turn, return the tool's result and decide in the closure after `ask`; a
+cancellation is the other way to end a turn
+([turns](turns.md#how-a-turn-ends)).
+
 In short:
 
 - the call id is `callId`, of the second argument;
 - the tool gets its `ctx` from `tools: (ctx) => [...]`;
 - each tool call is kept alive, and `ctx.suspendable` in it suspends;
 - a call cut off by a crash runs again under the same id (`replay: 'safe'`);
-  otherwise it is answered "interrupted".
+  otherwise it is answered "interrupted";
+- a throw, a `TerminalError` included, is an error result the model sees.
 
 ## Exactly
 
@@ -124,6 +137,7 @@ In short:
 - [C-4, C-6, C-7](../semantics.md#4-cancellation-of-a-turn): a tool
   cancelled.
 - [T-14, T-17](../semantics.md#pi): a tool call cut off by a crash.
+- [A-47](../semantics.md#pi-earendil-workspi-durable-read-at-170-peerdependencies-allows-170): a tool that throws.
 - [A-32](../semantics.md#authors-and-model-providers): the idempotency key is
   the author's.
 - [S-25 to S-28](../semantics.md#suspension),

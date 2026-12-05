@@ -860,6 +860,31 @@ was stopped, and passes `context.abortSignal` to the tool. Breaks: C-4. Notice:
 `tools.test.ts` "pi: the tool runs to its end, and the turn then ends with the
 CancelledError".
 
+**A-47.** pi answers a tool call whose `execute` throws, with any error, a
+`TerminalError` included, with an error result (`isError: true`, the text
+`<harness>`, `[error] <the error's message>`, `</harness>` on three lines),
+ends the call's task `failed`, and goes on with the run: the next model
+request has that result. Unless pi is aborting the call's task: then the
+throw ends it as aborted. Breaks: what a tool's author can expect of a throw
+(a `TerminalError` would end the turn). Notice: `pi.test.ts` "answers a tool
+that throws". Read: `@earendil-works/pi-durable@1.7.0`
+`dist/harness/tool.js` `run`.
+
+**A-48.** pi starts a background compaction (a summarization request) in
+the commit before a model request once the context passes
+`contextWindow - reserveTokens - backgroundTokens`; its task is a
+conversation's background task, which `Harness.waitForIdle` does not wait
+for, and closing the Harness aborts it. So under `withPi`, which closes the
+Harness when the closure ends, such a compaction is aborted at the end of
+every turn, and the next turn starts another. With `backgroundTokens: 0`
+pi starts none, and compacts inside the turn whose context passes
+`contextWindow - reserveTokens`, waiting for it before the request. Breaks:
+T-5 (a close that waited, or a compaction that completed, would change what a
+turn costs). Notice: `pi.test.ts` A-48 tests. Read:
+`@earendil-works/pi-durable@1.7.0` `dist/harness/generation.js`
+`thresholdCompaction`; `@earendil-works/pi-durable@1.7.0`
+`dist/harness/compaction.js` `createCompaction`.
+
 **A-46.** `Harness.root(context, { agent })` applies `agent` only in the commit
 that creates the root conversation; on a root that exists it returns it
 unchanged. A conversation's agent changes only through pi's own `configure`
@@ -945,18 +970,19 @@ Notice: a client reused for two different calls returning the first's result.
 
 `@restatedev/ai` integrates pi (`@restatedev/ai/pi`).
 
-| Rule      | What happens today                                                                                                                                                                                               | Alternative                                                                                             |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| S-24, C-7 | A cancellation after a suspension ends the turn, but the call the invocation was suspended on is not cancelled and runs to its end.                                                                              | Record the calls in flight (their invocation ids) in the database, and cancel them in the next attempt. |
-| S-18      | A call the handler does not await takes the cancellation (its result rejects), so the next `ctx.db` call is not failed and a handler that returns answers.                                                       | Count only awaited results as delivery, or always owe the cancellation to the next call.                |
-| S-14      | A database call on a connection the attempt's end closed fails with a plain `Error`, not `AttemptShutDown`; a call already waiting on Restate as the attempt ends may get either, whichever reaches it first.    | Map a call on a session closed by the attempt's end to `AttemptShutDown`.                               |
-| S-34      | `SqlError` is not exported, so `cause instanceof SqlError` is not possible.                                                                                                                                      | Export it.                                                                                              |
-| T-13      | A pi model request cut off four times (crashes or attempt ends), or failed and cut off four times in all, ends the turn with a `TerminalError`, though `restartLimit` is `Infinity`; the turn is never answered. | Raise `settings.retry.maxRetries` in `kept`, or count cut-offs apart from model errors.                 |
-| T-6       | `messages()` writes the framework's tables on a key where they are missing or behind.                                                                                                                            | Read without migrating, returning `[]` when the tables are missing.                                     |
-| T-4       | Use after the closure ended is a plain `Error`, which Restate retries.                                                                                                                                           | A `TerminalError`.                                                                                      |
-| S-12      | After a handler's end is written, the stop signal and `attemptCompletedSignal` abort with `AttemptShutDown`, which names a shutdown.                                                                             | A reason that names the attempt's normal end.                                                           |
-| S-37      | A `ctx.db` call from work started before a transaction, which its body awaits, deadlocks instead of being refused.                                                                                               | Track the calls queued before the transaction, and refuse an await of one inside the body.              |
-| A-13, C-8 | A cancellation of an invocation that waits for its retry takes effect only when the retry is due.                                                                                                                | Restate's to change; keep retry delays short.                                                           |
+| Rule      | What happens today                                                                                                                                                                                               | Alternative                                                                                                                                      |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| S-24, C-7 | A cancellation after a suspension ends the turn, but the call the invocation was suspended on is not cancelled and runs to its end.                                                                              | Record the calls in flight (their invocation ids) in the database, and cancel them in the next attempt.                                          |
+| S-18      | A call the handler does not await takes the cancellation (its result rejects), so the next `ctx.db` call is not failed and a handler that returns answers.                                                       | Count only awaited results as delivery, or always owe the cancellation to the next call.                                                         |
+| S-14      | A database call on a connection the attempt's end closed fails with a plain `Error`, not `AttemptShutDown`; a call already waiting on Restate as the attempt ends may get either, whichever reaches it first.    | Map a call on a session closed by the attempt's end to `AttemptShutDown`.                                                                        |
+| S-34      | `SqlError` is not exported, so `cause instanceof SqlError` is not possible.                                                                                                                                      | Export it.                                                                                                                                       |
+| T-13      | A pi model request cut off four times (crashes or attempt ends), or failed and cut off four times in all, ends the turn with a `TerminalError`, though `restartLimit` is `Infinity`; the turn is never answered. | Raise `settings.retry.maxRetries` in `kept`, or count cut-offs apart from model errors.                                                          |
+| T-6       | `messages()` writes the framework's tables on a key where they are missing or behind.                                                                                                                            | Read without migrating, returning `[]` when the tables are missing.                                                                              |
+| T-4       | Use after the closure ended is a plain `Error`, which Restate retries.                                                                                                                                           | A `TerminalError`.                                                                                                                               |
+| S-12      | After a handler's end is written, the stop signal and `attemptCompletedSignal` abort with `AttemptShutDown`, which names a shutdown.                                                                             | A reason that names the attempt's normal end.                                                                                                    |
+| S-37      | A `ctx.db` call from work started before a transaction, which its body awaits, deadlocks instead of being refused.                                                                                               | Track the calls queued before the transaction, and refuse an await of one inside the body.                                                       |
+| A-48      | A background compaction pi starts is aborted when the closure ends, at every turn past the threshold, so it never completes and each turn pays for a cut-off summarization request.                              | Wait for pi's background tasks before closing (pi 1.7.0 offers no idle wait that covers them); today, `settings.compaction.backgroundTokens: 0`. |
+| A-13, C-8 | A cancellation of an invocation that waits for its retry takes effect only when the retry is due.                                                                                                                | Restate's to change; keep retry delays short.                                                                                                    |
 
 ### Rules this document states inexactly
 
@@ -1033,7 +1059,7 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 - C-11, A-38: no real-server check: the window with no scope open mid-turn lasts while pi stores a step, milliseconds a real server cannot be made to hold on purpose, and pi offers no hook to wait in between two steps; the unit tests hold it open with a held acknowledgement.
 - A-44: no real-server check: needs a cancellation that arrives while a `ctx.db` call waits on Restate, a window a real-server check cannot hit on purpose; the unit tests play Restate's acks by hand.
 - U-8: no real-server check: what is pi's (the park closes the scope, the commit after it, the reopen) is in the process and unit-tested; what is Restate's (the shutdown after the inactivity timeout, the next attempt at once) is S-11's and A-14's, checked by `explicit-recovery.ts` check 6.
-- A-15, A-18, A-34: no real-server check: pi's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself.
+- A-15, A-18, A-34, A-47, A-48: no real-server check: pi's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself.
 - A-42: no real-server check: needs a machine failure (state Restate acked, lost with its machine); the crash suites kill processes, not machines.
 
 <!-- prettier-ignore -->
@@ -1141,3 +1167,5 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 | A-44 |  |  | how promptly Restate answers the database's reads and commits; no unit test has Restate. | needs a cancellation that arrives while a `ctx.db` call waits on Restate, a window a real-server check cannot hit on purpose; the unit tests play Restate's acks by hand. |
 | A-45 |  | `turns.ts` "two calls through one client with one idempotency key, the second's input another: one invocation of the callee, and the second gets the first's answer" | what Restate does with an attempt's messages; no unit test has Restate. |  |
 | A-46 | `ai/test/pi.test.ts` "keeps the agent a conversation was created with: a factory with another model or instructions on a key that chatted changes nothing"; `ai/test/pi.test.ts` "pi's configure on the root, through harness(), changes a conversation's agent: the next turn uses the new model" | `turns.ts` "a turn whose factory names another model, on a key that chatted: answered by the conversation's model; after pi's configure on the root, by the new one" |  |  |
+| A-47 | `ai/test/pi.test.ts` "answers a tool that throws, a TerminalError included, with an error result the model sees, and the turn goes on" |  |  | pi's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
+| A-48 | `ai/test/pi.test.ts` "a background compaction pi starts is aborted when the closure ends, and started again by the next turn: none completes in eight turns"; `ai/test/pi.test.ts` "with `backgroundTokens: 0`, pi compacts inside the turn that passes `contextWindow - reserveTokens`: the summary is answered" |  |  | pi's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |

@@ -38,6 +38,37 @@ retry; `restartLimit: Infinity` does not change it. Today: `withPi` passes
 `settings.retry` to pi unchanged, so a higher `maxRetries` allows more
 cut-offs, and more model retries too.
 
+**pi's background compaction never completes** (A-48). Once a conversation's
+context passes `contextWindow - reserveTokens - backgroundTokens`, pi starts
+a compaction in the background, a summarization request to the model. The
+closure's end closes pi, which aborts it, and the next turn starts another:
+each turn past that point pays for a summarization request that is cut off.
+Today: set `settings: { compaction: { backgroundTokens: 0 } }`. pi then starts
+no background compaction, and compacts inside the turn whose context passes
+`contextWindow - reserveTokens`, before that turn's model request: that turn
+waits for one summarization request more.
+
+**A conversation keeps the agent it was created with** (A-46). The `agent`
+option applies when a key's first `ask` creates the conversation; deploying
+another model or other instructions does not change keys that have chatted.
+Today: call pi's `configure` on the root, through `harness()`
+([pi](pi.md#the-agent-of-a-conversation)).
+
+**pi's waits between retries keep nothing alive.** pi's backoff before it
+requests again (and a provider's `Retry-After`, up to `maxAgentDelayMs`, a
+minute by default) runs outside any scope, and so does a parked tool's wait.
+A wait longer than Restate's inactivity timeout gets the attempt shut down,
+and Restate runs the invocation again; the next attempt resumes the turn
+from what pi stored (read in pi; no test waits that long). Today: nothing to
+do; to avoid the restart, keep `settings.retry`'s delays under the
+inactivity timeout.
+
+**A task an extension defines is not kept alive.** `keptTools` wraps the
+tools of every extension, and `keptModels` the model requests, but an
+extension's own durable tasks (`tasks`) run as pi runs them: their work
+outside a model request keeps the attempt alive no more than any other code,
+and does not get the stop signal. Today: do long work in a tool.
+
 ## Exactly
 
 [Section 7 of the specification](../semantics.md#7-known-limits-and-open-decisions)
