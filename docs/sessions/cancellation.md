@@ -12,10 +12,12 @@ A cancellation reaches the handler once, as a `CancelledError`. This handler rec
 
 ```ts
 async function checkout(ctx: restate.SessionContext, amount: number) {
+  // The checkout's row, under its invocation id: the Stop view cancels only a checkout it finds without a receipt.
+  await ctx.db.execute('INSERT OR IGNORE INTO checkouts (id) VALUES (?)', [ctx.request.id]);
   try {
     const options = { idempotencyKey: `${ctx.request.id}:charge` };
     const receipt = await ctx.rpc(payments, options).charge(amount);
-    await ctx.db.execute('INSERT OR IGNORE INTO receipts (id, receipt) VALUES (?, ?)', [ctx.request.id, receipt]);
+    await ctx.db.execute('UPDATE checkouts SET receipt = ? WHERE id = ?', [receipt, ctx.request.id]);
     return receipt;
   } catch (error) {
     if (!(error instanceof restate.CancelledError)) throw error;
@@ -27,12 +29,18 @@ async function checkout(ctx: restate.SessionContext, amount: number) {
 ```
 
 A view runs beside the handlers, so it can cancel the handler that runs for its key: a Stop button. It takes the id
-Restate gave the invocation to cancel (`inv_…`), which that invocation's handler sees as `ctx.request.id`.
+Restate gave the invocation to cancel (`inv_…`), which that invocation's handler sees as `ctx.request.id`. The caller
+learns it by sending the request with Restate's `/send`, which answers with it (`{"invocationId": "inv_…"}`). A view
+cancels whatever invocation id it is given, so this one first checks that the id is a checkout of its key that has no
+receipt yet: the row `checkout` wrote under its `ctx.request.id` before it called anything.
 
 <!-- from: packages/examples/docs/cancellation.ts#stop -->
 
 ```ts
 async function stop(ctx: restate.ViewContext, invocationId: string) {
+  // Only a checkout of this key that has no receipt yet: not any invocation id a caller names.
+  const open = await ctx.db.get('SELECT 1 FROM checkouts WHERE id = ? AND receipt IS NULL', [invocationId]);
+  if (open === undefined) throw new restate.TerminalError(`no checkout ${invocationId} without a receipt here`);
   // A view runs beside the handler of the same key, so it can cancel it.
   ctx.cancel(invocationId);
 }

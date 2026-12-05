@@ -16,8 +16,11 @@
  *   there, stored in order with everything else the handler does.
  * - The message is submitted under the request's id. A retried attempt finds
  *   the same submission, finished or still running, instead of asking the
- *   model twice; work a crash cut off runs again, however often (Restate's
- *   retry policy decides when to give up).
+ *   model twice. A tool call a crash cut off runs again. A model request a
+ *   crash cut off is requested again, but pi counts each cut-off with its
+ *   model errors against one retry policy (3 retries by default): the fourth
+ *   failure of a request ends the turn with a TerminalError, which Restate
+ *   does not retry (docs/ai/limits.md).
  * - Each model request and each tool keeps the attempt alive. Restate shuts
  *   down an attempt that does nothing visible for a minute and runs it again
  *   from the start; a slow model would be asked again. The tool's call to the
@@ -50,9 +53,11 @@
  *
  * pi is opened when the closure first uses it and closed when the closure
  * ends. The conversation stays in the database, so each message to the same
- * key continues it. `history` reads it back without resuming anything; it is
- * a handler, not a view (03), since pi-durable's storage prepares its tables
- * as it opens, which a view cannot.
+ * key continues it. `history` reads it back without resuming anything: the
+ * user's and the assistant's messages with their text, and each tool the
+ * assistant called. It is a handler, not a view (03), since pi-durable's
+ * storage prepares its tables as it opens, which a view cannot; so it waits
+ * while a turn of the same key runs or is suspended.
  *
  *   OPENAI_API_KEY=… node src/09_pi.ts                                                   # and register it (see 01)
  *   curl localhost:8080/assistant/alice/chat --json '"Please put 20 in my wallet"'
@@ -130,10 +135,17 @@ const assistant = restate.sessionObject({
   handlers: {
     // Once per invocation: a retry finds this message again, by the request's id.
     chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
-    // Read-only: it resumes no work, and asks no model.
+    // Read-only: it resumes no work, and asks no model. pi's system prompt and the tools' results are left out.
     history: (ctx) =>
       pi(ctx, async ({ messages }) =>
-        (await messages()).map((m) => ({ role: m.role, text: contentText(m.content, '') })),
+        (await messages()).flatMap((m) => {
+          if (m.role === 'user') return [{ role: 'user', text: contentText(m.content, '') }];
+          if (m.role !== 'assistant') return [];
+          return m.content.flatMap((c) => {
+            if (c.type === 'text' && c.text !== '') return [{ role: 'assistant', text: c.text }];
+            return c.type === 'toolCall' ? [{ role: 'tool call', text: c.name }] : [];
+          });
+        }),
       ),
   },
 });

@@ -13,33 +13,58 @@ until it answers it, then returns the answer's text.
   `ctx.request.id`, which is the same on every attempt of the invocation. A
   retried attempt finds the message and waits for its run instead of storing
   it again.
-- **One per invocation.** A second `ask` in the same closure rejects with a
-  `TerminalError`.
+- **One per invocation.** A second `ask` in the same invocation, in the same
+  closure or another (of any factory), rejects with a `TerminalError` and asks
+  nothing: under the same request id, pi would find the first message and
+  answer with the first answer.
 - **One at a time per key.** Restate runs one handler invocation per key at a
   time, so a second message waits until the first turn has ended, its retries
   included. A view runs beside it.
 - **One conversation per key.** pi's root conversation. A turn finds earlier
-  turns as pi stored them. For two conversations, use two keys.
+  turns as pi stored them, and the agent the conversation was created with
+  ([pi](pi.md#the-agent-of-a-conversation)). For two conversations, use two
+  keys.
 
-A turn, and a view that cancels it:
+A handler that reads the key, `history` included, waits while a turn runs or
+is suspended. A view does not. A turn that records itself in a table of its
+own, and two views: one that lists the turns while one runs, and one that
+cancels a turn:
 
 <!-- from: packages/examples/docs/turns-stop.ts#object -->
 
 ```ts
 const assistant = restate.sessionObject({
   name: 'assistant',
+  schema: ['CREATE TABLE turns (id TEXT PRIMARY KEY, message TEXT NOT NULL, answer TEXT)'],
   handlers: {
-    chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
+    chat: async (ctx, message: string) => {
+      // Under the invocation id, the same on every attempt: a retry finds the row, and a view sees it at once.
+      await ctx.db.execute('INSERT OR IGNORE INTO turns (id, message) VALUES (?, ?)', [ctx.request.id, message]);
+      const answer = await pi(ctx, ({ ask }) => ask(message));
+      await ctx.db.execute('UPDATE turns SET answer = ? WHERE id = ?', [answer, ctx.request.id]);
+      return answer;
+    },
   },
   views: {
-    // A view runs beside the turn, so it can cancel it.
-    stop: async (ctx, invocationId: string) => ctx.cancel(invocationId),
+    // A view runs beside the turn; a handler (pi's `messages()` is read in one) waits for it.
+    turns: (ctx) => ctx.db.query('SELECT id, message, answer FROM turns ORDER BY rowid'),
+    // Only a turn of this key that has no answer yet: not any invocation id a caller names.
+    stop: async (ctx, id: string) => {
+      const open = await ctx.db.get('SELECT 1 FROM turns WHERE id = ? AND answer IS NULL', [id]);
+      if (open === undefined) throw new restate.TerminalError(`no turn ${id} without an answer here`);
+      ctx.cancel(id);
+    },
   },
 });
 ```
 
 `stop` takes the id of the `chat` invocation to cancel, the one its handler
-sees as `ctx.request.id` ([cancellation](../sessions/cancellation.md#example)).
+sees as `ctx.request.id` ([cancellation](../sessions/cancellation.md#example)),
+and cancels it only if it is a turn of this key with no answer yet. The
+caller learns the id by sending `chat` with Restate's `/send`, which answers
+with it (`{"invocationId": "inv_…"}`), or from the `turns` view. A turn that
+ended without an answer (cancelled, or failed) keeps its row with no
+answer.
 
 ## How a turn ends
 
@@ -78,8 +103,9 @@ a handler in general, and when one that arrives while the invocation waits
 for a retry takes effect.
 
 **The model fails.** pi retries the request inside the attempt, then ends
-the turn: `ask` rejects with `TerminalError('unanswered: …')`, which Restate
-does not retry, and the caller gets that error.
+the turn: `ask` rejects with a `TerminalError`, which Restate does not retry,
+and the caller gets that error. Its message names pi's reason and carries
+the provider's error, `unanswered: model_error: <the provider's message>`.
 
 A turn another invocation left (killed, or cancelled while nothing could
 stop it) is aborted before the next message: its message stays, with no
@@ -118,7 +144,7 @@ The reply that called the tool is not requested again, and `books` runs once
 
 ## Exactly
 
-- [T-1 to T-9](../semantics.md#the-factory): a turn.
+- [T-1 to T-9](../semantics.md#the-factory): a turn; [T-3](../semantics.md#the-factory): one `ask` per invocation.
 - [T-12 to T-15](../semantics.md#pi): retries and failures.
 - [C-1, C-4, C-6 to C-11](../semantics.md#4-cancellation-of-a-turn): cancellation.
 - [U-1 to U-3, U-7, U-8](../semantics.md#5-suspension-in-a-turn): suspension.

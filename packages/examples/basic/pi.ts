@@ -4,11 +4,12 @@
  * object, `books`. A retry resumes the turn and runs a cut-off tool call again
  * under the same call id. A cancellation stops the turn. How: packages/ai/src/pi/index.ts.
  *
- *   OPENAI_API_KEY=… node basic/pi.ts
+ *   OPENAI_API_KEY=… node basic/pi.ts       # pi's OpenAI provider reads its key from this process's environment
  *   # Restate, in another terminal, from its image: docs/getting-started.md, "Run it"
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/pi_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
- *   curl localhost:8080/pi_teller/alice/history
+ *   curl localhost:8080/pi_teller/alice/history    # waits while a turn of alice runs: a handler, as chat is
+ *   curl localhost:8080/books/main/moves           # the transfer, recorded once however often the turn was retried
  */
 import * as restate from '@restatedev/sessions';
 import { createModels } from '@earendil-works/pi-ai/models';
@@ -32,6 +33,10 @@ const books = restate.sessionObject({
       ]);
       return `moved ${move.amount} from account ${move.from} to account ${move.to}`;
     },
+  },
+  views: {
+    // Reads only, beside the handlers: the moves recorded, one per invocation of `transfer`.
+    moves: (ctx) => ctx.db.query('SELECT id, from_account, to_account, amount FROM moves ORDER BY rowid'),
   },
 });
 
@@ -65,10 +70,19 @@ const teller = restate.sessionObject({
   handlers: {
     // The message is submitted under the request id: a retry finds it and waits for its run.
     chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
-    // A handler, not a view: pi-durable migrates its tables as it opens, which a view's database refuses.
+    // A handler, not a view: pi-durable migrates its tables as it opens, which a view's database refuses. The user's
+    // and the assistant's messages with their text, and each tool the assistant called; pi's system prompt and the
+    // tools' results are left out.
     history: (ctx) =>
       pi(ctx, async ({ messages }) =>
-        (await messages()).map((m) => ({ role: m.role, text: contentText(m.content, '') })),
+        (await messages()).flatMap((m) => {
+          if (m.role === 'user') return [{ role: 'user', text: contentText(m.content, '') }];
+          if (m.role !== 'assistant') return [];
+          return m.content.flatMap((c) => {
+            if (c.type === 'text' && c.text !== '') return [{ role: 'assistant', text: c.text }];
+            return c.type === 'toolCall' ? [{ role: 'tool call', text: c.name }] : [];
+          });
+        }),
       ),
   },
 });

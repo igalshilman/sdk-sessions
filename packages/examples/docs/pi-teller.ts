@@ -2,9 +2,16 @@
  * pi on a session object: a teller whose `transfer` tool moves money through
  * `books`. docs/ai/pi.md.
  *
- *   OPENAI_API_KEY=… node docs/pi-teller.ts
+ *   OPENAI_API_KEY=… node docs/pi-teller.ts        # pi's OpenAI provider reads its key from this process's environment
+ *   # Restate, in another terminal, from its image: docs/getting-started.md, "Run it"
+ *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
+ *   curl localhost:8080/pi_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
+ *   curl localhost:8080/pi_teller/alice/history
+ *   curl localhost:8080/books/main/moves                      # the transfer, recorded once
+ *   curl localhost:8080/pi_teller/alice/reconfigure --json '"gpt-6.1-sol"'
  */
 import * as restate from '@restatedev/sessions';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { contentText } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
@@ -33,11 +40,8 @@ const transfer = (ctx: restate.SessionContext) =>
 const models = createModels();
 models.setProvider(openaiProvider());
 
-const pi = withPi({
-  models,
-  agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
-  tools: (ctx) => [transfer(ctx)],
-});
+const agent = { model: { provider: 'openai', modelId: 'gpt-6-sol' } };
+const pi = withPi({ models, agent, tools: (ctx) => [transfer(ctx)] });
 // #endregion
 
 const teller = restate.sessionObject({
@@ -49,8 +53,25 @@ const teller = restate.sessionObject({
     // #region history
     history: (ctx) =>
       pi(ctx, async ({ messages }) =>
-        (await messages()).map((m) => ({ role: m.role, text: contentText(m.content, '') })),
+        (await messages()).flatMap((m) => {
+          if (m.role === 'user') return [{ role: 'user', text: contentText(m.content, '') }];
+          // pi's system prompt and the tools' results are left out.
+          if (m.role !== 'assistant') return [];
+          return m.content.flatMap((c) => {
+            if (c.type === 'text' && c.text !== '') return [{ role: 'assistant', text: c.text }];
+            return c.type === 'toolCall' ? [{ role: 'tool call', text: c.name }] : [];
+          });
+        }),
       ),
+    // #endregion
+    // #region reconfigure
+    // The `agent` option is what a key's conversation is created with; pi's `configure` changes one that exists.
+    reconfigure: (ctx, modelId: string) =>
+      pi(ctx, async ({ harness }) => {
+        // On a key that has not chatted, this creates the conversation with the factory's agent first.
+        const root = await (await harness()).root(BACKGROUND_CONTEXT, { agent });
+        await root.configure({ model: { provider: 'openai', modelId } }, BACKGROUND_CONTEXT);
+      }),
     // #endregion
   },
 });

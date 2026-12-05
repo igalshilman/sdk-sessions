@@ -1,6 +1,9 @@
 /**
  * The service the docs' tools call: `books`, a session object that records a
- * move of money once per invocation. docs/ai/tools.md.
+ * move of money once per invocation, and a view that lists the moves.
+ * docs/ai/tools.md.
+ *
+ *   curl localhost:8080/books/main/moves     # one row per transfer, however often a turn was retried
  */
 import * as restate from '@restatedev/sessions';
 
@@ -19,6 +22,10 @@ export const books = restate.sessionObject({
       ]);
       return `moved ${move.amount} from account ${move.from} to account ${move.to}`;
     },
+  },
+  views: {
+    // Reads only, beside the handlers: the moves recorded, one per invocation of `transfer`.
+    moves: (ctx) => ctx.db.query('SELECT id, from_account, to_account, amount FROM moves ORDER BY rowid'),
   },
 });
 // #endregion

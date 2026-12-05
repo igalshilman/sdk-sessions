@@ -2,7 +2,9 @@
 
 This page shows how to run a pi-durable agent on a session object with `withPi`: one turn per invocation, its
 history, and its tools. It also says what a crash, a retry and a
-cancellation do to a pi turn.
+cancellation do to a pi turn. The code on this page is one file you can run,
+[`packages/examples/docs/pi-teller.ts`](../../packages/examples/docs/pi-teller.ts);
+its top comment has the commands, a `curl` for each handler included.
 
 ## Install
 
@@ -22,11 +24,28 @@ Then, in your project, install the packs and pi's packages from npm:
 npm install /tmp/packs/*.tgz @earendil-works/pi-durable@~1.7.0 @earendil-works/pi-ai@~1.7.0 @earendil-works/chord@~1.7.0
 ```
 
+The tool below builds its parameters with `@earendil-works/pi-schema`;
+install it too if you import it, at the same version:
+`npm install @earendil-works/pi-schema@~1.7.0`.
+
 Restate runs from its image, and the service is registered as in getting started
 ([run it](../getting-started.md#run-it)).
 
-The tool below builds its parameters with `@earendil-works/pi-schema`;
-install it too if you import it.
+## The model's key
+
+pi's providers read their key from the environment of the process that
+serves the session object, not from Restate: `openaiProvider()` reads
+`OPENAI_API_KEY`, and each other provider of `@earendil-works/pi-ai` its own
+variable (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, …). Set it where you start the
+service:
+
+```sh
+OPENAI_API_KEY=… node docs/pi-teller.ts    # from packages/examples
+```
+
+A wrong key fails the turn: the caller gets a `TerminalError` whose message
+is pi's reason and the provider's error
+([when things go wrong](#when-things-go-wrong)).
 
 ## Configure once
 
@@ -39,11 +58,8 @@ which you call in a handler.
 const models = createModels();
 models.setProvider(openaiProvider());
 
-const pi = withPi({
-  models,
-  agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
-  tools: (ctx) => [transfer(ctx)],
-});
+const agent = { model: { provider: 'openai', modelId: 'gpt-6-sol' } };
+const pi = withPi({ models, agent, tools: (ctx) => [transfer(ctx)] });
 ```
 
 ## A turn
@@ -55,11 +71,15 @@ chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
 ```
 
 `ask(message)` submits the message to pi's root conversation under
-`ctx.request.id` and returns the answer's text. A retried attempt finds the
-submission by that id and waits for the same run; it does not submit the
-message again. One `ask` per closure: a second rejects with a
-`TerminalError`. A run that does not end `done` rejects `ask` with
-`TerminalError('unanswered: <reason>')`.
+`ctx.request.id` and returns the text of the reply that answered it. A
+retried attempt finds the submission by that id and waits for the same run;
+it does not submit the message again. Because the id is the invocation's,
+one `ask` per invocation: a second, in the same closure or in another closure
+or factory of the same handler, rejects with a `TerminalError` and asks
+nothing. A run that does not end `done` rejects `ask` with a `TerminalError`
+whose message is `unanswered: <pi's reason>`, followed by the detail pi
+stored, such as the provider's error message (up to 1000 characters):
+`unanswered: model_error: 401 Incorrect API key provided`, say.
 
 ## History
 
@@ -68,14 +88,56 @@ message again. One `ask` per closure: a second rejects with a
 ```ts
 history: (ctx) =>
   pi(ctx, async ({ messages }) =>
-    (await messages()).map((m) => ({ role: m.role, text: contentText(m.content, '') })),
+    (await messages()).flatMap((m) => {
+      if (m.role === 'user') return [{ role: 'user', text: contentText(m.content, '') }];
+      // pi's system prompt and the tools' results are left out.
+      if (m.role !== 'assistant') return [];
+      return m.content.flatMap((c) => {
+        if (c.type === 'text' && c.text !== '') return [{ role: 'assistant', text: c.text }];
+        return c.type === 'toolCall' ? [{ role: 'tool call', text: c.name }] : [];
+      });
+    }),
   ),
 ```
 
-`messages()` returns the root conversation's messages, `[]` before its first
-turn. It runs no model request and resumes no run. It is read in a handler,
-not a view: pi's storage creates its tables as it opens, so on a key never
-written `messages()` writes them, and a view's database refuses writes.
+`messages()` returns the root conversation's messages as pi keeps them, `[]`
+before its first turn: pi's system prompt, the tools' results, and an
+assistant message with no text for each round that only called tools. This
+`history` returns the user's and the assistant's messages with their text,
+and a `tool call` row naming each tool the assistant called. It runs no
+model request and resumes no run.
+
+It is read in a handler, not a view: pi's storage creates its tables as it
+opens, so on a key never written `messages()` writes them, and a view's
+database refuses writes. A handler runs after the key's turn that runs or is
+suspended, so `history` waits until that turn has ended. To show a turn
+while it runs, record what you need in a table of your own from the handler
+and read it in a view, as the Stop example of [turns](turns.md#what-a-turn-is)
+does.
+
+## The agent of a conversation
+
+The `agent` option (the model, the instructions, …) is what a key's
+conversation is created with, by its first `ask`. pi keeps a conversation's
+agent: deploying the factory with another model or other instructions
+changes nothing for keys that have chatted. To change the agent of a
+conversation that exists, call pi's `configure` on the root through the
+closure's `harness()`:
+
+<!-- from: packages/examples/docs/pi-teller.ts#reconfigure -->
+
+```ts
+// The `agent` option is what a key's conversation is created with; pi's `configure` changes one that exists.
+reconfigure: (ctx, modelId: string) =>
+  pi(ctx, async ({ harness }) => {
+    // On a key that has not chatted, this creates the conversation with the factory's agent first.
+    const root = await (await harness()).root(BACKGROUND_CONTEXT, { agent });
+    await root.configure({ model: { provider: 'openai', modelId } }, BACKGROUND_CONTEXT);
+  }),
+```
+
+`configure` replaces the fields it is given and leaves the others; `null`
+clears one. The next turn uses the new agent.
 
 ## Tools
 
@@ -126,7 +188,9 @@ const transfer = (ctx: restate.SessionContext) =>
 - **A model request fails.** pi retries it inside the attempt if pi deems the
   error retryable, under the same retry policy. When the policy gives up, or
   the error is not retryable, `ask` rejects with a `TerminalError`, which
-  Restate does not retry.
+  Restate does not retry. Its message is pi's reason and the provider's
+  error (`unanswered: model_error: …`): the caller gets it, and Restate
+  shows it as the invocation's failure.
 - **The invocation is cancelled.** A model request in flight is aborted at
   once, and the history holds the message with no reply. A tool gets the
   aborted signal; pi waits for its `execute` to settle, then ends the turn.
@@ -145,7 +209,7 @@ const transfer = (ctx: restate.SessionContext) =>
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `models`, `settings` and the rest | pi's `Harness.open` options, without `registry` and `readOnly`. `settings.restartLimit` is `Infinity` unless you give one. |
 | `tools`                           | `(ctx) => tools`, called once per invocation and installed as the extension `withPi.tools`.                                |
-| `agent`                           | The root conversation's agent, as `ask` opens it.                                                                          |
+| `agent`                           | The agent a key's conversation is created with, at its first `ask`; a conversation that exists keeps its own.              |
 | `context`                         | The chord context of pi's calls. Default `BACKGROUND_CONTEXT`.                                                             |
 
 `settings.retry` goes to pi unchanged: a higher `maxRetries` lets a turn

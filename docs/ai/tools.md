@@ -34,6 +34,10 @@ export const books = restate.sessionObject({
       return `moved ${move.amount} from account ${move.from} to account ${move.to}`;
     },
   },
+  views: {
+    // Reads only, beside the handlers: the moves recorded, one per invocation of `transfer`.
+    moves: (ctx) => ctx.db.query('SELECT id, from_account, to_account, amount FROM moves ORDER BY rowid'),
+  },
 });
 ```
 
