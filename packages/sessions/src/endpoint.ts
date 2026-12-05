@@ -29,6 +29,7 @@ import type { Http2ServerRequest, Http2ServerResponse } from 'node:http2';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as restate from '@restatedev/restate-sdk';
 import { goAway, serveSession, type Stream } from './handler.ts';
+import { type Log, logOf } from './log.ts';
 import { isSessionObject, PROTOCOL_FAMILY, refuseOptions } from './object.ts';
 import { explicitRecoveryProtocolRange, Identity, type VmHeader } from './vm.ts';
 
@@ -41,6 +42,7 @@ interface Endpoint {
     serviceDefinitions: Map<string, object>;
     keySet: string[];
     defaultServiceOptions: restate.DefaultServiceOptions;
+    loggerTransport: restate.LoggerTransport;
     journalValueCodecProvider?: unknown;
     build(): { discoveryMetadata: Manifest };
   };
@@ -166,7 +168,8 @@ function discover(
 
 /** Whether the process is going away (a SIGTERM): new attempts are refused. */
 let draining = false;
-let watching = false;
+/** The log of the first endpoint that watches for a SIGTERM, which says what one does. */
+let watching: Log | undefined;
 
 /**
  * On a SIGTERM, end the attempts under way with an unasked `ShutdownMessage`
@@ -175,9 +178,9 @@ let watching = false;
  * is gone. With no other SIGTERM listener the process then goes, as it
  * would have without this one.
  */
-function watchSigterm(): void {
-  if (watching) return;
-  watching = true;
+function watchSigterm(log: Log): void {
+  if (watching !== undefined) return;
+  watching = log;
   process.on('SIGTERM', onSigterm);
 }
 
@@ -185,6 +188,7 @@ function watchSigterm(): void {
 function onSigterm(): void {
   draining = true;
   const ended = goAway();
+  watching?.('info', `SIGTERM: ended ${ended} attempts with a shutdown, and refuses new ones (503)`);
   if (process.listenerCount('SIGTERM') > 1) return;
   process.removeListener('SIGTERM', onSigterm);
   // A moment for the shutdowns to reach the socket, then the signal's own end.
@@ -254,7 +258,8 @@ function routing(
   bidirectional: (request: { httpVersionMajor?: number }) => boolean,
 ): (request: Http2ServerRequest | IncomingMessage, response: Http2ServerResponse | ServerResponse) => void {
   const sessions = sessionsOf(endpoint);
-  if (sessions.size > 0) watchSigterm();
+  const log = logOf(endpoint.builder.loggerTransport);
+  if (sessions.size > 0) watchSigterm(log);
   // The SDK verifies a request's signature in the handler this routes ahead
   // of, so a request served here is verified here instead. Every `connect`
   // has keys: its key carries the signing key, and the SDK refuses one that
@@ -264,6 +269,11 @@ function routing(
   // deployment without keys verifies nothing, and stands for the same.
   const unsigned = (path: string, request: { headers: IncomingMessage['headers'] }) =>
     identity === undefined ? null : identity.verify(path, headersOf(request.headers));
+  // Why it does not verify is not logged: it can quote a header.
+  const refuse = (path: string, response: Http2ServerResponse | ServerResponse) => {
+    log('warn', `refused a request for ${path}: its signature does not verify (401)`);
+    unauthorized(response);
+  };
   return (request, response) => {
     if (sessions.size === 0) {
       sdk(request as never, response as never);
@@ -271,7 +281,7 @@ function routing(
     }
     const route = routeOf(request.url ?? '');
     if (route.kind === 'discover') {
-      if (unsigned(route.path, request) !== null) return unauthorized(response);
+      if (unsigned(route.path, request) !== null) return refuse(route.path, response);
       discover(endpoint, bidirectional(request) ? 'BIDI_STREAM' : 'REQUEST_RESPONSE', request.headers.accept, response);
       return;
     }
@@ -280,7 +290,7 @@ function routing(
       sdk(request as never, response as never);
       return;
     }
-    if (unsigned(route.path, request) !== null) return unauthorized(response);
+    if (unsigned(route.path, request) !== null) return refuse(route.path, response);
     if (draining) {
       // Going away: before any VM or user code runs. Restate counts a retry
       // and backs off, and the next attempt reaches the process that replaces
@@ -294,10 +304,16 @@ function routing(
       route.handler,
       streamOf(request as Http2ServerRequest, response as Http2ServerResponse),
       endpoint.builder.defaultServiceOptions,
+      log,
     ).catch((error: unknown) => {
-      // The attempt could not be served at all: the VM wrote nothing.
+      // The attempt could not be served at all: the VM wrote nothing. The
+      // reason goes to the log, not to whoever sent the request.
+      log(
+        'error',
+        `${route.service}/${route.handler}: could not be served: ${error instanceof Error ? error.message : String(error)}`,
+      );
       if (!response.headersSent) (response as Http2ServerResponse).writeHead(500, { 'content-type': 'text/plain' });
-      response.end(error instanceof Error ? error.message : String(error));
+      response.end('@restatedev/sessions: the invocation could not be served');
     });
   };
 }

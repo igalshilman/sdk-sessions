@@ -9,6 +9,7 @@ import * as restate from '@restatedev/restate-sdk';
 import { millisOrDurationToMillis, type Duration } from '@restatedev/restate-sdk-core';
 import { AttemptDriver, AttemptFailed, AttemptShutDown, quiet } from './driver.ts';
 import type { AttemptHost } from './host.ts';
+import { type Invocation, type Log, silent } from './log.ts';
 import { handlerEntry, invoke, type SessionRequest } from './object.ts';
 import { refusedStatus, Vm, type VmHeader } from './vm.ts';
 
@@ -60,13 +61,17 @@ export function goAway(): number {
 /**
  * Run one attempt of `definition`'s handler `name` over `stream`, and end its
  * response. A request of another protocol family or version is answered with
- * the status the VM refuses it with (415), and nothing runs.
+ * the status the VM refuses it with (415), and nothing runs. `log` gets a
+ * line for that refusal, for an attempt that fails and is retried, and for
+ * one the VM failed (a protocol failure): the error's message, never the
+ * input or a header.
  */
 export async function serveSession(
   definition: { name: string },
   name: string,
   stream: Stream,
   defaults: restate.DefaultServiceOptions = {},
+  log: Log = silent,
 ): Promise<void> {
   const entry = handlerEntry(definition, name, defaults);
   if (entry === undefined) throw new Error(`${definition.name}/${name} is no handler or view of a session object`);
@@ -77,6 +82,10 @@ export async function serveSession(
   } catch (error) {
     const status = refusedStatus(error);
     if (status === undefined) throw error;
+    log(
+      'warn',
+      `${definition.name}/${name}: answered ${status}: the request is not on the explicit recovery protocol, version 1`,
+    );
     // Not a 500: Restate offers the next lower version of its range on a 415.
     stream.writeHead(status, {});
     stream.close();
@@ -131,6 +140,7 @@ export async function serveSession(
     }
   })();
 
+  let invocation: Invocation | undefined;
   try {
     await ready.promise;
     if (driver.over !== undefined || !driver.isReadyToExecute()) return;
@@ -139,6 +149,7 @@ export async function serveSession(
     // would have Restate send the same bytes forever. The SDK's own handler
     // does the same for input its journal codec cannot decode.
     const request = driver.request(new Map(Object.entries(stream.headers)));
+    invocation = { id: request.id, service: definition.name, handler: name };
     let output: Uint8Array | undefined;
     // The hooks' handler interceptors wrap all of it, as the SDK's do.
     await intercepted(
@@ -161,8 +172,9 @@ export async function serveSession(
     driver.endSuccess(output!);
   } catch (error) {
     await driver.cancellingCalls;
-    endWith(driver, error, entry.asTerminalError);
+    endWith(driver, error, entry.asTerminalError, (message) => log('warn', message, invocation));
   } finally {
+    if (driver.over instanceof AttemptFailed) log('warn', `the attempt failed: ${driver.over.message}`, invocation);
     // The attempt's last words are buffered: a turn lets the tick write them,
     // and the response closes once Restate closed the request too.
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -230,7 +242,8 @@ function intercepted(
 function endWith(
   driver: AttemptDriver,
   error: unknown,
-  asTerminalError?: (error: unknown) => restate.TerminalError | undefined,
+  asTerminalError: ((error: unknown) => restate.TerminalError | undefined) | undefined,
+  retried: (message: string) => void,
 ): void {
   if (error instanceof AttemptShutDown) return; // the attempt is over; nothing more is sent
   if (error instanceof AttemptFailed) return; // the VM wrote why
@@ -242,11 +255,11 @@ function endWith(
   const { retryAfter } = mapped as { retryAfter?: number | Duration };
   const thrown = mapped instanceof Error ? mapped : new Error(String(mapped));
   // The VM takes a whole number of milliseconds.
-  driver.fail(
-    thrown.message,
-    thrown.stack,
-    retryAfter === undefined ? undefined : Math.round(millisOrDurationToMillis(retryAfter)),
+  const delay = retryAfter === undefined ? undefined : Math.round(millisOrDurationToMillis(retryAfter));
+  retried(
+    `the handler failed, and Restate retries it${delay === undefined ? '' : ` in ${delay} ms`}: ${thrown.name}: ${thrown.message}`,
   );
+  driver.fail(thrown.message, thrown.stack, delay);
 }
 
 /** The attempt over `driver`, as a session object handler sees it (object.ts). */

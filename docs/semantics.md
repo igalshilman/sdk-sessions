@@ -209,12 +209,15 @@ database's waits in the addon fail too, in an order no test observes. The
 response ends once the VM has written its last message and Restate has closed
 its side of the stream (A-5), whether or not the function has settled: the
 next attempt can run while the function of the last one still does. On a
-SIGTERM it ends at once, after an unasked `ShutdownMessage`; and if Restate
-never closes, `CLOSE_TIMEOUT_MS` after the function settled. Not observed by a
-test: the close timeout, and the end after a VM failure. Source:
+SIGTERM it ends at once, after an unasked `ShutdownMessage`, and the process
+logs one line, with how many attempts it ended, through the logger of the
+first endpoint that served a session object; and if Restate never closes,
+`CLOSE_TIMEOUT_MS` after the function settled. Not observed by a test: the
+close timeout, and the end after a VM failure. Source:
 `packages/sessions/src/driver.ts` `AttemptDriver.end`,
 `AttemptDriver.whenClosable`, `AttemptDriver.goAway`;
-`packages/sessions/src/handler.ts` `serveSession`.
+`packages/sessions/src/handler.ts` `serveSession`;
+`packages/sessions/src/endpoint.ts` `onSigterm`.
 
 **S-13.** The function keeps running after its attempt ended, until it
 settles, and nothing it does reaches Restate: `ctx.rpc` rejects with the end's

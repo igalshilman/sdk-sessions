@@ -43,6 +43,19 @@ await endpoint.listen(9081);
   `@restatedev/sessions` imports. An endpoint from another copy (a CommonJS one, or a second copy of the package) fails
   the handler with a terminal error that says so.
 
+The package logs through the endpoint's logger (`setLogger`; by default the console, at `RESTATE_LOGGING`'s level), each
+line starting with `@restatedev/sessions:`:
+
+- a warning for an attempt that failed and is retried, with its invocation id and the error's name and message (a
+  database open that fails on a bad variable is one);
+- a warning for an attempt the VM failed (a protocol failure), with its message;
+- a warning for a request refused with 401 (its signature does not verify; the line names the path) or 415;
+- an error for an invocation that could not be served at all, which is answered 500 with a fixed text: the line has
+  the reason;
+- a line when a SIGTERM ends the attempts under way.
+
+No line carries an input, an output, a header, an object's key or SQL parameters.
+
 ## Environment variables
 
 | Variable                     | Default                             | What it does                                                                                     |
