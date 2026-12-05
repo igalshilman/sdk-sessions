@@ -18,7 +18,7 @@ permissions:
 jobs:
   # Lint, and the TypeScript tests over this runner's addon (`pnpm build`).
   typescript:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -38,7 +38,9 @@ jobs:
       - run: pnpm -r --workspace-concurrency=1 test
       # The runtime with the explicit recovery protocol, which no release has
       # yet: the image of its `session-objects-protocol` branch. The scripts
-      # below run its binary (RESTATE_SERVER), the vitest e2e tests the image.
+      # below start its binary (RESTATE_SERVER) with the protocol's flag on
+      # (packages/e2e/restate-server.ts), the vitest e2e tests the image. The
+      # binary needs glibc 2.39 or later: Ubuntu 24.04's.
       - name: Restate server from ghcr.io/restatedev/restate:session-objects-protocol
         run: |
           docker pull ghcr.io/restatedev/restate:session-objects-protocol
@@ -46,8 +48,7 @@ jobs:
           docker cp "$id:/usr/local/bin/restate-server" "$RUNNER_TEMP/restate-server"
           docker rm "$id"
           echo "RESTATE_SERVER=$RUNNER_TEMP/restate-server" >> "$GITHUB_ENV"
-          # The scripts' servers inherit it: without it, no deployment with a session object registers.
-          echo "RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true" >> "$GITHUB_ENV"
+      - run: '"$RESTATE_SERVER" --version'
       - run: pnpm --filter e2e test:e2e
       # Against that Restate server: the explicit recovery protocol, a session
       # object across deployments, and the sessions through crashes
