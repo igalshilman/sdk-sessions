@@ -57,6 +57,7 @@ import {
   listens,
   outcome,
   post,
+  query,
   type Reply,
   refuseRunningServer,
   sleep,
@@ -654,19 +655,38 @@ async function leftTurn(fw: Framework) {
 async function modelFails(fw: Framework) {
   await checkOf(
     fw,
-    "[T-15, T-11] a model request that fails: the turn ends with a terminal error that carries the provider's message, not retried",
+    "[T-15, T-11] a model request that fails: the turn ends with a terminal error that names pi's reason only, not retried; the provider's message is on the turn's span",
     async () => {
       const sent = await send(fw, 'c18', { text: 'Hello c18', seconds: SHORT, fails: true });
       const row = await ended(sent.id, 30_000, 'the turn to end');
       assert.equal(row.completion_result, 'failure');
       assert.match(row.completion_failure ?? '', /unanswered: model_error/);
       assert.ok(
-        (row.completion_failure ?? '').includes(FAILS),
-        `the provider's message in the failure: ${row.completion_failure}`,
+        !(row.completion_failure ?? '').includes(FAILS),
+        `no provider's message in the failure: ${row.completion_failure}`,
       );
       const r = await sent.reply;
-      assert.ok(r.text.includes(FAILS), `the provider's message in the reply: ${r.status} ${r.text}`);
+      assert.ok(
+        r.text.includes('unanswered: model_error') && !r.text.includes(FAILS),
+        `the reason only in the reply: ${r.status} ${r.text}`,
+      );
       assert.equal(await attempts(fw, sent.id), 1, 'attempts');
+      const record = (
+        await query<{ event_json: string }>(
+          `SELECT event_json FROM sys_journal_events WHERE id = '${sent.id}' ORDER BY lsn`,
+        )
+      ).map((e) => JSON.parse(e.event_json) as { ty: string; name?: string; span_id?: unknown });
+      const spans = record.filter((e) => e.ty === 'SpanStarted');
+      assert.deepEqual(
+        spans.map((e) => e.name),
+        ['withPi.ask'],
+        `one span, the turn's: ${JSON.stringify(spans)}`,
+      );
+      const end = record.find((e) => e.ty === 'SpanEnded' && e.span_id === spans[0]!.span_id);
+      assert.ok(
+        JSON.stringify(end ?? {}).includes(FAILS),
+        `the provider's message where the span ends: ${JSON.stringify(end)}`,
+      );
     },
   );
 }
