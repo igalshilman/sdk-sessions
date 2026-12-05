@@ -12,8 +12,9 @@ This repository has two libraries:
 - **[`@restatedev/ai`](packages/ai/README.md)**: the pi agent framework on a session object. pi keeps its storage in
   the key's database, and a turn survives a crash and stops when it is cancelled.
 
-Session objects run on Restate's explicit recovery protocol. It needs the Restate image
-`ghcr.io/restatedev/restate:session-objects-protocol`, with the protocol's flag on; the quick start below runs it.
+Session objects run on Restate's explicit recovery protocol, which the Restate image
+`ghcr.io/restatedev/restate:session-objects-protocol` serves with its flag on
+(`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`). The quick start below runs that image.
 
 ## A session object
 
