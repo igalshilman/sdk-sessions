@@ -128,7 +128,7 @@ function napsOf(
   return defineExtension({ name: 'slow', tools: [nap] });
 }
 
-/** Answer `message` once per invocation, with pi on the key's database. A tool round's reply calls the tool `naps` times (one by default). */
+/** Answer `message` (then `again`, if given) with pi on the key's database. A tool round's reply calls the tool `naps` times (one by default). */
 export async function answer(
   ctx: restate.SessionContext,
   message: string,
@@ -146,6 +146,8 @@ export async function answer(
     model = 'slow',
     configures = false,
     again,
+    requestId,
+    againId,
   }: {
     seconds?: number;
     toolSeconds?: number;
@@ -158,6 +160,8 @@ export async function answer(
     model?: 'slow' | 'brisk';
     configures?: boolean;
     again?: string;
+    requestId?: string;
+    againId?: string;
   } & Napping = {},
 ) {
   const context = BACKGROUND_CONTEXT;
@@ -170,14 +174,17 @@ export async function answer(
       registry.install(extension);
       // pi's own way to change an existing conversation's agent.
       if (configures) await (await (await harness()).root(context)).configure(agent, context);
-      const reply = await ask(message);
+      const reply = await ask(message, { requestId });
       // Outside any scope: a cancellation that comes now is owed to the closure's next database call.
       if (holds) await holdAfterAsk(ctx);
       return reply;
     });
     if (again === undefined) return answered;
     // A second closure, of a second factory, in the same invocation.
-    return withPi({ models, agent })(ctx, ({ ask }) => ask(again));
+    return withPi({ models, agent })(ctx, ({ ask, registry }) => {
+      registry.install(extension);
+      return ask(again, { requestId: againId });
+    });
   }
   // Without keep-alive: `ask`'s turn, opened by hand without `keptModels` and `keptTools`.
   const registry = createRegistry();

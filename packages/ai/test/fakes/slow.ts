@@ -78,13 +78,16 @@ export const attempted = (id: string, turn: Turn) => {
  * applies only to a conversation it creates; `configures` makes the closure
  * first configure the existing conversation with that model, through pi's
  * `configure` on the root; and `again` asks `again`'s text in a second
- * closure, of a second factory, after the first closure's `ask`.
+ * closure, of a second factory, after the first closure's `ask`. `requestId`
+ * and `againId` are the two asks' request ids (by default the invocation id).
  */
 export interface Turn extends Napping {
   text: string;
   model?: 'slow' | 'brisk';
   configures?: boolean;
   again?: string;
+  requestId?: string;
+  againId?: string;
   seconds?: number;
   toolSeconds?: number;
   workSeconds?: number;

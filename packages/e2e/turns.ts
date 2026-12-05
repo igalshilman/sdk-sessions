@@ -731,21 +731,114 @@ async function cancelledAfterAnswer(fw: Framework) {
 async function twoAsks(fw: Framework) {
   await checkOf(
     fw,
-    '[T-3] a second ask in the invocation, from a second factory: a terminal error, the model asked once, not retried',
+    "[T-3] a second ask under the invocation id, from a second factory: the first's answer, the model asked once, the second message not stored",
     async () => {
       const sent = await send(fw, 'c22', { text: 'Hello c22', seconds: SHORT, again: 'Again c22' });
-      const row = await ended(sent.id, 30_000, 'the turn to end');
-      assert.equal(row.completion_result, 'failure', `ended: ${row.completion_result} ${row.completion_failure}`);
-      assert.match(row.completion_failure ?? '', /one ask per invocation/);
+      const answer = answerOf(await sent.reply, 'the turn');
       const requests = requestsOf(await asked(fw, 'c22'));
       assert.deepEqual(
         requests.map((r) => r.text),
         ['Hello c22'],
         `the model asked for the first message only: ${brief(requests)}`,
       );
+      const said = (await history(fw, 'c22')).map((m) => `${m.role}: ${m.text}`);
+      assert.deepEqual(said, ['user: Hello c22', `assistant: ${answer}`], 'the history');
       assert.equal(await attempts(fw, sent.id), 1, 'attempts');
     },
   );
+}
+
+// 24.
+async function twoRequestIds(fw: Framework) {
+  await checkOf(
+    fw,
+    '[T-2, T-3] two asks under different request ids in one invocation: both answered, one model request each, the history in order',
+    async () => {
+      const turn = { text: 'Hello c24', seconds: SHORT, again: 'Again c24', againId: 'again-c24' };
+      const sent = await send(fw, 'c24', turn);
+      const second = answerOf(await sent.reply, 'the turn');
+      const requests = requestsOf(await asked(fw, 'c24'));
+      assert.deepEqual(
+        requests.map((r) => [r.text, r.users, r.how]),
+        [
+          ['Hello c24', 1, 'answered'],
+          ['Again c24', 2, 'answered'],
+        ],
+        `one request each, the second after the first: ${brief(requests)}`,
+      );
+      const said = (await history(fw, 'c24')).map((m) => `${m.role}: ${m.text}`);
+      assert.equal(said.length, 4, `the history: ${JSON.stringify(said)}`);
+      assert.deepEqual([said[0], said[2], said[3]], ['user: Hello c24', 'user: Again c24', `assistant: ${second}`]);
+      assert.match(said[1]!, /^assistant: Answered after/, 'the first answer');
+      assert.equal(await attempts(fw, sent.id), 1, 'attempts');
+    },
+  );
+}
+
+// 25.
+async function killedInSecondAsk(fw: Framework) {
+  await checkOf(
+    fw,
+    "[T-12, T-16, T-14] the service killed during the second of two asks (explicit ids), in its tool's call: the retry gets the first's stored answer without a model request, the second completes once",
+    async () => {
+      const turn = {
+        text: 'One c25',
+        requestId: 'one-c25',
+        again: 'First c25',
+        againId: 'two-c25',
+        seconds: SHORT,
+        toolSeconds: LONG,
+      };
+      const sent = await send(fw, 'c25', turn);
+      await calling(fw, 'c25');
+      await restartService(fw);
+      answerOf(await sent.reply, 'the turn');
+      // The new process's record: what the retry asked.
+      const requests = requestsOf(await asked(fw, 'c25'));
+      assert.deepEqual(
+        requests.filter((r) => r.how === 'answered').map((r) => r.text),
+        [`Napped ${LONG} s`],
+        `the retry answered only the tool's result: ${brief(requests)}`,
+      );
+      assert.ok(
+        requests.every((r) => r.text !== 'One c25' && r.text !== 'First c25'),
+        `neither message asked again: ${brief(requests)}`,
+      );
+      const calls = await callsOf(fw, 'c25');
+      assert.equal(calls.length, 1, `invocations of the callee: ${JSON.stringify(calls)}`);
+      const users = (await history(fw, 'c25')).filter((m) => m.role === 'user').map((m) => m.text);
+      assert.deepEqual(users, ['One c25', 'First c25'], 'each message stored once');
+    },
+  );
+}
+
+// 26. and 10.
+async function leftWithRequestIds(fw: Framework) {
+  await checkOf(
+    fw,
+    "[C-7, C-10, T-16] a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request",
+    async () => {
+      const turn = { text: 'First c26', requestId: 'first-c26', seconds: SHORT, toolSeconds: LONG, suspends: true };
+      const sent = await send(fw, 'c26', turn);
+      const call = await calling(fw, 'c26');
+      await until('the turn suspended', LONG * 1000, async () => (await invocation(sent.id))?.status === 'suspended');
+      await cancelPromptly(sent);
+      await ended(call.id, LONG * 1000 + 10_000, 'the callee to end');
+      const next = { text: 'Second c26', requestId: 'second-c26', seconds: SHORT };
+      answerOf(await (await send(fw, 'c26', next)).reply, 'the next message');
+      const requests = requestsOf(await asked(fw, 'c26'));
+      const answered = requests.filter((r) => r.how === 'answered');
+      assert.deepEqual(
+        answered.map((r) => [r.text, r.users]),
+        [
+          ['First c26', 1],
+          ['Second c26', 2],
+        ],
+        `the left run not asked again: ${brief(requests)}`,
+      );
+    },
+  );
+  await cancelledHistory(fw, 'c26', 'First c26', 'Second c26');
 }
 
 // 23.
@@ -800,10 +893,13 @@ async function checks(fw: Framework) {
   await oneKeyTwoCalls(fw);
   await cancelledAfterAnswer(fw);
   await twoAsks(fw);
+  await twoRequestIds(fw);
+  await leftWithRequestIds(fw);
   await agentChanged(fw);
   await killedInRequest(fw);
   await killedInCall(fw);
   await killedInWork(fw);
+  await killedInSecondAsk(fw);
 }
 
 // --- The run
