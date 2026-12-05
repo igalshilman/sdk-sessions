@@ -17,9 +17,10 @@ export const serve = (...services: Service[]) =>
   restate.serve({ services: served(services, process.env.RESTATE_SERVE_ONLY), port: Number(process.env.PORT ?? 9080) });
 
 /**
- * Connect out to Restate Cloud instead of listening: the SDK `connect`, with
- * the services as {@link served} lists them (the SDK would bind a remote
- * handle too).
+ * Connect out to a Restate server instead of listening: the SDK `connect`,
+ * with the services as {@link served} lists them (the SDK would bind a remote
+ * handle too). The server must accept deployments that connect out, and, as
+ * for every session object, serve the explicit recovery protocol.
  *
  *   restate.connect({ services: [notes, orders], name: 'notes-v1' });
  *

@@ -4,9 +4,11 @@
 // steps, so a step added later (a column, an index) runs on each key's
 // database when that key is next opened. A view applies missing steps only in
 // its session, which stores nothing, so a key never written reads as empty
-// tables. Libraries (@restatedev/agents) keep their tables in a named `Schema` and
-// apply it where they use it with `schema.ensure(ctx.db)`, or `ensureSchemas`
-// for several in one commit (from @restatedev/sessions/internal).
+// tables. A library can keep its tables in a named `Schema` and apply it where
+// it uses it with `schema.ensure(ctx.db)`, or `ensureSchemas` for several in
+// one commit (from @restatedev/sessions/internal). The pi integration of
+// @restatedev/agents uses none: pi-durable's storage runs its own migrations,
+// and the integration creates its one table in pi's commits.
 import { TerminalError } from '@restatedev/restate-sdk';
 import { Connection, type DatabaseReader, type DatabaseWriter, type ConnectionTransaction } from './database.ts';
 import { Link } from './link.ts';
