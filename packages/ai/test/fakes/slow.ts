@@ -70,7 +70,9 @@ export const attempted = (id: string, turn: Turn) => {
  * gives instead of the environment's defaults (SLOW_SECONDS and the rest);
  * `keepAlive: false` is NO_KEEPALIVE=1 (pi only), `fails` makes every
  * model request of the turn fail, after its seconds, with `FAILS`, and
- * `retryAfter` fails the invocation's first attempt (`attempted`).
+ * `retryAfter` fails the invocation's first attempt (`attempted`);
+ * `afterSeconds` makes the closure wait that long after `ask` answered, with
+ * no scope open, before it returns.
  */
 export interface Turn extends Napping {
   text: string;
@@ -80,6 +82,7 @@ export interface Turn extends Napping {
   keepAlive?: boolean;
   fails?: boolean;
   retryAfter?: number;
+  afterSeconds?: number;
 }
 
 /** `input` as a turn: a plain message takes every default. */

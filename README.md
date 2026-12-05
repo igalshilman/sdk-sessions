@@ -99,7 +99,7 @@ chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
 
 A tool decided per call can also be installed in the closure, in its `registry`.
 
-See [`@restatedev/ai`](packages/ai/README.md) for each framework,
+See [`@restatedev/ai`](packages/ai/README.md) for the integration,
 what makes it durable, and its limits, and
 [the examples](packages/examples/README.md).
 
@@ -116,8 +116,8 @@ its own README; the two published libraries have their unit tests in
   [`native/`](packages/sessions/native/README.md), whose README walks through
   [the layers](packages/sessions/native/README.md#inside-the-layers) from
   Restate's key/value state up to `ctx.db`.
-- [`packages/ai`](packages/ai/README.md): `@restatedev/ai`, an
-  integration per framework.
+- [`packages/ai`](packages/ai/README.md): `@restatedev/ai`, the pi
+  integration.
 - [`packages/template`](packages/template/README.md): the tutorial.
 - [`packages/examples`](packages/examples/README.md): small examples, each a
   single file you run with Node.
@@ -246,8 +246,7 @@ installs only the one for its machine. CI builds them for Linux (x64 and
 arm64, glibc 2.35 or later) and macOS on Apple silicon, and installs the
 packed packages on each
 ([`packages.yml`](.github/workflows/packages.yml)). `@restatedev/ai` lists
-each framework as an optional peer dependency, so a project installs only
-the frameworks it uses.
+pi's packages as peer dependencies, at the versions it was tested with.
 
 ```sh
 pnpm --filter @restatedev/sessions build:dist   # the addon as published: smaller and fully optimized (takes minutes)

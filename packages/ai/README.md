@@ -9,10 +9,10 @@ its own history.
 
 The guide to the integration, page by page, starts at [`docs/README.md`](../../docs/README.md).
 
-The entry is `@restatedev/ai/pi`. pi's packages are peer dependencies, so
-nothing is installed for you: install `@earendil-works/pi-durable` `~1.7.0`,
-`@earendil-works/pi-ai` `~1.7.0` and `@earendil-works/chord` `~1.7.0` beside
-`@restatedev/sessions`.
+The entry is `@restatedev/ai/pi`. pi's packages are peer dependencies:
+install `@earendil-works/pi-durable` `~1.7.0`, `@earendil-works/pi-ai`
+`~1.7.0` and `@earendil-works/chord` `~1.7.0` beside `@restatedev/sessions`,
+so that your code and the integration share them.
 
 A handler is not replayed: a retried attempt runs from its first line,
 against what the database holds. What the integration settles:

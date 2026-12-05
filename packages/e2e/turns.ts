@@ -687,6 +687,23 @@ async function cancelledBetweenAttempts(fw: Framework) {
   );
 }
 
+// 21.
+async function cancelledAfterAnswer(fw: Framework) {
+  await checkOf(
+    fw,
+    "[C-9] cancelled after the turn's answer was stored, no scope open: the cancellation is owed, nothing takes it, and the invocation answers",
+    async () => {
+      const sent = await send(fw, 'c21', { text: 'Hello c21', seconds: SHORT, afterSeconds: 2 });
+      await until('the answer stored', 10_000, async () =>
+        requestsOf(await asked(fw, 'c21')).find((a) => a.text === 'Hello c21' && a.how === 'answered'),
+      );
+      await admin(sent.id, 'cancel');
+      answerOf(await sent.reply, 'the turn');
+      assert.equal(await attempts(fw, sent.id), 1, 'attempts');
+    },
+  );
+}
+
 // 20.
 async function oneKeyTwoCalls(fw: Framework) {
   await checkOf(
@@ -719,6 +736,7 @@ async function checks(fw: Framework) {
   await modelFails(fw);
   await cancelledBetweenAttempts(fw);
   await oneKeyTwoCalls(fw);
+  await cancelledAfterAnswer(fw);
   await killedInRequest(fw);
   await killedInCall(fw);
   await killedInWork(fw);

@@ -137,6 +137,7 @@ export async function answer(
     fails = false,
     suspends = slowToolSuspends(),
     aroundSeconds,
+    afterSeconds,
   }: {
     seconds?: number;
     toolSeconds?: number;
@@ -145,6 +146,7 @@ export async function answer(
     keepAlive?: boolean;
     naps?: number;
     fails?: boolean;
+    afterSeconds?: number;
   } & Napping = {},
 ) {
   const context = BACKGROUND_CONTEXT;
@@ -153,9 +155,12 @@ export async function answer(
   const agent = { model: { provider: 'slow', modelId: 'slow' } };
   if (keepAlive) {
     // The models take this call's options (`seconds`, `naps`), so the factory is made here, not at module scope.
-    return withPi({ models, agent })(ctx, ({ ask, registry }) => {
+    return withPi({ models, agent })(ctx, async ({ ask, registry }) => {
       registry.install(extension);
-      return ask(message);
+      const answered = await ask(message);
+      // Outside any scope: a cancellation that comes now is owed, and nothing of the closure takes it.
+      if (afterSeconds !== undefined) await new Promise((resolve) => setTimeout(resolve, afterSeconds * 1000));
+      return answered;
     });
   }
   // Without keep-alive: `ask`'s turn, opened by hand without `keptModels` and `keptTools`.

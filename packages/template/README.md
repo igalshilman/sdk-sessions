@@ -74,8 +74,8 @@ Lesson 09 uses OpenAI's models, with your API key in `OPENAI_API_KEY`.
 - A request that fails keeps being retried after you move on, against
   whatever lesson serves port 9080 then. Cancel it in the UI if it gets in
   the way.
-- To start over with empty wallets, stop Restate and delete the
-  `restate-data` directory it created.
+- To start over with empty wallets, stop Restate and start it again: the
+  container keeps its data only while it runs (`docker run --rm`).
 
 ## Next
 
