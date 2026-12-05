@@ -88,8 +88,8 @@ your session object can call.
 
 `restate.serve(...services)` serves them, session objects and the SDK's
 alike, on `PORT` (9080 by default).
-`restate.connect` does the same for Restate Cloud, where the program
-connects out rather than being called in:
+`restate.connect` does the same where the program connects out to Restate
+rather than being called in:
 
 ```ts
 restate.connect({ services: [notes, orders], name: 'notes-v1' });
