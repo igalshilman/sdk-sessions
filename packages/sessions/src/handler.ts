@@ -57,9 +57,6 @@ export function goAway(): number {
   return attempts.length;
 }
 
-/** How many attempts this process is serving now. */
-export const serving = (): number => live.size;
-
 /**
  * Run one attempt of `definition`'s handler `name` over `stream`, and end its
  * response. A request of another protocol family or version is answered with
@@ -86,7 +83,6 @@ export async function serveSession(definition: { name: string }, name: string, s
   const driver = new AttemptDriver(vm, (chunk) => stream.write(chunk), {
     service: definition.name,
     handler: name,
-    shared: entry.view,
     explicitCancellation: entry.explicit,
     inactivityTimeoutMs: entry.inactivityTimeoutMs,
   });

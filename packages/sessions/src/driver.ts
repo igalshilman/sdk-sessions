@@ -155,8 +155,6 @@ interface Waiting {
 export interface AttemptOptions {
   service: string;
   handler: string;
-  /** A view: it reads beside the handlers and writes nothing. */
-  shared?: boolean;
   /** The handler stops its own work on the stop signal (see stop.ts). */
   explicitCancellation?: boolean;
   /**

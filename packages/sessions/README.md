@@ -754,10 +754,9 @@ in-memory copy of the object's state, through crashes and fencing.
   the types of `ctx.working`, `ctx.stoppable` and `ctx.suspendable`;
 - `AttemptDriver`, `Vm` and `AttemptShutDown`: an attempt driven on the
   explicit recovery VM, the VM, and the error an attempt Restate shut down
-  ends with; `CONTENT_TYPE`, `refusedStatus`, `explicitRecoveryProtocolRange`,
-  `manifestV6` and `goAway`: the protocol's content type and versions, the
-  415 of another protocol, the discovery manifest, and the end of a
-  process's attempts on a SIGTERM;
+  ends with; `CONTENT_TYPE`, `manifestV6` and `goAway`: the protocol's
+  content type, the discovery manifest, and the end of a process's attempts
+  on a SIGTERM;
 - `HEAD_KEY`: the state key of a database's head.
 
 It also has what a library that runs in the database can use: `Schema`

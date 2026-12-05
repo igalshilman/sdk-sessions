@@ -22,10 +22,9 @@ export { locateScopes, type Scope, Stop } from './stop.ts';
 export { Vm } from './vm.ts';
 export { served } from './serve.ts';
 export { configOf, contextOf, HEAD_KEY, invoke, openScope, withAttempt } from './object.ts';
-// The explicit recovery protocol: its content type and versions, the 415 of
-// another protocol, the discovery manifest this package serves, and the end
-// of the attempts a process serves when it goes away (endpoint.ts).
-export { refusedStatus, explicitRecoveryProtocolRange } from './vm.ts';
+// The explicit recovery protocol: its content type, the discovery manifest
+// this package serves, and the end of the attempts a process serves when it
+// goes away (endpoint.ts).
 export { goAway, CONTENT_TYPE } from './handler.ts';
 export { manifestV6 } from './endpoint.ts';
 // What the protocol adds beyond calls and sends, for libraries (provisional).
