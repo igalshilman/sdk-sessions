@@ -63,7 +63,7 @@ the first database open. Keep twice `RESTATE_SESSIONS_HEARTBEAT` below Restate's
 ## Where the data lives
 
 - A key's database is stored in the object's Restate state, under keys that start with `v22/`. The handlers have no
-  other state. Restate's UI hides these entries from the journal view.
+  other state.
 - A commit writes the pages it changed as an entry of a tail, then the head that points to it, and waits for Restate to
   acknowledge the head's write. Now and then a commit folds the tail into a checkpoint, whose packs never change.
 - An invocation starts with only the database's head preloaded; a read that misses the page cache fetches the pages

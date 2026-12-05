@@ -4,7 +4,13 @@ This page shows how to run a pi-durable agent on a session object with `withPi`:
 history, and its tools. It also says what a crash, a retry and a
 cancellation do to a pi turn. The code on this page is one file you can run,
 [`packages/examples/docs/pi-teller.ts`](../../packages/examples/docs/pi-teller.ts);
-its top comment has the commands, a `curl` for each handler included.
+its top comment has the commands. Once it runs and is registered:
+
+```sh
+curl localhost:8080/pi_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
+curl localhost:8080/pi_teller/alice/history
+curl localhost:8080/books/main/moves    # the transfer, recorded once
+```
 
 ## Install
 

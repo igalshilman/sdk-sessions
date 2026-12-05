@@ -81,7 +81,7 @@ maps errors of your choice to terminal ones. Neither kind of error undoes what t
 | `ctx.db`                       | Runs again, against the database as committed.                                                                                                                                         |
 | `ctx.rpc`                      | Makes a new call. With an idempotency key, reaches the invocation the earlier call started, and gets its result.                                                                       |
 | `ctx.send`                     | Sends again. With an idempotency key, Restate drops the repeat.                                                                                                                        |
-| `tx.send`                      | A committed transaction's sends are not made again. A retry that runs the transaction again records new sends: check for the work first ([the outbox](calls-and-sends.md#on-a-retry)). |
+| `tx.send`                      | A committed transaction's sends are not made again. A retry that runs the transaction again records new sends: check for the work first ([on a retry](calls-and-sends.md#on-a-retry)). |
 | `ctx.working`, `ctx.stoppable` | Run their work again.                                                                                                                                                                  |
 
 Restate keeps an idempotency key for the target's idempotency retention, one day by default. A retry after that makes

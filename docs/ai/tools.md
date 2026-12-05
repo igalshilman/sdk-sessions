@@ -121,12 +121,8 @@ calls: a cancellation rejects and cancels the pending ones
 pi answers a tool whose `execute` throws with an error result, and the run
 goes on: the model sees the result, marked as an error, with the error's
 message as its text, and answers. A `TerminalError` is no exception: it does
-not end the turn or the invocation, and Restate never sees it. For a tool
-whose failure the model should see, throw, or return a result with
-`isError: true` and the text you choose. For a failure that must end the
-turn, return the tool's result and decide in the closure after `ask`; a
-cancellation is the other way to end a turn
-([turns](turns.md#how-a-turn-ends)).
+not end the turn or the invocation, and Restate never sees it. A tool may
+also return a result with `isError: true` and the text it chooses.
 
 In short:
 

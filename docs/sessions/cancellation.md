@@ -80,7 +80,7 @@ flowchart TD
 
 - A cancellation still owed when the attempt ends is dropped. The next attempt learns of it before the function starts,
   and starts with it owed: its first `ctx.db` call or `ctx.rpc` fails with it.
-- That next attempt's own opening of the database (and the sends a crash left in the outbox) is not failed.
+- That next attempt's own opening of the database is not failed.
 - Once Restate shut the attempt down, an owed cancellation is not delivered in it: a `ctx.rpc` rejects with the
   attempt's end, and so do the database calls (known limit: the first call on the closed database rejects with a plain
   `Error`, "the database is closed", not `AttemptShutDown`).

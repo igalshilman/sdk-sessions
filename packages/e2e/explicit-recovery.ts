@@ -46,8 +46,8 @@ const probe = restate.sessionObject({
       return row!.n;
     },
     /**
-     * Two calls awaited at once. This is what the selector existed to allow:
-     * the SDK's own loop lets one promise wait on Restate at a time, so two
+     * Two calls awaited at once. The SDK's own loop, which journaled
+     * handlers run on, lets one promise wait on Restate at a time: there two
      * of these would fail the attempt with `awaitNext already pending`.
      * (Two `ctx.db` reads would not do: the database runs its calls one at a
      * time, so they never wait on Restate together.)
@@ -204,7 +204,7 @@ check(
   groups.length > 0 && groups.every((e) => e.name === 'commit') && !actions.some((e) => e.kind === 'SetState'),
 );
 
-// 3. Two reads of Restate awaited at once, which the selector existed to allow.
+// 3. Two reads of Restate awaited at once.
 const both = await call('Recovery/k1/both', null);
 check('two calls awaited at once both answer', both.text === '"ab"', both.text);
 

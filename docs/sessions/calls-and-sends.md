@@ -55,16 +55,13 @@ async function expire(ctx: restate.SessionContext) {
 - **`ctx.rpc`** makes the call again on every attempt that reaches it. The package makes up no idempotency key. With
   one, the call reaches the invocation the first call started, whatever its input, and gets its result.
 - **`ctx.send`** is made at once, on every attempt that reaches it. With an idempotency key, Restate drops the repeat.
-- **`tx.send`** is stored in the transaction's commit, in a record called `outbox`, and made right after the commit's
-  write. A second commit empties the outbox before `transaction()` resolves. If the attempt ends between the two, the
-  next exclusive attempt makes the sends left in the outbox when it starts, with the same keys. So every send of a
-  committed transaction is made once, and the sends of one that rolled back are never made.
-- Each `tx.send` has the idempotency key `transaction/<random id>/<index>`, unless you give it one. The random id is
-  new for every transaction. A retry that runs the transaction again records new sends: check for the work first, as
-  `place` does.
-- An attempt that ends between the two commits sees `transaction()` reject, although the transaction committed.
-- Known limit: a delayed `tx.send` made again after a crash waits for what remains of its delay counted from the end
-  of the transaction's body; the send its commit made counts from the commit.
+- **`tx.send`** rides the transaction's commit: the commit is one atomic group, its rows and then its sends, which
+  Restate applies whole or not at all. So the sends of a committed transaction are made once per commit, and those of
+  one that rolled back are never made; nothing is left to send after a crash.
+- A retry that runs the transaction again commits again, with its sends: check for the work first, as `place` does.
+  A send keeps the idempotency key you give it, and gets none of the package's.
+- A transaction that writes nothing sends in a group of its own, so a retry that reaches it sends again.
+- A delayed `tx.send` counts its delay from the commit.
 - After the attempt ended, `ctx.send` is dropped and `ctx.rpc` rejects.
 
 ## Idempotency keys
@@ -96,7 +93,7 @@ async function expire(ctx: restate.SessionContext) {
 - [S-29](../semantics.md#calls-and-sends-across-attempts): `ctx.rpc` passes the key unchanged, and makes none up.
 - [S-30](../semantics.md#calls-and-sends-across-attempts): `ctx.send` is made at once, and dropped after the attempt.
 - [S-31](../semantics.md#calls-and-sends-across-attempts), [S-32](../semantics.md#calls-and-sends-across-attempts):
-  the outbox; the delayed send after a crash is a known limit.
+  a transaction's sends ride its commit.
 - [S-13](../semantics.md#keep-alive): after the attempt's end, `ctx.rpc` rejects and `ctx.send` is dropped.
 - [A-9](../semantics.md#restate), [A-11](../semantics.md#restate),
   [A-45](../semantics.md#further-framework-and-storage-assumptions): keys and their retention, commands stored in
