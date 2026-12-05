@@ -217,10 +217,11 @@ an interval while a scope is open, whatever the attempt waits for, and the
 silence never reaches twice the interval.
 
 The interval is a third of the handler's `inactivityTimeout`, else of its
-object's, else of a minute (20 000 ms), worked out once per attempt;
-`RESTATE_SESSIONS_HEARTBEAT`, in milliseconds, overrides it. A timeout the SDK
-does not see (`RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT`, the admin API,
-the endpoint's default service options) needs the override.
+object's, else of the endpoint's default service options', else of a minute
+(20 000 ms), worked out once per attempt; `RESTATE_SESSIONS_HEARTBEAT`, in
+milliseconds, overrides it. A timeout the SDK does not see
+(`RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT`, the admin API) needs the
+override.
 `e2e/explicit-recovery.ts` runs with a 3-second timeout and a 750 ms interval;
 `e2e/test/semantics.test.ts` declares the server's 3 seconds on its object.
 

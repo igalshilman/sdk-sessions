@@ -162,8 +162,15 @@ function proxy(call: (method: string, input: unknown) => unknown): never {
   ) as never;
 }
 
-/** `ctx.rpc` over `call`. */
-export function rpcOf(call: (call: restate.GenericCall<unknown, unknown>) => Promise<unknown>): Rpc {
+/**
+ * `ctx.rpc` over `call`. A typed client's call to a handler whose definition
+ * declares no serde uses `fallback`, as the SDK's clients use the calling
+ * handler's `serde` option; a literal target is JSON unless it gives serdes.
+ */
+export function rpcOf(
+  call: (call: restate.GenericCall<unknown, unknown>) => Promise<unknown>,
+  fallback: Serde<unknown> = serde.json,
+): Rpc {
   return (...args: unknown[]) => {
     if (isLiteral(args[0])) {
       const { service, key, handler, input, inputSerde, outputSerde, idempotencyKey, headers } = args[0] as Target &
@@ -186,8 +193,8 @@ export function rpcOf(call: (call: restate.GenericCall<unknown, unknown>) => Pro
         method,
         key,
         parameter: input,
-        inputSerde: def._handlers?.[method]?._inputSerde ?? serde.json,
-        outputSerde: def._handlers?.[method]?._outputSerde ?? serde.json,
+        inputSerde: def._handlers?.[method]?._inputSerde ?? fallback,
+        outputSerde: def._handlers?.[method]?._outputSerde ?? fallback,
         idempotencyKey: options.idempotencyKey,
         headers: options.headers,
       }),
@@ -195,8 +202,11 @@ export function rpcOf(call: (call: restate.GenericCall<unknown, unknown>) => Pro
   };
 }
 
-/** A send over `send`: `ctx.send` sends immediately, `tx.send` records it for the commit. */
-export function sendOf(send: (send: restate.GenericSend<unknown>) => void): Send {
+/** A send over `send`: `ctx.send` sends immediately, `tx.send` records it for the commit. `fallback`: see {@link rpcOf}. */
+export function sendOf(
+  send: (send: restate.GenericSend<unknown>) => void,
+  fallback: Serde<unknown> = serde.json,
+): Send {
   return ((...args: unknown[]) => {
     if (isLiteral(args[0])) {
       const { service, key, handler, input, inputSerde, idempotencyKey, headers, delay } = args[0] as Target &
@@ -220,7 +230,7 @@ export function sendOf(send: (send: restate.GenericSend<unknown>) => void): Send
         method,
         key,
         parameter: input,
-        inputSerde: def._handlers?.[method]?._inputSerde ?? serde.json,
+        inputSerde: def._handlers?.[method]?._inputSerde ?? fallback,
         idempotencyKey: options.idempotencyKey,
         headers: options.headers,
         delay: options.delay,

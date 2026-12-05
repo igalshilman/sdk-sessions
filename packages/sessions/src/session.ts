@@ -51,6 +51,8 @@ export interface Transaction extends DatabaseWriter {
 /** What a session object gives its attempts. */
 export interface ObjectConfig {
   readonly schema?: Schema;
+  /** The serde of a typed client's `tx.send` to a handler that declares none: the `serde` option, JSON by default. */
+  readonly serde?: restate.Serde<unknown>;
 }
 
 /**
@@ -262,10 +264,14 @@ export function database(db: Database, name: string): Database {
 class Sends {
   private readonly sends: PendingSend[] = [];
   private open = true;
-  readonly send: Send = sendOf((send) => {
-    if (!this.open) throw new TerminalError('the transaction has ended: send from inside its body');
-    this.sends.push(pendingSend(send));
-  });
+  readonly send: Send;
+
+  constructor(fallback?: restate.Serde<unknown>) {
+    this.send = sendOf((send) => {
+      if (!this.open) throw new TerminalError('the transaction has ended: send from inside its body');
+      this.sends.push(pendingSend(send));
+    }, fallback);
+  }
 
   /** The body ended: the transaction's sends. */
   close(): PendingSend[] {
@@ -413,7 +419,7 @@ export class Attempt {
   private async transaction<T>(body: (tx: Transaction) => Promise<T>): Promise<T> {
     return this.call((db) =>
       db.transaction(async (handle) => {
-        const sends = this.sends ? new Sends() : undefined;
+        const sends = this.sends ? new Sends(this.config.serde) : undefined;
         const tx: Transaction = { ...forBody(handle), send: sends?.send ?? refusedSend };
         let made: PendingSend[] = [];
         let result: T;

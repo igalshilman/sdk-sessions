@@ -62,8 +62,13 @@ export function goAway(): number {
  * response. A request of another protocol family or version is answered with
  * the status the VM refuses it with (415), and nothing runs.
  */
-export async function serveSession(definition: { name: string }, name: string, stream: Stream): Promise<void> {
-  const entry = handlerEntry(definition, name);
+export async function serveSession(
+  definition: { name: string },
+  name: string,
+  stream: Stream,
+  defaults: restate.DefaultServiceOptions = {},
+): Promise<void> {
+  const entry = handlerEntry(definition, name, defaults);
   if (entry === undefined) throw new Error(`${definition.name}/${name} is no handler or view of a session object`);
 
   let vm: Vm;
@@ -133,20 +138,27 @@ export async function serveSession(definition: { name: string }, name: string, s
     // either: a terminal failure ends the invocation, where a retryable one
     // would have Restate send the same bytes forever. The SDK's own handler
     // does the same for input its journal codec cannot decode.
-    let input: unknown;
-    try {
-      input = entry.inputSerde.deserialize(driver.body);
-    } catch (error) {
-      throw new restate.TerminalError(`failed to deserialize the input: ${(error as Error).message}`, {
-        errorCode: 400,
-      });
-    }
     const request = driver.request(new Map(Object.entries(stream.headers)));
-    const output = await invoke(definition, name, hostOf(driver, request, vm), input);
+    let output: Uint8Array | undefined;
+    // The hooks' handler interceptors wrap all of it, as the SDK's do.
+    await intercepted(
+      entry.hooks,
+      request,
+    )(async () => {
+      let input: unknown;
+      try {
+        input = entry.inputSerde.deserialize(driver.body);
+      } catch (error) {
+        throw new restate.TerminalError(`failed to deserialize the input: ${(error as Error).message}`, {
+          errorCode: 400,
+        });
+      }
+      output = entry.outputSerde.serialize(await invoke(definition, name, hostOf(driver, request, vm), input, entry));
+    });
     // A cancellation that arrived while the handler ran is still cancelling
     // its calls: they go out before the attempt ends, or not at all.
     await driver.cancellingCalls;
-    driver.endSuccess(entry.outputSerde.serialize(output));
+    driver.endSuccess(output!);
   } catch (error) {
     await driver.cancellingCalls;
     endWith(driver, error, entry.asTerminalError);
@@ -171,26 +183,64 @@ export async function serveSession(definition: { name: string }, name: string, s
   }
 }
 
-/** End the attempt the way `error` says to. */
-function endWith(driver: AttemptDriver, error: unknown, asTerminalError?: (error: unknown) => Error | undefined): void {
+/** What the SDK's hook context carries for its own instrumentation: whether the invocation is past replay. */
+const IS_PROCESSING = Symbol.for('@restatedev/restate-sdk/hooks.isProcessing');
+
+/**
+ * Run an attempt inside the `handler` interceptors of `hooks`, the first
+ * outermost, as the SDK does (`startUserHandler`, `composeInterceptors`):
+ * each provider is called once per attempt with the request. An interceptor
+ * and its `next()` reject with what ended the attempt once it ends (a
+ * shutdown, say), so that none waits on a function that may never return,
+ * as the SDK's `raceWithAttemptEnd` does. A session object's context has no
+ * `ctx.run`, so a `run` interceptor is never called, and an attempt is never
+ * a replay.
+ */
+function intercepted(
+  hooks: readonly restate.HooksProvider[],
+  request: SessionRequest,
+): (run: () => Promise<void>) => Promise<void> {
+  const interceptors = hooks.flatMap((provider) => {
+    const context = { request };
+    Object.defineProperty(context, IS_PROCESSING, { value: () => true, enumerable: false });
+    const handler = provider(context).interceptor?.handler;
+    return handler === undefined ? [] : [handler];
+  });
+  if (interceptors.length === 0) return (run) => run();
+  const signal = request.attemptCompletedSignal;
+  const ended = new Promise<never>((_, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+  ended.catch(() => {});
+  const racing = (promise: Promise<void>) => Promise.race([promise, ended]);
+  return (run) =>
+    interceptors.reduceRight<() => Promise<void>>(
+      (next, interceptor) => () => racing(interceptor(() => racing(next()))),
+      run,
+    )();
+}
+
+/**
+ * End the attempt the way `error` says to. The `asTerminalError` option
+ * applies as the SDK applies it (`ensureError`, `notifyError`): what it
+ * returns takes the error's place, and ends the invocation if it is a
+ * `TerminalError`; anything else fails the attempt, and Restate retries it.
+ */
+function endWith(
+  driver: AttemptDriver,
+  error: unknown,
+  asTerminalError?: (error: unknown) => restate.TerminalError | undefined,
+): void {
   if (error instanceof AttemptShutDown) return; // the attempt is over; nothing more is sent
-  // The `asTerminalError` handler option, applied as the SDK does.
-  if (asTerminalError !== undefined && !(error instanceof restate.TerminalError)) {
-    const terminal = asTerminalError(error);
-    if (terminal !== undefined) {
-      driver.endFailure(
-        terminal instanceof restate.TerminalError ? terminal : new restate.TerminalError(terminal.message),
-      );
-      return;
-    }
-  }
-  if (error instanceof restate.TerminalError) {
-    driver.endFailure(error);
+  if (error instanceof AttemptFailed) return; // the VM wrote why
+  const mapped = error instanceof restate.TerminalError ? error : asTerminalError?.(error) || error;
+  if (mapped instanceof restate.TerminalError) {
+    driver.endFailure(mapped);
     return;
   }
-  if (error instanceof AttemptFailed) return; // the VM wrote why
-  const { retryAfter } = error as { retryAfter?: number | Duration };
-  const thrown = error instanceof Error ? error : new Error(String(error));
+  const { retryAfter } = mapped as { retryAfter?: number | Duration };
+  const thrown = mapped instanceof Error ? mapped : new Error(String(mapped));
   // The VM takes a whole number of milliseconds.
   driver.fail(
     thrown.message,

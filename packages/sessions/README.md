@@ -66,12 +66,20 @@ sit next to your regular services, virtual objects and workflows.
 
 A name is either a handler or a view, not both. Each one is a function, or
 `{ handler, ...options }` with the SDK's usual handler options (`input`,
-`output`, `description`, `ingressPrivate`, …). You only annotate the input;
-`ctx` is inferred. `description`, `options` and `metadata` work as on any
-virtual object, but for the state options: a session object starts an
-invocation with only its database's head preloaded, and hides the
-database's state operations in Restate's UI. Passing `state` or
-`enableLazyState` in `options` throws an `Error` when the object is defined.
+`output`, `serde`, `asTerminalError`, `explicitCancellation`, `hooks`,
+`description`, `ingressPrivate`, …). You only annotate the input; `ctx` is
+inferred. `description`, `options` and `metadata` work as on any virtual
+object, and each option resolves as the SDK resolves it: the handler's own,
+else its object's `options`, else the endpoint's default service options. A
+hook's `handler` interceptor wraps each attempt; a session object's context
+has no `ctx.run`, so a `run` interceptor is never called. Three options are
+refused: a session object starts an invocation with only its database's head
+preloaded, and hides the database's state operations in Restate's UI, so it
+sets `state` and `enableLazyState` itself; and its attempts are never
+replayed, so `onJournalMismatchErrors` has nothing to act on. Any of them in
+a handler's options or in `options` throws an `Error` when the object is
+defined, and in the endpoint's default service options when the endpoint
+serves it.
 
 SDK handlers (`restate.handlers.*`) aren't accepted. Journaled work belongs
 in a regular `restate.object`, `restate.service` or `restate.workflow`, which
@@ -691,11 +699,11 @@ storage in the session's database.
   ([long work outside Restate](#long-work-outside-restate)) and the
   database's own calls keep an attempt alive: it sends a heartbeat whenever
   it has been silent for a third of the inactivity timeout that the handler,
-  or else its object, sets in its options (a minute when neither does).
+  else its object, else the endpoint's default service options set (a
+  minute when none does).
   `RESTATE_SESSIONS_HEARTBEAT`, in milliseconds, overrides the interval. A
-  timeout set only on the server, through the admin API, or in the
-  endpoint's default service options is not seen by the SDK: a deployment
-  that shortens it there must shorten the interval with it.
+  timeout set only on the server or through the admin API is not seen by the
+  SDK: a deployment that shortens it there must shorten the interval with it.
 - **One round trip per commit.** Every commit waits for Restate to apply its
   atomic group, a round trip to the runtime. Statements that commit one by
   one pay it each time, so group them in a transaction.

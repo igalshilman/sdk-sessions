@@ -27,14 +27,23 @@ type Bindable = Parameters<ReturnType<typeof restate.endpoint>['bind']>[0];
 
 /**
  * Serves `services` on an HTTP/2 server of this process and registers it, at
- * `prefix` if given. Returns the server's port and a way to close it.
+ * `prefix` if given, with the endpoint's default service options `defaults`
+ * and its logger `logger` if given. Returns the server's port and a way to
+ * close it.
  */
 export async function serve(
   services: Bindable[],
-  options: { prefix?: string; identityKey?: string } = {},
+  options: {
+    prefix?: string;
+    identityKey?: string;
+    defaults?: restate.DefaultServiceOptions;
+    logger?: restate.LoggerTransport;
+  } = {},
 ): Promise<{ port: number; uri: string; close: () => Promise<void> }> {
   let endpoint = restate.endpoint();
   if (options.identityKey !== undefined) endpoint = endpoint.withIdentityV1(options.identityKey);
+  if (options.defaults !== undefined) endpoint = endpoint.defaultServiceOptions(options.defaults);
+  if (options.logger !== undefined) endpoint = endpoint.setLogger(options.logger);
   for (const s of services) endpoint = endpoint.bind(s);
   // A deployment registered at a prefix is called at `<prefix>/invoke/…`,
   // `<prefix>/discover`: the endpoint is not told of the prefix, it finds it.

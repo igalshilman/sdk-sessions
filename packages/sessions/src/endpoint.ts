@@ -29,7 +29,7 @@ import type { Http2ServerRequest, Http2ServerResponse } from 'node:http2';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as restate from '@restatedev/restate-sdk';
 import { goAway, serveSession, type Stream } from './handler.ts';
-import { isSessionObject, PROTOCOL_FAMILY } from './object.ts';
+import { isSessionObject, PROTOCOL_FAMILY, refuseOptions } from './object.ts';
 import { explicitRecoveryProtocolRange, Identity, type VmHeader } from './vm.ts';
 
 /** Marks the prototype this package has already wrapped. */
@@ -40,6 +40,7 @@ interface Endpoint {
   builder: {
     serviceDefinitions: Map<string, object>;
     keySet: string[];
+    defaultServiceOptions: restate.DefaultServiceOptions;
     journalValueCodecProvider?: unknown;
     build(): { discoveryMetadata: Manifest };
   };
@@ -70,6 +71,8 @@ function refuseWhatTheVmCannotServe(endpoint: Endpoint, sessions: Map<string, un
         'their attempts are never replayed, and nothing of theirs is journaled to encode',
     );
   }
+  // Every service's options start from these, a session object's too.
+  refuseOptions("@restatedev/sessions: the endpoint's default service options", endpoint.builder.defaultServiceOptions);
 }
 
 /** The request's headers, as the verifier takes them. */
@@ -246,7 +249,6 @@ function routing(
   bidirectional: (request: { httpVersionMajor?: number }) => boolean,
 ): (request: Http2ServerRequest | IncomingMessage, response: Http2ServerResponse | ServerResponse) => void {
   const sessions = sessionsOf(endpoint);
-  refuseWhatTheVmCannotServe(endpoint, sessions);
   if (sessions.size > 0) watchSigterm();
   // The SDK verifies a request's signature in the handler this routes ahead
   // of, so a request served here is verified here instead. Every `connect`
@@ -288,6 +290,7 @@ function routing(
       definition,
       route.handler,
       streamOf(request as Http2ServerRequest, response as Http2ServerResponse),
+      endpoint.builder.defaultServiceOptions,
     ).catch((error: unknown) => {
       // The attempt could not be served at all: the VM wrote nothing.
       if (!response.headersSent) (response as Http2ServerResponse).writeHead(500, { 'content-type': 'text/plain' });
@@ -323,6 +326,8 @@ export function patchEndpoint(): void {
   ) => {
     const original = prototype[method] as Endpoint['handler'];
     prototype[method] = function (this: Endpoint, options?: { bidirectional?: boolean }) {
+      // Before the SDK builds the endpoint, which would refuse some of it in its own words.
+      refuseWhatTheVmCannotServe(this, sessionsOf(this));
       const sdk = original.call(this, options);
       return routing(this, sdk, (request) => mode(options?.bidirectional, request)) as never;
     };

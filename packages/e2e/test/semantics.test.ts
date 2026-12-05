@@ -587,14 +587,12 @@ describe.skipIf(skip)('the semantics of a session handler, against a Restate ser
       expect(second.scheduled_at - failedAt).toBeLessThan(RETRY_S * 1000 + 1000);
     });
 
-    it('[S-33] asTerminalError maps an error it names to the TerminalError it returns, a plain Error it returns to a TerminalError of 500, and leaves the rest retryable', async () => {
+    it('[S-33] asTerminalError maps an error it names to the TerminalError it returns; a plain Error it returns is retried, as the rest, as the SDK does', async () => {
       const mapped = await call('Sem/x4/mapped', 'mapped');
       expect(mapped.status).toBe(422);
       expect(mapped.text).toContain('mapped');
-      const plain = await call('Sem/x7/mapped', 'plain');
-      expect(plain.status).toBe(500);
-      expect(plain.text).toContain('plain');
-      expect(await outcomes(await idOf('x7', 'mapped'))).toHaveLength(1);
+      expect((await call('Sem/x7/mapped', 'plain')).body).toBe(2);
+      expect(await outcomes(await idOf('x7', 'mapped'))).toHaveLength(2);
       expect((await call('Sem/x8/mapped', 'other')).body).toBe(2);
     });
 

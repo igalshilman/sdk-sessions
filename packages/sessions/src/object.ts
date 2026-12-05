@@ -189,35 +189,62 @@ interface ObjectState {
 interface HandlerEntry {
   fn: Fn<never>;
   view: boolean;
-  explicit: boolean;
-  /** JSON unless the entry options set serdes. */
-  inputSerde: Serde<unknown>;
-  outputSerde: Serde<unknown>;
-  /** The handler option: which errors end the invocation instead of being retried. */
-  asTerminalError?: (error: unknown) => Error | undefined;
-  /** Restate's inactivity timeout, in milliseconds, as the handler or else its object sets it. */
-  inactivityTimeoutMs?: number;
+  /** The entry's own SDK options (`{ handler, ...options }`), and its object's. */
+  options: HandlerOptions;
+  objectOptions: restate.ObjectOptions | undefined;
   object: ObjectState;
 }
 
-/** What {@link serveSession} needs to run entry `name`, if `definition` is a session object. */
+/**
+ * What an attempt of an entry runs with: its options resolved as the SDK
+ * resolves a handler's (`createExecutionOptions`, `registerHandlerIO` and
+ * discovery in the SDK's `endpoint/components.js`), the handler's own first,
+ * then its object's, then the endpoint's default service options.
+ */
+export interface ResolvedEntry {
+  view: boolean;
+  /** `explicitCancellation`. */
+  explicit: boolean;
+  /** `serde`: what `input` and `output` default to, and the typed clients' calls and sends. */
+  defaultSerde: Serde<unknown>;
+  inputSerde: Serde<unknown>;
+  outputSerde: Serde<unknown>;
+  /** Which errors end the invocation instead of being retried. */
+  asTerminalError?: (error: unknown) => restate.TerminalError | undefined;
+  /** The object's hooks, then the handler's. */
+  hooks: readonly restate.HooksProvider[];
+  /** Restate's inactivity timeout, in milliseconds, as the handler, else its object, else the endpoint's defaults set it. */
+  inactivityTimeoutMs?: number;
+}
+
+/**
+ * What {@link serveSession} needs to run entry `name`, if `definition` is a
+ * session object, on an endpoint whose default service options are
+ * `defaults`.
+ */
 export function handlerEntry(
   definition: object,
   name: string,
-):
-  | {
-      view: boolean;
-      explicit: boolean;
-      inputSerde: Serde<unknown>;
-      outputSerde: Serde<unknown>;
-      asTerminalError?: (error: unknown) => Error | undefined;
-      inactivityTimeoutMs?: number;
-    }
-  | undefined {
+  defaults: restate.DefaultServiceOptions = {},
+): ResolvedEntry | undefined {
   const entry = OBJECT.of(definition)?.entries.get(name);
-  if (entry === undefined) return undefined;
-  const { view, explicit, inputSerde, outputSerde, asTerminalError, inactivityTimeoutMs } = entry;
-  return { view, explicit, inputSerde, outputSerde, asTerminalError, inactivityTimeoutMs };
+  return entry === undefined ? undefined : resolved(entry, defaults);
+}
+
+function resolved({ view, options: h, objectOptions }: HandlerEntry, defaults: restate.DefaultServiceOptions) {
+  const o: restate.ObjectOptions = { ...defaults, ...objectOptions };
+  const defaultSerde = (h.serde ?? o.serde ?? restate.serde.json) as Serde<unknown>;
+  const asTerminalError = h.asTerminalError ?? o.asTerminalError;
+  return {
+    view,
+    explicit: (h.explicitCancellation ?? o.explicitCancellation) === true,
+    defaultSerde,
+    inputSerde: (h.input as Serde<unknown> | undefined) ?? defaultSerde,
+    outputSerde: (h.output as Serde<unknown> | undefined) ?? defaultSerde,
+    ...(asTerminalError !== undefined ? { asTerminalError } : {}),
+    hooks: [...(o.hooks ?? []), ...(h.hooks ?? [])],
+    inactivityTimeoutMs: timeoutMs(h.inactivityTimeout ?? o.inactivityTimeout),
+  } satisfies ResolvedEntry;
 }
 
 export const isSessionObject = (definition: object): boolean => OBJECT.of(definition) !== undefined;
@@ -238,16 +265,22 @@ function readerOf(db: Database): DatabaseReader {
   return Object.freeze(ensure ? ensuring(reader, ensure) : reader);
 }
 
+/** What {@link contextOf} takes beside its host and database. */
+interface ContextOptions {
+  /** The serde of a typed client's calls and sends to a handler that declares none: the `serde` option, JSON by default. */
+  serde?: Serde<unknown>;
+}
+
 /** The context of a handler (or, with `view`, of a view) over `host`. Tests use it too. */
-export function contextOf(host: AttemptHost, db: Database, options: { view: true }): ViewContext;
-export function contextOf(host: AttemptHost, db: Database, options?: { view?: false }): SessionContext;
+export function contextOf(host: AttemptHost, db: Database, options: { view: true } & ContextOptions): ViewContext;
+export function contextOf(host: AttemptHost, db: Database, options?: { view?: false } & ContextOptions): SessionContext;
 export function contextOf(
   host: AttemptHost,
   db: Database,
-  { view = false }: { view?: boolean } = {},
+  { view = false, serde }: { view?: boolean } & ContextOptions = {},
 ): SessionContext | ViewContext {
   const { key, request, stop } = host;
-  const rpc = rpcOf((call) => host.call(call));
+  const rpc = rpcOf((call) => host.call(call), serde);
   // An id that is not one throws a TerminalError (400): the VM checks it as Restate parses it.
   const cancel: Cancel = (invocationId) => host.cancel(invocationId);
   if (view) return Object.freeze(HOST.on({ key, request, db: readerOf(db), rpc, cancel }, host));
@@ -256,7 +289,7 @@ export function contextOf(
     request,
     db,
     rpc,
-    send: sendOf((send) => host.send(send)),
+    send: sendOf((send) => host.send(send), serde),
     cancel,
     working: (fn) => stop.working(fn),
     stoppable: (fn) => stop.stoppable(fn),
@@ -299,10 +332,12 @@ export async function withAttempt<T>(
   return session.end({ value });
 }
 
-function attempt({ fn, view, object }: HandlerEntry, host: AttemptHost, input: unknown): Promise<unknown> {
-  const session = new Attempt(host, view, object.config);
+function attempt(entry: HandlerEntry, host: AttemptHost, input: unknown, run: ResolvedEntry): Promise<unknown> {
+  const { fn, view, object } = entry;
+  const { defaultSerde: serde } = run;
+  const session = new Attempt(host, view, { ...object.config, serde });
   session.openNow();
-  const context = view ? contextOf(host, session.db, { view: true }) : contextOf(host, session.db);
+  const context = view ? contextOf(host, session.db, { view: true, serde }) : contextOf(host, session.db, { serde });
   return withAttempt(async () => fn(context as never, input), session, host.stop);
 }
 
@@ -322,11 +357,21 @@ function wrap(objectName: string, name: string) {
   };
 }
 
-/** Run entry `name` of `definition` for one attempt over `host`: from handler.ts, or from a test. */
-export function invoke(definition: { name: string }, name: string, host: AttemptHost, input?: unknown) {
+/**
+ * Run entry `name` of `definition` for one attempt over `host`: from
+ * handler.ts, with its options as {@link handlerEntry} resolved them on the
+ * endpoint, or from a test.
+ */
+export function invoke(
+  definition: { name: string },
+  name: string,
+  host: AttemptHost,
+  input?: unknown,
+  run?: ResolvedEntry,
+) {
   const entry = OBJECT.of(definition)?.entries.get(name);
   if (entry === undefined) throw new Error(`${definition.name}.${name} is no handler or view of a session object`);
-  return attempt(entry, host, input);
+  return attempt(entry, host, input, run ?? resolved(entry, {}));
 }
 
 const isSdkHandler = (value: object) => Object.getOwnPropertySymbols(value).some((s) => s.description === 'Handler');
@@ -335,13 +380,32 @@ const isSdkHandler = (value: object) => Object.getOwnPropertySymbols(value).some
 const timeoutMs = (timeout: Duration | number | undefined) =>
   timeout === undefined ? undefined : millisOrDurationToMillis(timeout);
 
+/**
+ * The SDK options a session object refuses, where `options` sets them: the
+ * state options, which it sets itself (the database owns the state), and
+ * `onJournalMismatchErrors`, which has nothing to act on (an attempt is never
+ * replayed, so no journal mismatches).
+ */
+export function refuseOptions(where: string, options: object | undefined): void {
+  if (options === undefined) return;
+  if ('state' in options || 'enableLazyState' in options) {
+    throw new Error(`${where}: a session object sets its state options itself: leave out state and enableLazyState`);
+  }
+  if ('onJournalMismatchErrors' in options) {
+    throw new Error(
+      `${where}: onJournalMismatchErrors is not supported for session objects: their attempts are never replayed, ` +
+        'so there is no journal to mismatch',
+    );
+  }
+}
+
 function handlerOf(
   objectName: string,
   name: string,
   entry: unknown,
   view: boolean,
   object: ObjectState,
-  objectTimeout: Duration | number | undefined,
+  objectOptions: restate.ObjectOptions | undefined,
 ) {
   const [fn, options] =
     typeof entry === 'function'
@@ -360,23 +424,9 @@ function handlerOf(
         'Put journaled work in a restate.object, service or workflow, and call it with ctx.rpc',
     );
   }
+  refuseOptions(`${objectName}.${name}`, options);
   const opts = { ...options } as HandlerOptions;
-  const explicit = (options as HandlerOptions).explicitCancellation === true;
-  const serdes = options as {
-    input?: Serde<unknown>;
-    output?: Serde<unknown>;
-    asTerminalError?: (error: unknown) => Error | undefined;
-  };
-  const made: HandlerEntry = {
-    fn: fn as Fn<never>,
-    view,
-    explicit,
-    inputSerde: serdes.input ?? (restate.serde.json as Serde<unknown>),
-    outputSerde: serdes.output ?? (restate.serde.json as Serde<unknown>),
-    asTerminalError: serdes.asTerminalError,
-    inactivityTimeoutMs: timeoutMs(opts.inactivityTimeout ?? objectTimeout),
-    object,
-  };
+  const made: HandlerEntry = { fn: fn as Fn<never>, view, options: opts, objectOptions, object };
   const sdk = wrap(objectName, name) as never;
   const handler = view ? restate.handlers.object.shared(opts, sdk) : restate.handlers.object.exclusive(opts, sdk);
   return { handler, entry: made };
@@ -427,10 +477,7 @@ export function sessionObject<
   const { name, schema, handlers = {}, views = {}, description, metadata, options } = definition;
   const both = Object.keys(handlers).filter((key) => key in views);
   if (both.length > 0) throw new Error(`${name}: ${both.join(', ')} is a handler and a view: name one otherwise`);
-  // The database owns the state, so the session object sets the state options.
-  if (options && ('state' in options || 'enableLazyState' in options)) {
-    throw new Error(`${name}: a session object sets its state options itself: leave out state and enableLazyState`);
-  }
+  refuseOptions(name, options);
   const object: ObjectState = { config: { schema: schema ? new Schema(name, schema) : undefined } };
   const sdkHandlers: Record<string, (ctx: restate.ObjectContext, input?: unknown) => Promise<unknown>> = {};
   const entries = new Map<string, HandlerEntry>();
@@ -439,7 +486,7 @@ export function sessionObject<
     [true, views],
   ] as const) {
     for (const [key, value] of Object.entries(map)) {
-      const { handler, entry } = handlerOf(name, key, value, view, object, options?.inactivityTimeout);
+      const { handler, entry } = handlerOf(name, key, value, view, object, options);
       sdkHandlers[key] = handler;
       entries.set(key, entry);
     }
