@@ -357,15 +357,19 @@ abstract class Sql implements DatabaseWriter {
    * An {@link SqlError} if a retry would repeat `error`; the store error if
    * that ended the session. `sends`: `error` failed the commit of a
    * transaction that sends on the VM, the one call whose failure can be the
-   * VM's refusal of a send.
+   * VM's refusal of a send, or the attempt's end with the session usable.
    */
   protected failure(error: unknown, { sends = false }: { sends?: boolean } = {}): unknown {
     if (error instanceof SqlError) return error;
     // On the VM the end of the attempt fails state waits inside the addon,
     // and only its text crosses back. Use the class the driver fails with.
     // Such a failure ends the session; an SQL error that merely names the
-    // text leaves it usable, and stays an SQL error.
-    const stateWait = this.native.isUsable() ? undefined : stateWaitFailure(error);
+    // text leaves it usable, and stays an SQL error. The commit of a
+    // transaction that sends is read so whatever the session says: a commit
+    // that wrote nothing makes its sends in a group of their own after the
+    // database's commit, and the attempt's end fails that wait with the
+    // session still usable until the end closes it.
+    const stateWait = this.native.isUsable() && !sends ? undefined : stateWaitFailure(error);
     if (stateWait !== undefined) return stateWait;
     // A send of the commit that Restate would refuse (an empty idempotency
     // key): the VM dropped the commit's group, and the handler gets a
