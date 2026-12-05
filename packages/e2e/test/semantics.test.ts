@@ -65,7 +65,7 @@ const aborted = (signal: AbortSignal) =>
   });
 
 const echo = (ctx: restate.SessionContext, input: unknown) =>
-  ctx.rpc<unknown>({ service: 'SemEcho', key: ctx.key, handler: 'echo', input });
+  ctx.rpc({ service: 'SemEcho', key: ctx.key, handler: 'echo', input });
 /** A call the test answers (`held`); with `key`, idempotent. */
 const slow = (ctx: restate.SessionContext, idempotencyKey?: string) =>
   ctx.rpc<string>({ service: 'SemSlow', key: ctx.key, handler: 'wait', input: null, idempotencyKey });
@@ -110,7 +110,7 @@ const sem = restate.sessionObject({
       const reason = completed.reason as Error;
       let rpcReason: unknown;
       await echo(ctx, 'late').catch((error: unknown) => (rpcReason = error));
-      const send = await said(() => ctx.send({ service: 'SemEcho', key: ctx.key, handler: 'echo', input: 'late' }));
+      const sent = await said(() => ctx.send({ service: 'SemEcho', key: ctx.key, handler: 'echo', input: 'late' }));
       const late = await ctx.stoppable(async (signal) => ({ aborted: signal.aborted, same: signal.reason === reason }));
       const first = await said(() => ctx.db.values('SELECT 1'));
       const second = await said(() => ctx.db.values('SELECT 1'));
@@ -119,7 +119,7 @@ const sem = restate.sessionObject({
         reason: reason.name,
         stopSame: stop?.reason === reason,
         rpcSame: rpcReason === reason,
-        send,
+        send: sent,
         late,
         first,
         second,
@@ -187,18 +187,18 @@ const sem = restate.sessionObject({
     },
     /**
      * `ctx.working` that the test holds through a cancellation; then what
-     * `then` says: the next database calls, a send first, or a call made
+     * `next` says: the next database calls, a send first, or a call made
      * before and not awaited; and a TerminalError of its own if `fail`.
      */
-    ignores: async (ctx: restate.SessionContext, input: { then: 'db' | 'send' | 'unawaited'; fail?: boolean }) => {
+    ignores: async (ctx: restate.SessionContext, input: { next: 'db' | 'send' | 'unawaited'; fail?: boolean }) => {
       let unawaited: Promise<unknown> | undefined;
-      if (input.then === 'unawaited') unawaited = slow(ctx).catch((error: unknown) => (error as Error).name);
+      if (input.next === 'unawaited') unawaited = slow(ctx).catch((error: unknown) => (error as Error).name);
       await ctx.working(async () => {
         ready.add(ctx.key);
         await gate(`ignores/${ctx.key}`);
       });
       const steps: string[] = [];
-      if (input.then === 'send') {
+      if (input.next === 'send') {
         steps.push(await said(() => ctx.send({ service: 'SemEcho', key: ctx.key, handler: 'echo', input: 'x' })));
       }
       steps.push(await said(() => ctx.db.values('SELECT 1')));
@@ -446,26 +446,26 @@ describe.skipIf(skip)('the semantics of a session handler, against a Restate ser
     });
 
     it('[S-19][S-22] work in ctx.working runs to its end; the next database call fails with the CancelledError, the one after works, and the handler answers', async () => {
-      const id = await send('Sem/n4/ignores', { then: 'db' });
+      const id = await send('Sem/n4/ignores', { next: 'db' });
       await cancelWhileHeld(id, 'n4');
       expect(await attach(id)).toMatchObject({ status: 200, body: 'CancelledError,ok' });
     });
 
     it('[S-19][S-22] a handler that fails after the cancellation reached it ends as cancelled, whatever it threw', async () => {
-      const id = await send('Sem/n5/ignores', { then: 'db', fail: true });
+      const id = await send('Sem/n5/ignores', { next: 'db', fail: true });
       await cancelWhileHeld(id, 'n5');
       expect((await attach(id)).status).toBe(409);
     });
 
     it('[S-20] a send does not take an owed cancellation: the database call after it does', async () => {
-      const id = await send('Sem/n6/ignores', { then: 'send' });
+      const id = await send('Sem/n6/ignores', { next: 'send' });
       await cancelWhileHeld(id, 'n6');
       expect(await attach(id)).toMatchObject({ status: 200, body: 'ok,CancelledError,ok' });
       expect(await made(id, 'SemEcho/n6/echo')).toHaveLength(1);
     });
 
     it('[S-18][S-23] a call the handler does not await takes the cancellation, and is cancelled: the next database call is not failed', async () => {
-      const id = await send('Sem/n7/ignores', { then: 'unawaited' });
+      const id = await send('Sem/n7/ignores', { next: 'unawaited' });
       await until('the held call', () => held.has('SemSlow/n7'));
       await cancelWhileHeld(id, 'n7');
       expect(await attach(id)).toMatchObject({ status: 200, body: 'ok,ok,CancelledError' });

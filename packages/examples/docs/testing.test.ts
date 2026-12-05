@@ -17,10 +17,10 @@ function attempt(state: Map<string, Uint8Array>, id: string, key = 'alice'): Att
     sync: async () => {},
   };
   const signal = new AbortController().signal;
-  const request = { id, target: { service: points.name, key }, attemptCompletedSignal: signal };
+  const request = { id, target: { service: points.name, key }, attempt: 1, attemptCompletedSignal: signal };
   return {
     key,
-    request: request as unknown as restate.Request,
+    request: request as unknown as restate.SessionRequest,
     stop: new Stop(),
     store,
     call: () => {
