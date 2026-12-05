@@ -1,7 +1,8 @@
 // What this package logs, through the SDK endpoint's logger (`setLogger`,
 // by default the console at `RESTATE_LOGGING`'s level): one line for each
-// thing an operator would otherwise not see, never a payload, a header, a key
-// or SQL parameters (see endpoint.ts and handler.ts for the lines).
+// thing an operator would otherwise not see (see endpoint.ts and handler.ts
+// for the lines). The package adds no payload, header, key or SQL parameters
+// to a line; an error's message is logged as it is.
 import type * as restate from '@restatedev/restate-sdk';
 
 /** The invocation a line is about. */

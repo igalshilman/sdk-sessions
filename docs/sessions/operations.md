@@ -54,7 +54,8 @@ line starting with `@restatedev/sessions:`:
   the reason;
 - a line when a SIGTERM ends the attempts under way.
 
-No line carries an input, an output, a header, an object's key or SQL parameters.
+The package adds no input, output, header, object key or SQL parameter to a line; an error's message is logged as it
+is.
 
 ## Environment variables
 

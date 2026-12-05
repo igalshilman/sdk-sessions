@@ -81,7 +81,8 @@ export async function serveSession(
     vm = new Vm(vmHeaders(stream.headers));
   } catch (error) {
     const status = refusedStatus(error);
-    if (status === undefined) throw error;
+    // Its text may quote a header: the caller logs what it throws.
+    if (status === undefined) throw new Error('the VM could not start the invocation', { cause: error });
     log(
       'warn',
       `${definition.name}/${name}: answered ${status}: the request is not on the explicit recovery protocol, version 1`,
