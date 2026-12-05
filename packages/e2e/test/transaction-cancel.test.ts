@@ -136,7 +136,7 @@ describe.skipIf(skip)('a transaction under a cancellation either committed or di
     await close?.();
   });
 
-  it('2: the body awaits a call when the signal comes: the call is cancelled, and the transaction rolls back', async () => {
+  it('[S-20][S-23] 2: the body awaits a call when the signal comes: the call is cancelled, and the transaction rolls back', async () => {
     const id = await send('TxStore/body1/bodyCalls', false);
     await until('the call in the body', () => held.has('TxSlow/body1/work'));
     await admin(id, 'cancel');
@@ -150,7 +150,7 @@ describe.skipIf(skip)('a transaction under a cancellation either committed or di
     );
   });
 
-  it('2b: the body catches the cancellation and goes on: the transaction commits, with its send', async () => {
+  it('[S-20] 2b: the body catches the cancellation and goes on: the transaction commits, with its send', async () => {
     const id = await send('TxStore/body2/bodyCalls', true);
     await until('the call in the body', () => held.has('TxSlow/body2/work'));
     await admin(id, 'cancel');
@@ -159,7 +159,7 @@ describe.skipIf(skip)('a transaction under a cancellation either committed or di
     expect(await mailed(id)).toEqual(['TxMail/body2-tx/notify']);
   });
 
-  it('3: a carried cancellation refuses the transaction before it begins; the next one commits', async () => {
+  it('[S-19][S-21] 3: a carried cancellation refuses the transaction before it begins; the next one commits', async () => {
     const id = await send('TxStore/carried/two');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
     await admin(id, 'cancel');
@@ -180,7 +180,7 @@ describe.skipIf(skip)('a transaction under a cancellation either committed or di
     expect(await mailed(id)).toEqual([]);
   });
 
-  it('5b: a body that throws, with the signal carried into it: refused before it begins, and nothing else fails', async () => {
+  it('[S-19] 5b: a body that throws, with the signal carried into it: refused before it begins, and nothing else fails', async () => {
     const id = await send('TxStore/throws2/throws', false);
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
     await admin(id, 'cancel');

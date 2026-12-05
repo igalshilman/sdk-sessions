@@ -178,7 +178,7 @@ describe.skipIf(skip)('a saga in a session object, against a Restate server', ()
     expect(await outcomes(id)).toEqual(['returned']);
   });
 
-  it('b: cancelled while reserve is pending: reserve is cancelled, released, and the invocation ends cancelled', async () => {
+  it('[S-18][S-23] b: cancelled while reserve is pending: reserve is cancelled, released, and the invocation ends cancelled', async () => {
     const id = await placing('sb', ['SagaInventory/*/reserve']);
     await heldStep('SagaInventory/sb/reserve');
     await admin(id, 'cancel');
@@ -208,7 +208,7 @@ describe.skipIf(skip)('a saga in a session object, against a Restate server', ()
     expect(await stored('sc')).toEqual({ status: 'compensated', undo: 'charge,reserve' });
   });
 
-  it('e: cancelled while working outside Restate: the next ctx.db call is refused, and it compensates from `started`', async () => {
+  it('[S-19] e: cancelled while working outside Restate: the next ctx.db call is refused, and it compensates from `started`', async () => {
     const id = await placing('work-se');
     await until('the work between the steps', () => isWaiting('work/work-se'));
     await admin(id, 'cancel');
@@ -226,7 +226,7 @@ describe.skipIf(skip)('a saga in a session object, against a Restate server', ()
     expect(await outcomes(id)).toEqual(['returned']);
   });
 
-  it('f: suspended in the middle of compensating: the next attempt, cancelled from its start, finishes it with the same keys', async () => {
+  it('[S-21][S-24] f: suspended in the middle of compensating: the next attempt, cancelled from its start, finishes it with the same keys', async () => {
     const id = await placing('sf', ['SagaInventory/*/reserve', 'SagaInventory/*/release']);
     await heldStep('SagaInventory/sf/reserve');
     await admin(id, 'cancel');
@@ -261,7 +261,7 @@ describe.skipIf(skip)('a saga in a session object, against a Restate server', ()
     expect(await stored('decline-g')).toEqual({ status: 'compensated', undo: 'reserve' });
   });
 
-  it('h: shut down while reserve is outstanding: no compensation, and the next attempt resumes with the same key', async () => {
+  it('[S-28][S-29] h: shut down while reserve is outstanding: no compensation, and the next attempt resumes with the same key', async () => {
     const id = await placing('sh', ['SagaInventory/*/reserve']);
     await heldStep('SagaInventory/sh/reserve');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));

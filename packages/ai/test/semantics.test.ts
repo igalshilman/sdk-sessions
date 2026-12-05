@@ -7,7 +7,8 @@
 // A tag is an id in square brackets at the start of a test's title (several,
 // as `[S-3][T-1]`) or of a real-server check's label (as `[S-3, T-1]`; `|` and
 // `/` also separate ids). The titles are those of packages/sessions/test and
-// packages/ai/test; the labels those of packages/e2e/*.ts. Both are read from
+// packages/ai/test; the labels those of packages/e2e/*.ts and the titles of
+// packages/e2e/test/*.test.ts (a real server in a container). Both are read from
 // the sources, as string literals that begin with a tag. This file holds none.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -148,9 +149,14 @@ export function collectTags() {
   );
   const e2e = join(PACKAGES, 'e2e');
   const server = tagsIn(
-    readdirSync(e2e)
-      .filter((f) => f.endsWith('.ts'))
-      .map((f) => join(e2e, f)),
+    [
+      ...readdirSync(e2e)
+        .filter((f) => f.endsWith('.ts'))
+        .map((f) => join(e2e, f)),
+      ...readdirSync(join(e2e, 'test'))
+        .filter((f) => f.endsWith('.test.ts'))
+        .map((f) => join(e2e, 'test', f)),
+    ],
     (path) => relative(e2e, path),
   );
   return { unit, server };

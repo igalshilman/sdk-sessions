@@ -94,7 +94,7 @@ describe.skipIf(skip)('the sessions endpoint, against a Restate server', () => {
     for (const close of closing) await close();
   });
 
-  it('declares the session objects on the explicit recovery protocol, and the SDK keeps its journaled services', async () => {
+  it('[S-4][S-38] declares the session objects on the explicit recovery protocol, and the SDK keeps its journaled services', async () => {
     expect(await families('Watched')).toEqual(['ExplicitRecovery']);
     expect(await families('Plain')).toEqual(['DurableExecution']);
   });
@@ -125,7 +125,7 @@ describe.skipIf(skip)('the sessions endpoint, against a Restate server', () => {
     expect(await status(port, '/discover', { ...discovery, ...signature('/discover') }, 'GET')).toBe(200);
   });
 
-  it('answers 415 to a signed invocation of a session object on another protocol, and runs nothing', async () => {
+  it('[S-38] answers 415 to a signed invocation of a session object on another protocol, and runs nothing', async () => {
     const before = ran;
     const durable = 'application/vnd.restate.invocation.v5';
     expect(

@@ -548,8 +548,14 @@ export class Attempt {
     // With a VM, the addon reads and writes the state itself, and no store call crosses into JavaScript.
     const keepAlive = <T>(fn: () => T | Promise<T>) => host.stop.keepAlive(fn);
     let db: Connection;
-    if (host.vm !== undefined) db = await openOnVm(namespace, host.vm, { name: this.name, reader: view, keepAlive });
-    else if (host.store !== undefined)
+    if (host.vm !== undefined) {
+      try {
+        db = await openOnVm(namespace, host.vm, { name: this.name, reader: view, keepAlive });
+      } catch (error) {
+        // The VM refuses the open of an attempt that is over: it fails as the attempt ended.
+        throw ended.aborted ? (ended.reason as Error) : error;
+      }
+    } else if (host.store !== undefined)
       db = await open(namespace, objectStore(host.store, ended, view, this.name), { reader: view });
     else throw new Error('@restatedev/sessions: an attempt has a VM or a store');
     try {

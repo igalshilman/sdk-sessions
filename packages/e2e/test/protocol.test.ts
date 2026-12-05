@@ -214,7 +214,7 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     await close?.();
   });
 
-  it('runs a handler, commits its database and its send as one atomic group, and answers', async () => {
+  it('[S-2][S-31][A-10][A-11] runs a handler, commits its database and its send as one atomic group, and answers', async () => {
     const answer = await call('Ledger/a/add', 'first');
     expect(answer).toMatchObject({ status: 200, body: 1 });
     expect(await entries('a')).toEqual(['first']);
@@ -245,7 +245,7 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     expect(await callees(bare)).toHaveLength(1);
   });
 
-  it('a call that outlives its attempt is answered to the next one, by its idempotency key', async () => {
+  it('[S-11][S-27][S-28][S-29][A-6][A-9] a call that outlives its attempt is answered to the next one, by its idempotency key', async () => {
     const id = await send('Ledger/d/charge');
     await until('the held charge', () => held.has('Payments/d/charge'));
     // Silent with the call outstanding: shut down for inactivity, and suspended.
@@ -261,7 +261,7 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     expect(woke).toMatchObject({ kind: 'wake_up', woken_by: { kind: 'result' } });
   });
 
-  it('a restarted attempt runs the handler again from what is stored', async () => {
+  it('[S-1][S-11][A-4][A-14] a restarted attempt runs the handler again from what is stored', async () => {
     // Attempt 1 waits outside Restate, silent and waiting for nothing: shut
     // down for inactivity, and restarted at once.
     const started = Date.now();
@@ -274,7 +274,7 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     expect(await entries('e')).toEqual(['once']);
   });
 
-  it('a SIGTERM ends the attempt with an unasked shutdown, and Restate restarts it at once', async () => {
+  it('[S-12] a SIGTERM ends the attempt with an unasked shutdown, and Restate restarts it at once', async () => {
     const id = await send('Ledger/f/once');
     await until('attempt 1 waiting outside Restate', () => isWaiting('once/f'));
     const started = Date.now();
@@ -287,7 +287,7 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     open('once/f');
   });
 
-  it('a signal read suspends the invocation, the signal wakes it, and a signal sent by another invocation does too', async () => {
+  it('[S-28][A-6] a signal read suspends the invocation, the signal wakes it, and a signal sent by another invocation does too', async () => {
     const id = await send('Ledger/g/approve');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
     await signal(id, 'approval', 'yes');
@@ -312,7 +312,7 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     expect(await entries('h')).toEqual([]);
   });
 
-  it('a malformed invocation id is a terminal error the handler catches, and the attempt goes on', async () => {
+  it('[S-36] a malformed invocation id is a terminal error the handler catches, and the attempt goes on', async () => {
     const other = await send('Ledger/mal-other/approve');
     const answer = await call('Ledger/mal/malformedIds', other);
     expect(answer.status).toBe(200);
@@ -328,7 +328,7 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     expect(await entries('mal')).toEqual(['after']);
   });
 
-  it('a send Restate would refuse fails its commit with a TerminalError, and the attempt goes on', async () => {
+  it('[S-31][S-34] a send Restate would refuse fails its commit with a TerminalError, and the attempt goes on', async () => {
     for (const withRow of [true, false]) {
       const key = `refused-${withRow}`;
       const answer = await call(`Ledger/${key}/refusedSend`, withRow);
@@ -353,7 +353,7 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     expect(objectState.some((r) => r.key === 'step')).toBe(false);
   });
 
-  it('a cancellation cancels the call under way and fails its await', async () => {
+  it('[S-18][S-23][A-7][A-8] a cancellation cancels the call under way and fails its await', async () => {
     const id = await send('Ledger/k/held');
     await until('the held call', () => held.has('Payments/k/slow'));
     await admin(id, 'cancel');
@@ -366,7 +366,7 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     expect((await callees(id))[0]!.completion_failure).toMatch(/409|[Cc]ancel/);
   });
 
-  it('a suspended invocation wakes on its cancellation, and the next attempt knows it from the start', async () => {
+  it('[S-16][S-21][S-24][A-6][A-7] a suspended invocation wakes on its cancellation, and the next attempt knows it from the start', async () => {
     const id = await send('Ledger/l/approve');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
     await admin(id, 'cancel');
