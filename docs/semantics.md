@@ -511,16 +511,54 @@ attempts the same id is the retry (T-12). Across invocations, an id the
 conversation holds returns that submission's answer without a model request,
 whichever invocation made it; when that invocation ended while the id's run
 was in flight, `abortLeft` aborted the run (T-16), and `ask` under the id
-rejects with `unanswered: aborted`. Asks under different ids in one closure
-are answered one after the other, also when made at once: pi queues an input
-while its conversation runs. Two closures that ask at once open a Harness
-each over the one storage: pi refuses the second's first commit with a plain
-`Error` (`ID <n> already belongs to …`), which Restate retries. A retry
-that starts after the first closure's ask has ended answers both; one that
-starts while that run is still in flight is not observed by a test. Source: `packages/agents/src/pi/factory.ts` `withPi`. Read:
+rejects with `unanswered: aborted`. An id that differs between attempts (a
+random one made in the handler) is not found by the retry: the retry keeps
+the earlier attempt's run (T-16) and submits the message again, queued
+behind it, so one message makes two turns, and a tool the run calls runs in
+each. Use an id that is the same on every attempt (the invocation id, or one
+made from it or from the handler's input).
+
+Asks under different ids in one closure are answered one after the other,
+also when made at once: pi queues an input while its conversation runs, and
+by default (`settings.followUpMode: 'one-at-a-time'`) places one queued
+input per run. With `followUpMode: 'all'`, the inputs queued while a run is
+in flight share the next run, and each of their `ask`s returns that run's
+answer (three made at once: the first runs alone, the other two together).
+When the run of the first of asks made at once ends unanswered, pi keeps
+the inputs queued behind it (its default `settings.afterFailedRun:
+'keep'`) and starts nothing: the second `ask` does not settle. A retry finds
+both ids as they were: the first rejects again, the second waits again.
+Under `Promise.all` the closure fails with the first's error; with
+`Promise.allSettled`, or the first's rejection caught while the second is
+awaited, the invocation waits for the second, and with no scope open each
+attempt is shut down at Restate's inactivity timeout and run again (not
+observed by a test), while the key's later invocations wait behind it, until
+it is cancelled or killed. Once it has ended, the next invocation on the key
+aborts the queued input as left by another (T-16): it settles unanswered,
+and its message is never stored. With
+`afterFailedRun: 'withdraw'` the queued asks reject with
+`unanswered: run_failed`. When an ask may fail, make the asks one after the
+other.
+
+Two closures at once on a key's storage (of one factory or of two) are not
+supported: pi has one Harness per storage, and each closure opens its own.
+When both Harnesses open before either writes, pi refuses the second's first
+commit with a plain `Error` (`ID <n> already belongs to …`), which Restate
+retries; a retry that starts after the first closure's ask has ended answers
+both. Not observed by a test, read in pi: a second closure that opens while
+the first's run is in flight puts that run's running tasks back to pending
+and can run them again in its own Harness (a second model request, or a tool
+call not declared replay-safe ending "interrupted", in one attempt), and its
+`abortLeft`, if it reads the writer row before the first closure's commit
+recorded it, aborts this invocation's own run. Await each closure before
+starting the next. Source: `packages/agents/src/pi/factory.ts` `withPi`. Read:
 `@earendil-works/pi-durable@1.7.0` `dist/harness/submissions.js`
 `admitSubmission`; `@earendil-works/pi-durable@1.7.0`
-`dist/storage/sqlite/commit.js` (the id check of a commit).
+`dist/storage/sqlite/commit.js` (the id check of a commit);
+`@earendil-works/pi-durable@1.7.0` `dist/harness/generation.js`
+`endFailedRun`; `@earendil-works/pi-durable@1.7.0` `dist/harness/inbox.js`
+`applyBoundary`; `@earendil-works/pi-durable@1.7.0`
+`dist/harness/scheduler.js` `open` (running tasks back to pending).
 
 **T-4.** After the closure has settled, `ask`, `messages` and `harness`
 reject with a plain `Error`. The `registry` stays writable, with no effect.
@@ -535,13 +573,18 @@ function with the close's error. Source: `packages/agents/src/pi/factory.ts`
 **T-6.** `messages()` returns the conversation's stored messages, and `[]` for
 a key never written. It submits, asks and resumes nothing. When this closure
 has already opened the framework for writing, it reads through that. It can
-write: on a key whose tables are missing, `messages()` commits pi's storage
-migrations (tables `restate_pi_*`). Read, not tested (no database of an
-older pi version is at hand): on tables an older version left, the same
-opening migrates them. Source: `packages/agents/src/pi/factory.ts`
-`rootMessages`. Read:
+write. Opening pi's storage runs its migrations in a transaction, every
+time: on a key whose tables are missing, `messages()` commits them (tables
+`restate_pi_*`); on tables that are there it changes nothing and commits
+nothing, unless an earlier closure of the attempt opened pi for writing, its
+`abortLeft` found another writer or none, and nothing has written pi since:
+then that transaction records the writer row (T-16), a commit. Read, not
+tested (no database of an older pi version is at hand): on tables an older
+version left, the same opening migrates them. Source:
+`packages/agents/src/pi/factory.ts` `rootMessages`. Read:
 `@earendil-works/pi-durable@1.7.0` `dist/storage/sqlite/storage.js`
-`applySqliteMigrationsForSchema`.
+`applySqliteMigrationsForSchema`; `@earendil-works/chord@1.7.0`
+`dist/sqlite/migrations.js` `applySqliteMigrations`.
 
 **T-7.** `withPi` takes a handler's context only. Source:
 `packages/agents/src/pi/factory.ts` `withPi`.
@@ -591,7 +634,18 @@ and a factory whose `agent` differs changes nothing on a key that has one
 and writes nothing (A-15). A run that had ended is answered without a model
 request. A run cut off is resumed once pi's scheduler runs again, at the
 submit (A-17): the Harness counts its restart as it opens, but runs nothing
-before. Source: `packages/agents/src/pi/factory.ts` `withPi`.
+before. pi resumes every cut-off run of the conversation in the Harness
+whose scheduler runs first, which need not be the closure that asks for it:
+with two closures one after the other, a crash in the second's turn, and a
+retry whose first closure stays open after its `ask` returned, the second's
+run resumes in the first closure's Harness. Its model request is made there
+and cut off again when that closure ends (the second closure requests it
+once more), and its tool call runs with that closure's registry, so a tool
+installed only in the second closure ends "interrupted". A first closure that
+returns right after its `ask` may also have started the cut-off work before
+its Harness closed: whether it did depends on when pi's scheduler runs.
+Give every closure the same tools (the `tools` option), or keep an
+invocation's turns in one closure. Source: `packages/agents/src/pi/factory.ts` `withPi`.
 
 **T-13.** A model request cut off by the attempt's end (a crash or a
 shutdown) is not resent as it was: pi counts it as a failed attempt of its
@@ -618,29 +672,42 @@ or the error is not retryable, the run ends unanswered and `ask` rejects with
 a `TerminalError`, which Restate does not retry (A-18). Source:
 `packages/agents/src/pi/factory.ts` `withPi`.
 
-**T-16.** `abortLeft` runs before the closure's work. If some conversation
-holds a live input submission that has a request id, it reads
-`restate_withpi_writer`: when that names `ctx.request.id`, every live run is
-this invocation's own and is kept, whatever its request id, and the retry
-resumes it; otherwise (another invocation, or no row) it aborts the run of
-every such conversation. Then the first transaction of pi on this attempt's
-`ctx.db` that writes records `ctx.request.id` in the row, in the same commit,
-so no commit is added. Why it holds: Restate runs one exclusive invocation per
-key at a time (A-1), so every other invocation that wrote pi on the key has
-ended; this invocation's own runs can only come from an earlier attempt that
-got past this check and then wrote, which recorded it; and an attempt that
-finds another writer has written nothing since its check, so no live run is
-its own. An input without a request id, and pi's internal writes, abort
-nothing. An aborted run's inputs settle unanswered and its tasks run their
-abort handlers. Where the row is written: only in transactions; pi writes
-outside one only as it migrates its tables at open, before the check. The
-row is armed by the `ctx.db` object `abortLeft` is given: a storage opened
-on another object (a wrapper of `ctx.db`) never records it, and a retry then
-aborts the invocation's own runs. Source:
+**T-16.** `abortLeft(ctx, harness, context, db)` runs before the closure's
+work; `db` is the database pi's storage was opened on, by default (and for
+`withPi`) `ctx.db`. It reads `restate_withpi_writer` in `db`. When that names
+`ctx.request.id`, every live run is this invocation's own and is kept,
+whatever its request id, the retry resumes it, and nothing is recorded.
+Otherwise (another invocation, or no row) it aborts the run of every
+conversation that holds a live input submission with a request id, and then
+the first transaction of pi on this attempt's `db` that writes records
+`ctx.request.id` in the row, in that transaction. Why it holds: Restate runs
+one exclusive invocation per key at a time (A-1), so every other invocation
+that wrote pi on the key has ended; this invocation's own runs can only come
+from an earlier attempt that got past this check and then wrote, which
+recorded it; and an attempt that finds another writer has written nothing
+since its check, so no live run is its own. An input without a request id,
+and pi's internal writes, abort nothing. An aborted run's inputs settle
+unanswered and its tasks run their abort handlers. Commits: pi writes only in
+transactions, its migrations included, which run in one transaction at every
+open of its storage and change nothing on tables that are there. So the row
+rides a commit pi makes anyway, and a retry whose earlier attempt recorded it
+makes the commits it would make without `abortLeft`. The one commit more: an
+attempt that has recorded nothing yet (the check found another writer or
+none), has written nothing since its check, and opens pi's storage again
+(another closure, a `messages()`) commits the row in that opening's
+migrations transaction. The row is armed by the `db` object `abortLeft` is
+given: a storage opened on another object (a wrapper of `ctx.db`, or a named
+database that `abortLeft` is not given) never records it, and a retry then
+aborts the invocation's own runs. A table of yours named
+`restate_withpi_writer` with another shape fails the check's read (no
+`invocation` column) or the first writing commit after it (no `singleton`
+key), and with it `harness()` and `ask`. Source:
 `packages/agents/src/pi/left.ts` `abortLeft`; `packages/agents/src/pi/storage.ts`
 `recordWriter`, `lastWriter`, `SqlKvDatabase.transaction`. Read:
 `@earendil-works/pi-durable@1.7.0` `dist/storage/sqlite/storage.js`
-`SqliteStorage.open` (migrations), `SqliteStorage.commit` (a transaction).
+`SqliteStorage.open` (migrations), `SqliteStorage.commit` (a transaction);
+`@earendil-works/chord@1.7.0` `dist/sqlite/migrations.js`
+`applySqliteMigrations`.
 
 **T-17.** The `tools` option's tools are installed in the closure's registry as
 one extension named `withPi.tools`. Tools installed in the closure are added; an
@@ -658,7 +725,9 @@ it).
 **T-18.** Without a writing Harness, `messages()` opens a read-only Harness on
 `openSqlKvStorage(ctx.db)` with the options as given (models not wrapped),
 reads the root conversation without creating it, and closes it before
-returning. Source: `packages/agents/src/pi/factory.ts` `withPi`, `rootMessages`. Stated inexactly: see [section 7](#rules-this-document-states-inexactly).
+returning. Opening the storage is the migrations' transaction of T-6, which
+can commit pi's tables or the writer row (T-16); the read-only Harness
+writes nothing. Source: `packages/agents/src/pi/factory.ts` `withPi`, `rootMessages`. Stated inexactly: see [section 7](#rules-this-document-states-inexactly).
 
 ## 4. Cancellation of a turn
 
@@ -1043,21 +1112,25 @@ Notice: a client reused for two different calls returning the first's result.
 
 `@restatedev/agents` integrates pi (`@restatedev/agents/pi`).
 
-| Rule      | What happens today                                                                                                                                                                                                                              | Alternative                                                                                                                                     |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| S-24, C-7 | A cancellation after a suspension ends the turn, but the call the invocation was suspended on is not cancelled and runs to its end.                                                                                                             | Record the calls in flight (their invocation ids) in the database, and cancel them in the next attempt.                                         |
-| S-18      | A call the handler does not await takes the cancellation (its result rejects), so the next `ctx.db` call is not failed and a handler that returns answers.                                                                                      | Count only awaited results as delivery, or always owe the cancellation to the next call.                                                        |
-| S-14      | A database call on a connection the attempt's end closed fails with a plain `Error`, not `AttemptShutDown`; a call already waiting on Restate as the attempt ends may get either, whichever reaches it first.                                   | Map a call on a session closed by the attempt's end to `AttemptShutDown`.                                                                       |
-| S-34      | `SqlError` is not exported, so `cause instanceof SqlError` is not possible.                                                                                                                                                                     | Export it.                                                                                                                                      |
-| T-13      | A pi model request cut off four times (crashes or attempt ends), or failed and cut off four times in all, ends the turn with a `TerminalError`, though `restartLimit` is `Infinity`; the turn is never answered.                                | Raise `settings.retry.maxRetries` in `kept`, or count cut-offs apart from model errors.                                                         |
-| T-6       | `messages()` writes the framework's tables on a key where they are missing or behind.                                                                                                                                                           | Read without migrating, returning `[]` when the tables are missing.                                                                             |
-| T-4       | Use after the closure ended is a plain `Error`, which Restate retries.                                                                                                                                                                          | A `TerminalError`.                                                                                                                              |
-| S-12      | After a handler's end is written, the stop signal and `attemptCompletedSignal` abort with `AttemptShutDown`, which names a shutdown.                                                                                                            | A reason that names the attempt's normal end.                                                                                                   |
-| S-37      | A `ctx.db` call from work started before a transaction, which its body awaits, deadlocks instead of being refused.                                                                                                                              | Track the calls queued before the transaction, and refuse an await of one inside the body.                                                      |
-| A-48      | A background compaction pi starts is aborted when the closure ends unless it finished first: with short turns, each turn past the threshold pays for a cut-off summarization request until pi compacts inside a turn.                           | Wait for pi's background tasks before closing (pi 1.7.0's `waitForIdle` does not cover them); today, `settings.compaction.backgroundTokens: 0`. |
-| A-13, C-8 | A cancellation of an invocation that waits for its retry takes effect only when the retry is due.                                                                                                                                               | Restate's to change; keep retry delays short.                                                                                                   |
-| T-3, T-16 | An explicit request id whose run its invocation left in flight (cancelled, killed) is aborted by the next invocation, so a later `ask` under that id rejects with `unanswered: aborted`; pi on another host would resume the run and answer it. | Keep the run of a live input whose id the new `ask` names: decided at `ask`, after `harness()` has aborted.                                     |
-| T-3       | Two closures that ask at once each open a Harness on the one storage; pi refuses the second's commit with a plain `Error`, and Restate retries the invocation.                                                                                  | Ask from one closure; or share one writing Harness per attempt across closures.                                                                 |
+| Rule            | What happens today                                                                                                                                                                                                                                                                                                                          | Alternative                                                                                                                                     |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| S-24, C-7       | A cancellation after a suspension ends the turn, but the call the invocation was suspended on is not cancelled and runs to its end.                                                                                                                                                                                                         | Record the calls in flight (their invocation ids) in the database, and cancel them in the next attempt.                                         |
+| S-18            | A call the handler does not await takes the cancellation (its result rejects), so the next `ctx.db` call is not failed and a handler that returns answers.                                                                                                                                                                                  | Count only awaited results as delivery, or always owe the cancellation to the next call.                                                        |
+| S-14            | A database call on a connection the attempt's end closed fails with a plain `Error`, not `AttemptShutDown`; a call already waiting on Restate as the attempt ends may get either, whichever reaches it first.                                                                                                                               | Map a call on a session closed by the attempt's end to `AttemptShutDown`.                                                                       |
+| S-34            | `SqlError` is not exported, so `cause instanceof SqlError` is not possible.                                                                                                                                                                                                                                                                 | Export it.                                                                                                                                      |
+| T-13            | A pi model request cut off four times (crashes or attempt ends), or failed and cut off four times in all, ends the turn with a `TerminalError`, though `restartLimit` is `Infinity`; the turn is never answered.                                                                                                                            | Raise `settings.retry.maxRetries` in `kept`, or count cut-offs apart from model errors.                                                         |
+| T-6             | `messages()` writes the framework's tables on a key where they are missing or behind.                                                                                                                                                                                                                                                       | Read without migrating, returning `[]` when the tables are missing.                                                                             |
+| T-4             | Use after the closure ended is a plain `Error`, which Restate retries.                                                                                                                                                                                                                                                                      | A `TerminalError`.                                                                                                                              |
+| S-12            | After a handler's end is written, the stop signal and `attemptCompletedSignal` abort with `AttemptShutDown`, which names a shutdown.                                                                                                                                                                                                        | A reason that names the attempt's normal end.                                                                                                   |
+| S-37            | A `ctx.db` call from work started before a transaction, which its body awaits, deadlocks instead of being refused.                                                                                                                                                                                                                          | Track the calls queued before the transaction, and refuse an await of one inside the body.                                                      |
+| A-48            | A background compaction pi starts is aborted when the closure ends unless it finished first: with short turns, each turn past the threshold pays for a cut-off summarization request until pi compacts inside a turn.                                                                                                                       | Wait for pi's background tasks before closing (pi 1.7.0's `waitForIdle` does not cover them); today, `settings.compaction.backgroundTokens: 0`. |
+| A-13, C-8       | A cancellation of an invocation that waits for its retry takes effect only when the retry is due.                                                                                                                                                                                                                                           | Restate's to change; keep retry delays short.                                                                                                   |
+| T-3, T-16       | An explicit request id whose run its invocation left in flight (cancelled, killed) is aborted by the next invocation, so a later `ask` under that id rejects with `unanswered: aborted`; pi on another host would resume the run and answer it.                                                                                             | Keep the run of a live input whose id the new `ask` names: decided at `ask`, after `harness()` has aborted.                                     |
+| T-3             | Two closures at once on a key's storage are not supported. When both open before either writes, pi refuses the second's first commit with a plain `Error`, and Restate retries the invocation; a closure opened while the other's run is in flight may run that run's tasks again, or abort it (read in pi, not observed).                  | Share one writing Harness per attempt across closures.                                                                                          |
+| T-3             | When the first of asks made at once ends unanswered, the second never settles (pi's `afterFailedRun: 'keep'` keeps it queued), in every retry; unless the closure fails with the first's error, the invocation waits until it is cancelled or killed, the key's later invocations behind it, and the next one then aborts the queued input. | `afterFailedRun: 'withdraw'` as `withPi`'s default, so the queued asks reject; today an author's `settings` can set it.                         |
+| T-3, T-12       | A request id that differs between attempts (a random one) is not found by the retry: the message makes two turns, and a tool the model calls runs in each.                                                                                                                                                                                  | None in `withPi`, which gives pi the id as it is: an id the same on every attempt.                                                              |
+| T-12            | A closure that stays open after its `ask` runs a later closure's cut-off run in its own Harness: the request is cut off again at its end, and a tool installed only in the later closure ends "interrupted".                                                                                                                                | Share one writing Harness per attempt across closures.                                                                                          |
+| T-16, T-6, T-18 | An attempt whose check found another writer or none, that has written nothing since and opens pi's storage again (another closure, `messages()`), commits the writer row in the migrations' transaction: one commit more.                                                                                                                   | Record the row only in a transaction that changes pi's tables.                                                                                  |
 
 ### Rules this document states inexactly
 
@@ -1116,6 +1189,11 @@ makes. After changing a tag or a reason, refresh the table with
   `restate-server` themselves. All run in CI; `real-model.ts` needs a model
   provider's key and is run by hand. A check's label prints when it runs;
   `crash.ts`'s are its assertions' messages.
+- `turns.ts` check 26 (a run left by an invocation cancelled while
+  suspended, under explicit ids) shows that a left run is not resumed: it
+  would pass as well if every live run were aborted, a retry's own included.
+  That a retry keeps its own run is checks 25 and 27; 27 also fails if an
+  invocation that aborted a left run does not record itself as the writer.
 
 Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 `- <ids>: no real-server check: <reason>`), which the table repeats:

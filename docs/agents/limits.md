@@ -20,8 +20,10 @@ when the retry is due** (A-13, C-8). Today: keep Restate's retry delays
 short.
 
 **`messages()` can write** (T-6). On a key whose framework tables are
-missing, reading the history creates them (pi's tables). Today:
-nothing to do; expect a history read of a new key to make a commit.
+missing, reading the history creates them (pi's tables). In an invocation
+whose earlier closure opened pi for writing and wrote nothing, it records
+the writer row (T-16). Today: nothing to do; expect such a history read to
+make a commit.
 
 **Using the closure's objects after it ended is a plain `Error`** (T-4),
 which Restate retries. Today: await everything that uses `ask`,
@@ -29,6 +31,27 @@ which Restate retries. Today: await everything that uses `ask`,
 returns.
 
 ## pi
+
+**The second of two asks made at once never settles if the first fails**
+(T-3). pi keeps an input queued behind a run that failed
+(`settings.afterFailedRun: 'keep'`, its default) and starts nothing, in this
+attempt and in every retry. Unless the first's error ends the closure
+(`Promise.all`), the invocation waits until it is cancelled or killed, and
+the key's later invocations wait behind it. Today: make the asks one after the other, or
+set `settings: { afterFailedRun: 'withdraw' }`, and the second rejects with
+`unanswered: run_failed`.
+
+**A request id made at random makes a retry a second turn** (T-3). The
+retry does not find the earlier submission: it keeps the earlier run and
+submits the message again, and a tool the model calls runs in each turn.
+Today: use an id the same on every attempt (the default, the invocation id,
+or one made from it or from the handler's input).
+
+**Two closures at once on a key are not supported** (T-3), and a closure
+open after its `ask` runs a later closure's cut-off turn in its own Harness
+on a retry (T-12). pi has one Harness per storage. Today: await each
+`pi(ctx, …)` before the next, and give every closure the same tools (the
+`tools` option).
 
 **A model request cut off four times is never answered** (T-13). pi counts
 each cut-off (a crash, or an attempt shut down) with its model errors against

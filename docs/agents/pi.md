@@ -128,12 +128,36 @@ confirm: (ctx, message: string) =>
 ```
 
 A crash in the second turn retries the invocation: the first `ask` returns
-its stored answer, and the second continues its run. pi runs one turn of a
-conversation at a time: two `ask`s made at once in one closure
-(`Promise.all`) are answered one after the other. Two closures that ask at
-once open a Harness each over the same storage, and pi refuses the second
+its stored answer, and the second continues its run. The id must be the same
+on every attempt, as these are: an id made at random in the handler is not
+found by the retry, which then keeps the earlier run and submits the message
+again, so one message makes two turns, and a tool the model calls runs in
+each.
+
+pi runs one turn of a conversation at a time. Two `ask`s made at once in one
+closure (`Promise.all`) are answered one after the other; with pi's
+`settings.followUpMode: 'all'`, the asks queued while a turn runs share the
+next turn and its answer. When the first of asks made at once fails, pi keeps
+the second queued (its default `settings.afterFailedRun: 'keep'`) and starts
+nothing: the second `ask` never settles, also in a retry. Under
+`Promise.all` the invocation fails with the first's error; with
+`Promise.allSettled` it waits, shut down and run again at each inactivity
+timeout, with the key's later invocations behind it, until it is cancelled
+or killed; the next invocation then aborts the queued message.
+Make the asks one after the other when one may fail (or set
+`afterFailedRun: 'withdraw'`, and the second rejects with
+`unanswered: run_failed`).
+
+Use one closure at a time on a key: await each `pi(ctx, …)` before the next.
+Two closures at once open a Harness each over the same storage, which pi
+does not support: when both open before either writes, pi refuses the second
 one's commit with a plain `Error` (`ID … already belongs to …`), which
-Restate retries.
+Restate retries; a closure opened while the other's turn runs may run that
+turn's model request or tool call a second time, or abort it. Closures one
+after the other are fine, with one corner on a retry: a closure that stays
+open after its `ask` runs a later closure's cut-off turn in its own Harness,
+with its own registry, so give every closure the same tools (the `tools`
+option).
 
 ## History
 
@@ -294,7 +318,9 @@ alive and stopped by a cancellation, `restartLimit: Infinity` unless your
 `settings` give one, and any run another invocation left aborted. For a
 Harness you open yourself, the package exports the pieces (`openSqlKvStorage`, `SqlKvDatabase`, `keptModels`,
 `keptTools`, `abortLeft`); the
-[package README](../../packages/agents/README.md#pi) lists them.
+[package README](../../packages/agents/README.md#pi) lists them. A Harness
+on another database than `ctx.db` (a database of the key's own for pi's
+tables) gives `abortLeft` that database as its fourth argument.
 
 ## Exactly
 

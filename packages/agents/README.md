@@ -106,7 +106,13 @@ the first's answer, or the first's `unanswered: …` error, and stores
 nothing, so a second turn in one invocation passes another `requestId`;
 across attempts the same id is the retry; across
 invocations an id the conversation holds returns that submission's answer,
-which makes a message under an id of the caller's own idempotent. A run that
+which makes a message under an id of the caller's own idempotent. The id
+must be the same on every attempt: one made at random makes a retry a
+second turn of the message. Ask one after the other, from one closure at a
+time: pi queues asks made at once, and when the first fails it keeps the
+second queued, which then never settles; two closures at once open two
+Harnesses on one storage, which pi does not support
+([pi](../../docs/agents/pi.md#the-request-id)). A run that
 does not end `done` is a `TerminalError` whose message names pi's reason
 only (`unanswered: model_error`); the provider's message, which can echo what
 the request carried, is on the span `withPi.ask` in Restate's UI, which ends
@@ -129,7 +135,8 @@ confirm: (ctx, message: string) =>
 ```
 
 `messages()` reads through a read-only Harness, which runs nothing, unless this invocation has opened pi for
-writing; on a key never written it commits pi's storage migrations. `harness()` keeps model requests and tool calls alive
+writing; on a key never written it commits pi's storage migrations, and after a closure of the same attempt that
+opened pi for writing and wrote nothing, the writer row. `harness()` keeps model requests and tool calls alive
 and stops them on a cancellation (`keptModels`, `keptTools`), sets
 `restartLimit: Infinity` unless your `settings` give one (pi parks work after
 5 crashes otherwise), and aborts a run another invocation left (`abortLeft`).
@@ -166,14 +173,15 @@ The pieces, for a need the factory does not cover: `openSqlKvStorage`,
   stopped) is aborted, not resumed; this invocation's own is, whatever its
   request id. The history holds the cancelled message with no reply.
   `abortLeft` tells them apart by the table `restate_withpi_writer`, which
-  pi's next writing commit after it fills with the invocation id, through
-  `openSqlKvStorage(ctx.db)`: give both the same `ctx.db`, not a wrapper of
-  it.
+  pi's next writing commit after it fills with the invocation id.
+  `abortLeft(ctx, harness, context, db)` reads and records it on `db`, by
+  default `ctx.db`: give it the database you gave `openSqlKvStorage` (the
+  same object, not a wrapper of it).
 
 ## Tables
 
 The integration's tables are `restate_pi_*` (pi's) and `restate_withpi_writer` (which invocation last wrote pi's
-storage) in `ctx.db`. Give yours other names.
+storage) in `ctx.db`. Give yours other names: a table of yours named `restate_withpi_writer` with another shape fails every turn.
 
 ## Tests
 

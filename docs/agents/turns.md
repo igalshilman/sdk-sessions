@@ -20,10 +20,14 @@ until it answers it, then returns the answer's text.
   retry. Across invocations an id the conversation holds returns that turn's
   answer, so an id of the caller's own makes a message idempotent
   ([pi](pi.md#the-request-id) has the three scopes and an example with two
-  turns).
+  turns). The id must be the same on every attempt: one made at random in
+  the handler makes the retry a second turn of the same message.
 - **One at a time per key.** Restate runs one handler invocation per key at a
   time, so a second message waits until the first turn has ended, its retries
-  included. A view runs beside it.
+  included. A view runs beside it. Inside an invocation, ask from one
+  closure at a time, and one ask after the other when one may fail: the
+  second of two asks made at once never settles if the first fails
+  ([pi](pi.md#the-request-id)).
 - **One conversation per key.** pi's root conversation. A turn finds earlier
   turns as pi stored them, and the agent the conversation was created with
   ([pi](pi.md#the-agent-of-a-conversation)). For two conversations, use two
