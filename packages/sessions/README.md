@@ -293,8 +293,8 @@ Outside a transaction, each statement is a commit of its own, and a
 statement that changes nothing writes nothing. `ctx.db.transaction(tx => …)`
 commits its body's statements together when the body resolves, and rolls
 them back if it rejects. Every commit is one round trip to Restate, so a
-transaction also makes a group of writes cheaper (one with sends costs one
-more round trip, see [sends in a transaction](#sends-in-a-transaction)).
+transaction also makes a group of writes cheaper (its sends ride the same
+commit, see [sends in a transaction](#sends-in-a-transaction)).
 
 Calls to `ctx.db` run one at a time in the order you make them, even when
 you await them together, and so do a transaction's statements. A
@@ -784,7 +784,8 @@ keeps alive). Provisional, for libraries, from a context of an attempt on
 the VM: `invocationState` (state of the invocation's own, which every attempt
 of it finds), `readSignal` and `sendSignal` (signals addressed to an
 invocation, by name), and `flush` (resolves once every action before it is
-applied).
+applied). A cancellation takes `readSignal` as it takes a `ctx.rpc`; it never
+fails an invocation-state read or a flush.
 
 Nothing is kept per process but the native page cache, and the wrapper the
 package installs on the SDK's endpoint class. What a session
