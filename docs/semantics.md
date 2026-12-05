@@ -687,7 +687,11 @@ from an earlier attempt that got past this check and then wrote, which
 recorded it; and an attempt that finds another writer has written nothing
 since its check, so no live run is its own. An input without a request id,
 and pi's internal writes, abort nothing. An aborted run's inputs settle
-unanswered and its tasks run their abort handlers. Commits: pi writes only in
+unanswered and its tasks run their abort handlers. With several such
+conversations, each `abort()` is called before any is awaited, so the marks of
+all of them are committed before pi's scheduler, which the first resumes,
+dispatches a task: none of the left runs asks the model or calls a tool again.
+Commits: pi writes only in
 transactions, its migrations included, which run in one transaction at every
 open of its storage and change nothing on tables that are there. So the row
 rides a commit pi makes anyway, and a retry whose earlier attempt recorded it
@@ -706,6 +710,10 @@ key), and with it `harness()` and `ask`. Source:
 `recordWriter`, `lastWriter`, `SqlKvDatabase.transaction`. Read:
 `@earendil-works/pi-durable@1.7.0` `dist/storage/sqlite/storage.js`
 `SqliteStorage.open` (migrations), `SqliteStorage.commit` (a transaction);
+`dist/harness/harness.js` `ConversationImpl.abort` (resumes the scheduler,
+then aborts); `dist/harness/scheduler.js` `abortConversation` (the marks'
+commit queued before its first await), `#kick` (dispatch in a microtask);
+`dist/session/session.js` `#enqueue` (commits in the order queued);
 `@earendil-works/chord@1.7.0` `dist/sqlite/migrations.js`
 `applySqliteMigrations`.
 
