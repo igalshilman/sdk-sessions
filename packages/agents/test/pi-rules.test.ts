@@ -913,23 +913,25 @@ describe('withPi: the writer row and commits', () => {
     const object = objectOf(bank, async () => 'moved 5');
     const pi = withPi({ models, agent: { model } });
     await object.run('inv1', (ctx) => pi(ctx, ({ ask }) => ask('Hello'))).result;
-    /** The commits of `messages()` in a closure of its own, after a closure that only opened `harness()` if `opened`. */
-    const commitsOfMessages = async (id: string, opened: boolean) => {
+    /**
+     * The commits of a closure that only opens `harness()`, if `opened`, and then of `messages()` in a closure of
+     * its own, in one attempt.
+     */
+    const commitsOf = (id: string, opened: boolean) => {
       let commits = 0;
-      await object.run(
+      return object.run(
         id,
         async (ctx) => {
           if (opened) await pi(ctx, async ({ harness }) => void (await harness()));
           const before = commits;
           await pi(ctx, ({ messages }) => messages());
-          return commits - before;
+          return [before, commits - before];
         },
         { onSync: async () => void commits++ },
       ).result;
-      return commits;
     };
-    expect(await commitsOfMessages('inv2', false)).toBe(0);
-    expect(await commitsOfMessages('inv3', true)).toBe(1);
+    expect(await commitsOf('inv2', false)).toEqual([0, 0]);
+    expect(await commitsOf('inv3', true)).toEqual([0, 1]);
     expect(
       await object.run('writer', (ctx) => ctx.db.values('SELECT invocation FROM restate_withpi_writer')).result,
     ).toEqual([['inv3']]);
