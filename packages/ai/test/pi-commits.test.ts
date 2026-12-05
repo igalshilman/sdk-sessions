@@ -161,7 +161,7 @@ describe("the adapter's commits", () => {
   });
 });
 
-const bank = restate.sessionObject({ name: 'pi_commits_bank', handlers: {} });
+const bank = restate.sessionObject({ name: 'pi_retry_bank', handlers: {} });
 
 /** pi models `teller/teller`: the first request fails as a provider's outage does, every later one says Hello. */
 function failingFirst() {
