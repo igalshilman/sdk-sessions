@@ -66,7 +66,7 @@ No line carries an input, an output, a header, an object's key or SQL parameters
 | `RESTATE_SQL_CACHE`          | on                                  | `off`, `0`, `false` or `no` turns the page cache off.                                            |
 | `RESTATE_SQL_CACHE_MEMORY`   | `256MiB`                            | The page cache's memory; it also bounds the database states and idle engines kept.               |
 | `RESTATE_SQL_CACHE_DISK`     | `1GiB`                              | The page cache's disk file size.                                                                 |
-| `RESTATE_SQL_CACHE_FILE`     | a temporary file, removed once open | The page cache's file. Unlike the others, an empty value is a path, not unset.                   |
+| `RESTATE_SQL_CACHE_FILE`     | a temporary file, removed once open | The page cache's file.                                                                           |
 | `RESTATE_SQL_OBJECT_STORE`   | none                                | A URL (`s3://`, `gs://`, `az://`, `file:///`) for large databases.                               |
 | `RESTATE_SQL_L0_BYTES`       | `4MiB`                              | How much of a database's checkpoints stays in Restate before moving to the store.                |
 

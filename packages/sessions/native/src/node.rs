@@ -631,7 +631,9 @@ fn cache_config() -> io::Result<Option<PageCacheConfig>> {
         return Ok(None);
     }
     Ok(Some(PageCacheConfig {
-        file: std::env::var_os("RESTATE_SQL_CACHE_FILE").map(std::path::PathBuf::from),
+        file: std::env::var_os("RESTATE_SQL_CACHE_FILE")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from),
         ..PageCacheConfig::sized(
             size("RESTATE_SQL_CACHE_MEMORY")?.unwrap_or(256 << 20),
             size("RESTATE_SQL_CACHE_DISK")?.unwrap_or(1 << 30),

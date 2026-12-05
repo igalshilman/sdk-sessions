@@ -162,3 +162,10 @@ test('a RESTATE_SQL_L0_BYTES that is not a size fails every open, with its messa
     assert.deepEqual(await session(join(dir, 'unopened.json'), 'Ledger/c', 1, env), { error, again: error });
   }
 });
+
+test('an empty RESTATE_SQL_CACHE_FILE is unset, as every other variable is: the page cache opens in a file of its own', async () => {
+  const state = join(dir, 'cache-file.json');
+  const env = { RESTATE_SQL_CACHE: 'on', RESTATE_SQL_CACHE_FILE: '' };
+  assert.deepEqual(await session(state, 'Ledger/d', 2, env), { rows: 0 });
+  assert.deepEqual(await session(state, 'Ledger/d', 0, env), { rows: 2 });
+});
