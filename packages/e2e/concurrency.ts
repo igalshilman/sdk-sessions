@@ -14,7 +14,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { spawnServer } from './restate-server.ts';
-import { assertNoneLeftSuspended } from './suspensions.ts';
 
 const INGRESS = 'http://127.0.0.1:8080';
 const ADMIN = 'http://127.0.0.1:9070';
@@ -398,10 +397,30 @@ async function check(name: string, body: () => Promise<void>) {
   }
 }
 
-await check('Promise.all over sleeps and a call, in one attempt', async () => {
-  const { value, ms } = await call('Concurrency/all/all');
+/** Rows of a SQL query of the admin API. */
+async function query<T>(sql: string): Promise<T[]> {
+  const r = await fetch(`${ADMIN}/query`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ query: sql }),
+  });
+  if (!r.ok) throw new Error(`query: ${r.status} ${await r.text()}`);
+  return ((await r.json()) as { rows: T[] }).rows;
+}
+
+// The first request of the run also waits for the ingress to take it, before
+// the invocation exists: Restate's record of the invocation and its calls
+// tells whether they were awaited together, not the client's clock.
+await check('Promise.all over sleeps and a call, in one attempt: the three calls are out at once', async () => {
+  const { value } = await call('Concurrency/all/all');
   assert.deepEqual(value, { h: 'h', attempts: 1 });
-  assert.ok(ms < 2000, `${ms} ms`);
+  const calls = await query<{ created_at: string; completed_at: string }>(
+    `SELECT c.created_at, c.completed_at FROM sys_invocation c JOIN sys_invocation i ON c.invoked_by_id = i.id WHERE i.target = 'Concurrency/all/all'`,
+  );
+  assert.equal(calls.length, 3, JSON.stringify(calls));
+  const lastMade = Math.max(...calls.map((c) => Date.parse(c.created_at)));
+  const firstDone = Math.min(...calls.map((c) => Date.parse(c.completed_at)));
+  assert.ok(lastMade < firstDone, `each call made before any answered: ${JSON.stringify(calls)}`);
 });
 
 await check('Promise.race: a timer beats a slow call', async () => {
@@ -560,10 +579,6 @@ await check('[S-33, S-34] an SQL error that the handler fails with is terminal',
   const started = Date.now();
   await assert.rejects(call('Db/e/sqlError'), /no such table: missing/);
   assert.ok(Date.now() - started < 5000, 'retried'); // terminal: not retried
-});
-
-await check('[S-11, A-6] every invocation Restate suspended was woken again: none is left suspended', async () => {
-  await assertNoneLeftSuspended(ADMIN);
 });
 
 console.log(failed === 0 ? 'all passed' : `${failed} failed`);

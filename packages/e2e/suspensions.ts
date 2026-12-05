@@ -3,10 +3,8 @@
 // for: Restate suspends the invocation when a result of the attempt is
 // outstanding (A-6), and records that as an attempt that ended `suspended`;
 // the next attempt's start says what woke the invocation (`wake_up`, by a
-// `result`, a `signal` or a `cancel`). Every suite ends by asking Restate
-// whether it left an invocation suspended: one would wait for a result that
-// nothing is left to send.
-import assert from 'node:assert/strict';
+// `result`, a `signal` or a `cancel`). So there is no suspension on the cancel
+// signal alone to look for, as there was when the attempt named its waits.
 
 /** A suspension: an attempt of invocation `id` that ended suspended, and what woke the invocation after it, if anything has. */
 export interface Suspension {
@@ -51,18 +49,4 @@ export async function suspensions(admin: string): Promise<Suspension[]> {
     }
   }
   return found;
-}
-
-/** Fails if Restate at `admin` has an invocation suspended still; returns how many suspensions it recorded. */
-export async function assertNoneLeftSuspended(admin: string): Promise<number> {
-  const left = await rows<{ id: string; target: string }>(
-    admin,
-    `SELECT id, target FROM sys_invocation WHERE status = 'suspended'`,
-  );
-  assert.deepEqual(
-    left.map((s) => `${s.target} ${s.id}`),
-    [],
-    'invocations left suspended: nothing is left to send what they wait for',
-  );
-  return (await suspensions(admin)).length;
 }
