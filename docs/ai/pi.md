@@ -6,13 +6,23 @@ cancellation do to a pi turn.
 
 ## Install
 
+The npm registry does not have this version of `@restatedev/ai`. Build and pack it with `@restatedev/sessions` in the
+checkout of this repository, as [getting started](../getting-started.md#build-the-package) does, with `@restatedev/ai`
+added to the `pack`:
+
 ```sh
-npm install @restatedev/sessions @restatedev/ai @earendil-works/pi-durable@~1.7.0 @earendil-works/pi-ai@~1.7.0 @earendil-works/chord@~1.7.0
+pnpm install
+pnpm build
+pnpm --filter @restatedev/sessions --filter ./packages/sessions/npm/<platform> --filter @restatedev/ai pack --pack-destination /tmp/packs
 ```
 
-Until this version is published, install `@restatedev/sessions`, its addon's package and `@restatedev/ai` packed from
-this repository, as [getting started](../getting-started.md#make-a-project) says (add `--filter @restatedev/ai` to its
-`pack`), and the pi packages from npm. Restate runs from its image, and the service is registered as there
+Then, in your project, install the packs and pi's packages from npm:
+
+```sh
+npm install /tmp/packs/*.tgz @earendil-works/pi-durable@~1.7.0 @earendil-works/pi-ai@~1.7.0 @earendil-works/chord@~1.7.0
+```
+
+Restate runs from its image, and the service is registered as in getting started
 ([run it](../getting-started.md#run-it)).
 
 The tool below builds its parameters with `@earendil-works/pi-schema`;

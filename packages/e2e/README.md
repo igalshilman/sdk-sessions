@@ -4,8 +4,10 @@ The tests against a real Restate server. The script suites start the binary
 `RESTATE_SERVER` names ([`restate-server.ts`](restate-server.ts)), with
 `RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`: it must have
 the explicit recovery protocol, which no release has, so take the
-`restate-server` of the image below, as CI does (it needs glibc 2.39 or
-later):
+`restate-server` of the image below, as CI does. It is a Linux binary (x64 or
+arm64, glibc 2.39 or later), so the script suites run on Linux only; on
+macOS, run them in a Linux container, or run the tests of [`test/`](test)
+(`pnpm --filter e2e test:e2e`), which start the image itself:
 
 ```sh
 id=$(docker create ghcr.io/restatedev/restate:session-objects-protocol)

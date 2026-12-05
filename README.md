@@ -57,6 +57,7 @@ To run it: start the service, start Restate from its image (no released Restate 
 ([getting started](docs/getting-started.md) has every step):
 
 ```sh
+pnpm install && pnpm build                      # once, in this repository: the packages and the native addon
 node packages/examples/basic/notes.ts           # the service, on port 9080
 docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
   -e RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true \
@@ -166,9 +167,12 @@ add a filter such as `stop`: `pnpm --filter @restatedev/ai test stop`.
 The `e2e` scripts that need a Restate server start one themselves: the
 binary in `RESTATE_SERVER`, with the explicit recovery protocol's flag on. No
 released server has the protocol: take the `restate-server` of
-`ghcr.io/restatedev/restate:session-objects-protocol`, as CI does (it needs
-glibc 2.39 or later); a script started without `RESTATE_SERVER` says how
-([`restate-server.ts`](packages/e2e/restate-server.ts)). `leak` and
+`ghcr.io/restatedev/restate:session-objects-protocol`, as CI does; a script
+started without `RESTATE_SERVER` says how
+([`restate-server.ts`](packages/e2e/restate-server.ts)). That binary is built
+for Linux (x64 or arm64, glibc 2.39 or later), so these scripts run on Linux
+only; on macOS, run them in a Linux container, or run
+`pnpm --filter e2e test:e2e`, which starts the image itself. `leak` and
 `packaging` need none. CI runs the ones below on pushes to `main` and on pull
 requests, after `pnpm test`; `pnpm --filter e2e test:e2e` runs the vitest
 tests of `packages/e2e/test` against that image, through testcontainers:
@@ -215,8 +219,10 @@ others in its `benches/README.md`).
 
 Everything above runs locally as it does in CI
 ([`checks.yml`](.github/workflows/checks.yml) on pushes to `main` and on pull requests,
-[`nightly.yml`](.github/workflows/nightly.yml) every night). The Restate
-server comes for Linux and macOS, on x64 and arm64; on Windows, use WSL.
+[`nightly.yml`](.github/workflows/nightly.yml) every night). The `e2e`
+scripts that start a Restate server need Linux, as above; the unit tests,
+`pnpm --filter e2e test:e2e`, `leak` and `packaging` run on Linux and macOS.
+On Windows, use WSL.
 
 - The `e2e` tests take ports 8080 and 9070 (Restate), and 9132 and 9180 to
   9194 (the services): run them one at a time. `crash` and `concurrency`

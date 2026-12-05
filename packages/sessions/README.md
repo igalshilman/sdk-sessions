@@ -739,7 +739,8 @@ storage in the session's database.
   cancellation and suspension as [`docs/semantics.md`](../../docs/semantics.md)
   states them, the protocol's record of each attempt, and the endpoint.
 - [`e2e/concurrency.ts`](../e2e/concurrency.ts) and
-  [`e2e/crash.ts`](../e2e/crash.ts): against the image's `restate-server`.
+  [`e2e/crash.ts`](../e2e/crash.ts): against the image's `restate-server`,
+  on Linux.
 
 [`test/support.ts`](test/support.ts) runs a handler's attempts over an
 in-memory copy of the object's state, through crashes and fencing.
