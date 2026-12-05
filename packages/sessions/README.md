@@ -280,7 +280,7 @@ What each operation does when a new attempt reaches it again:
 | `ctx.db`                       | Runs again against the database as committed. Record a stable id with your writes to recognize work already done.                     |
 | `ctx.rpc`                      | Makes a new call, unless it has an idempotency key; then it reaches the invocation the earlier attempt started.                       |
 | `ctx.send`                     | Sends again, unless it has an idempotency key; then Restate drops the repeat, and a delayed send keeps its first timer.               |
-| `tx.send`                      | Sent once its transaction commits, and only once ([sends in a transaction](#sends-in-a-transaction)).                                 |
+| `tx.send`                      | Sent with its transaction's commit, once per commit ([sends in a transaction](#sends-in-a-transaction)).                              |
 | `ctx.working`, `ctx.stoppable` | Run their work again. The stop signal is the new attempt's: aborted already if the invocation was cancelled before the attempt began. |
 
 ## The database
@@ -500,11 +500,13 @@ ctx.db.transaction(async (tx) => {
 The sends are part of the transaction's commit: the commit is one atomic
 group of the protocol, with the pages and the head first and the sends after
 them, and Restate applies all of it or none of it. So a send goes out exactly
-when its rows are stored, once, with no idempotency key of this package's
-making and nothing to remember across a crash. A transaction that writes
-nothing (its body only sends) makes its sends in a group of their own, and
-`transaction()` resolves once Restate applied it. A delay counts from the
-commit. A send Restate would refuse (an empty idempotency key) fails the
+when its rows are stored, once per commit, with no idempotency key of this
+package's making and nothing to remember across a crash. A retry that runs
+the transaction again commits again, and sends again: check for the work
+first. A transaction that writes nothing (its body only sends) makes its
+sends in a group of their own, and `transaction()` resolves once Restate
+applied it; that group leaves nothing in the database, so every attempt that
+reaches the transaction sends again. A delay counts from the commit. A send Restate would refuse (an empty idempotency key) fails the
 commit with a `TerminalError` (400), and the group is dropped with its rows.
 
 A transaction with sends costs nothing extra: they ride its commit.

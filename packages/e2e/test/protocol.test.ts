@@ -61,6 +61,14 @@ const ledger = restate.sessionObject({
       });
       return ctx.request.attempt;
     },
+    /** A transaction that only sends, then a retryable failure on attempt 1: attempt 2 runs the transaction again. */
+    onlySendsRetried: async (ctx: restate.SessionContext) => {
+      await ctx.db.transaction(async (tx) => {
+        tx.send({ service: 'Mailer', key: ctx.key, handler: 'notify', input: `bare ${ctx.request.attempt}` });
+      });
+      if (ctx.request.attempt === 1) throw new Error('once more');
+      return ctx.request.attempt;
+    },
     /** A transaction that only sends: its commit writes nothing. */
     onlySends: async (ctx: restate.SessionContext) => {
       await ctx.db.transaction(async (tx) => {
@@ -268,6 +276,13 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     const bareGroups = recorded(await events(bare), 'AtomicGroup');
     expect(bareGroups.filter((g) => (g.members as unknown[]).length > 0)).toHaveLength(1);
     expect(await callees(bare)).toHaveLength(1);
+  });
+
+  it('[S-31] the sends of a transaction that writes nothing are made again by an attempt that runs it again: once per commit', async () => {
+    expect((await call('Ledger/b2/onlySendsRetried')).body).toBe(2);
+    const id = await invocationOf('Ledger', 'b2', 'onlySendsRetried');
+    expect(await outcomes(id)).toHaveLength(2);
+    expect((await callees(id)).map((c) => c.target)).toEqual(['Mailer/b2/notify', 'Mailer/b2/notify']);
   });
 
   it('[S-11][S-27][S-28][S-29][A-6][A-9] a call that outlives its attempt is answered to the next one, by its idempotency key', async () => {

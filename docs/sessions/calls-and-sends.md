@@ -60,7 +60,8 @@ async function expire(ctx: restate.SessionContext) {
   one that rolled back are never made; nothing is left to send after a crash.
 - A retry that runs the transaction again commits again, with its sends: check for the work first, as `place` does.
   A send keeps the idempotency key you give it, and gets none of the package's.
-- A transaction that writes nothing sends in a group of its own, so a retry that reaches it sends again.
+- A transaction that writes nothing sends in a group of its own, which leaves nothing in the database: every
+  attempt that reaches it sends again. Give those sends an idempotency key.
 - A delayed `tx.send` counts its delay from the commit.
 - After the attempt ended, `ctx.send` is dropped and `ctx.rpc` rejects.
 
