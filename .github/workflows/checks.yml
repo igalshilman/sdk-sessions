@@ -46,6 +46,8 @@ jobs:
           docker cp "$id:/usr/local/bin/restate-server" "$RUNNER_TEMP/restate-server"
           docker rm "$id"
           echo "RESTATE_SERVER=$RUNNER_TEMP/restate-server" >> "$GITHUB_ENV"
+          # The scripts' servers inherit it: without it, no deployment with a session object registers.
+          echo "RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true" >> "$GITHUB_ENV"
       - run: pnpm --filter e2e test:e2e
       # Against that Restate server: the explicit recovery protocol, a session
       # object across deployments, and the sessions through crashes

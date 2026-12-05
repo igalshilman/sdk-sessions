@@ -424,7 +424,7 @@ await check('an operation starts without an await', async () => {
 });
 
 await check(
-  "a handler's context: the key, the request, the database, calls, cancel, and the three scopes",
+  "a handler's context: the key, the request, the database, calls, cancel, the three scopes and span",
   async () => {
     assert.deepEqual((await call('Concurrency/context/context')).value, [
       'cancel',
@@ -433,6 +433,7 @@ await check(
       'request',
       'rpc',
       'send',
+      'span',
       'stoppable',
       'suspendable',
       'working',

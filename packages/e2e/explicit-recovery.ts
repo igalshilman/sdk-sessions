@@ -1,7 +1,7 @@
-// A session object served on the explicit recovery VM, against a real Restate
-// server: that the attempt runs there at all, that a commit's acked write is
-// acked (the whole sync design rests on it), that nothing is journaled as a
-// run; that work in `ctx.working` longer than the inactivity timeout finishes
+// A session object served on the explicit recovery protocol, against a real
+// Restate server: that the attempt runs there at all, that a commit's atomic
+// group is applied (a commit waits for its result), that nothing runs as a
+// journaled `run`; that work in `ctx.working` longer than the inactivity timeout finishes
 // in one attempt, even beside a call; and that outside it the attempt is shut
 // down: started again at once when it waits for nothing, suspended on a call
 // it waits for.
@@ -40,7 +40,7 @@ const probe = restate.sessionObject({
   name: 'Recovery',
   schema: ['CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)'],
   handlers: {
-    /** Writes, commits, and counts: the commit's sync must be acked for this to answer. */
+    /** Writes, commits, and counts: the commit's atomic group must be applied for this to answer. */
     add: async (ctx: restate.SessionContext, body: string) => {
       await ctx.db.execute('INSERT INTO notes (body) VALUES (?)', [body]);
       const row = await ctx.db.get<{ n: number }>('SELECT count(*) AS n FROM notes');
@@ -178,32 +178,31 @@ const call = async (path: string, body: unknown) => {
   return { status: r.status, text: await r.text() };
 };
 
-// 1. The attempt runs on the VM, and its commit is durable: the acked write
-//    that is a sync must come back, or `add` never answers.
+// 1. The attempt runs on the VM, and its commit is durable: the result of the
+//    commit's atomic group must come back, or `add` never answers.
 const added = await call('Recovery/k1/add', 'first');
-check(
-  '[A-10, A-36] a handler runs on the VM and its commit is acked (CommandAck on the negotiated protocol)',
-  added.text === '1',
-  added.text,
-);
+check('[A-10, A-36] a handler runs on the VM and its commit’s atomic group is applied', added.text === '1', added.text);
 
-// 2. Nothing is journaled as a run, and a commit's head write carries its sync.
+// 2. Nothing runs as a journaled `run`, and each commit is one atomic group,
+//    as the attempt record (`sys_journal_events`) shows them.
 const id = (
   await query<{ id: string }>(
     `SELECT id FROM sys_invocation WHERE target_service_name = 'Recovery' AND target_handler_name = 'add' LIMIT 1`,
   )
 )[0]?.id;
-const journal =
+const record =
   id === undefined
     ? []
-    : await query<{ entry_type: string; name: string }>(
-        `SELECT entry_type, name FROM sys_journal WHERE id = '${id}' ORDER BY index`,
-      );
-console.log('   journal:', journal.map((e) => `${e.entry_type}${e.name ? `(${e.name})` : ''}`).join(' '));
-check('no entry is a run: no `sync` run, and no `work` run', !journal.some((e) => /run/i.test(e.entry_type)));
+    : (
+        await query<{ event_json: string }>(`SELECT event_json FROM sys_journal_events WHERE id = '${id}' ORDER BY lsn`)
+      ).map((r) => JSON.parse(r.event_json) as { ty: string; kind?: string; name?: string });
+const actions = record.filter((e) => e.ty === 'ActionRecorded');
+console.log('   actions:', actions.map((e) => `${e.kind}${e.name ? `(${e.name})` : ''}`).join(' '));
+check('no action is a run', !actions.some((e) => /run/i.test(e.kind ?? '')));
+const groups = actions.filter((e) => e.kind === 'AtomicGroup');
 check(
-  'the commit wrote the head with its own sync, and no `v22/sync` clear',
-  journal.some((e) => e.name === 'v22/head') && !journal.some((e) => e.name === 'v22/sync'),
+  'each commit is one atomic group, and the database writes nothing outside them',
+  groups.length > 0 && groups.every((e) => e.name === 'commit') && !actions.some((e) => e.kind === 'SetState'),
 );
 
 // 3. Two reads of Restate awaited at once, which the selector existed to allow.
