@@ -95,7 +95,19 @@ answer, and its message is not stored, so a second turn in one invocation
 passes another `requestId`; across attempts the same id is the retry; across
 invocations an id the conversation holds returns that submission's answer,
 which makes a message under an id of the caller's own idempotent. A run that
-does not end `done` is a `TerminalError`. `messages()` reads through a read-only
+does not end `done` is a `TerminalError`. Two turns in one invocation
+([`pi-teller.ts`](../examples/docs/pi-teller.ts)):
+
+````ts
+confirm: (ctx, message: string) =>
+  pi(ctx, async ({ ask }) => {
+    const answer = await ask(message);
+    const check = await ask('In one line: which accounts and amounts did you just move?', {
+      requestId: `${ctx.request.id}:check`,
+    });
+    return { answer, check };
+  }),
+``` `messages()` reads through a read-only
 Harness, which runs nothing, unless this invocation has opened pi for
 writing; on a key never written it commits pi's storage migrations. `harness()` keeps model requests and tool calls alive
 and stops them on a cancellation (`keptModels`, `keptTools`), sets
@@ -135,7 +147,8 @@ The pieces, for a need the factory does not cover: `openSqlKvStorage`,
   request id. The history holds the cancelled message with no reply.
   `abortLeft` tells them apart by the table `restate_withpi_writer`, which
   pi's next writing commit after it fills with the invocation id, through
-  `openSqlKvStorage(ctx.db)`.
+  `openSqlKvStorage(ctx.db)`: give both the same `ctx.db`, not a wrapper of
+  it.
 
 ## Tables
 
@@ -155,3 +168,4 @@ packages. `test/slow.ts` is a session object whose model takes
 `SLOW_TOOL_SECONDS` (in `ctx.suspendable` with `SLOW_TOOL_SUSPENDS=1`) or
 that works `SLOW_WORK_SECONDS`, for a real server (give `PORT`;
 `NO_KEEPALIVE=1` turns the keep-alive off).
+````
