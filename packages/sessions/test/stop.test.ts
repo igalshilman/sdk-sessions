@@ -54,6 +54,19 @@ describe("an attempt's scopes", () => {
     expect(alive).toBe(1);
   });
 
+  it('a locator taken back is no longer asked', async () => {
+    const stop = new Stop();
+    const plain = stop.open();
+    let asked = 0;
+    const unlocate = locateScopes(() => (asked++, plain));
+    await stop.suspendable(async () => expect(stop.alive).toBe(0));
+    expect(asked).toBe(1);
+    unlocate();
+    await stop.suspendable(async () => expect(stop.alive).toBe(1));
+    expect(asked).toBe(1);
+    plain.release();
+  });
+
   it('[S-25][S-26] a pinned one counts on through a suspendable inside it, where a plain one stops counting', async () => {
     const stop = new Stop();
     // The scope `suspendable` finds around it, as a framework's hooks tell it.

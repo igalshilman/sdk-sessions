@@ -779,7 +779,7 @@ and what an integration of a framework can: `openScope` (a `ctx.stoppable`
 scope held open until it is released, for a framework's hooks; `pinned`, a
 `ctx.suspendable` inside it does not stop it), and `locateScopes` (to tell
 `ctx.suspendable` the scope a framework's hook opened apart from the work it
-keeps alive). Provisional, for libraries, from a context of an attempt on
+keeps alive; it returns a function that takes the locator back). Provisional, for libraries, from a context of an attempt on
 the VM: `invocationState` (state of the invocation's own, which every attempt
 of it finds), `readSignal` and `sendSignal` (signals addressed to an
 invocation, by name), and `flush` (resolves once every action before it is
