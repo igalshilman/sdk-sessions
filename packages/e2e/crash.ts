@@ -34,7 +34,7 @@
 // process die every third of a second, and a key's writes took minutes to get
 // through, while the requests queued behind them waited out the client.
 //
-//   pnpm --filter e2e crash   (RESTATE_SERVER=/path/to/restate-server to use another)
+//   pnpm --filter e2e crash   (RESTATE_SERVER=/path/to/restate-server: see restate-server.ts)
 //   ABORT_SEED=1234 pnpm --filter e2e crash   (again, as a failed run printed it)
 //   SOAK_MINUTES=60 CRASH_ORDERS=500 CRASH_ACCOUNTS=200 pnpm --filter e2e crash
 import { spawn } from 'node:child_process';
@@ -50,7 +50,7 @@ import type { Move, Statement } from '@restatedev/sessions/test/bank';
 import type { Audit, Transfer } from '@restatedev/sessions/test/ledger';
 import type { Order, Reservation } from '@restatedev/sessions/test/shop';
 import { seeded, seedFromEnv } from '@restatedev/sessions/test/random';
-import { RESTATE_SERVER as SERVER } from './restate-server.ts';
+import { spawnServer } from './restate-server.ts';
 import { assertNoneLeftSuspended } from './suspensions.ts';
 
 const INGRESS = 'http://127.0.0.1:8080';
@@ -119,7 +119,7 @@ const until = async (done: () => boolean) => {
 console.error(`logs in ${dir}`);
 
 const startServer = () =>
-  spawn(SERVER, ['--base-dir', join(dir, 'server')], {
+  spawnServer(['--base-dir', join(dir, 'server')], {
     env: { ...process.env, RESTATE_BIND_IP: '127.0.0.1', RESTATE_LISTEN_MODE: 'tcp' },
     stdio: ['ignore', log('server.log'), log('server.log')],
   });

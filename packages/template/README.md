@@ -24,10 +24,17 @@ where the lesson is:
 
 ```sh
 node src/01_object.ts                                                           # the lesson, on port 9080
-npx @restatedev/restate-server                                                  # Restate, in another terminal
-npx @restatedev/restate -y deployments register --force http://localhost:9080   # tell Restate where it is
+docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
+  -e RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true \
+  ghcr.io/restatedev/restate:session-objects-protocol
+npx @restatedev/restate -y deployments register --force http://host.docker.internal:9080   # tell Restate where it is
 curl localhost:8080/wallet/alice/hello
 ```
+
+Restate runs from the image of the runtime's `session-objects-protocol`
+branch, with the explicit recovery protocol's flag on: no released Restate
+serves session objects yet ([getting started](../../docs/getting-started.md#run-it)).
+It runs in Docker, so it reaches the lesson at `host.docker.internal`.
 
 To move on, stop the lesson, start the next one, and run the `register`
 command again. Keep Restate running: the wallets you filled in one lesson are

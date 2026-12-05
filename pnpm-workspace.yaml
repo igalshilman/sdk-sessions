@@ -6,8 +6,6 @@ packages:
 allowBuilds:
   '@google/genai': true
   '@parcel/watcher': true
-  # restate-server's usage analytics: not run.
-  '@scarf/scarf': false
   # testcontainers' ssh2 and its optional native speed-up: not built, the JS fallback is enough.
   cpu-features: false
   esbuild: true

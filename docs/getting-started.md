@@ -1,7 +1,7 @@
 # Getting started
 
 This page takes you from an empty directory to a session object that answers requests through Restate. It assumes
-Node 24 or later and nothing else.
+Node 24 or later and Docker, for Restate.
 
 ## Make a project
 
@@ -11,6 +11,12 @@ npm init -y
 npm pkg set type=module
 npm install @restatedev/sessions
 ```
+
+Until this version of `@restatedev/sessions` is published, install the packages this repository builds instead: at the
+repository's root, `pnpm install && pnpm build`, then
+`pnpm --filter @restatedev/sessions --filter ./packages/sessions/npm/<platform> pack --pack-destination /tmp/packs`
+(`<platform>` is `linux-x64-gnu`, `linux-arm64-gnu` or `darwin-arm64`), and here
+`npm install /tmp/packs/*.tgz`.
 
 `@restatedev/sessions` ships its native addon as a package per platform: Linux on x64 and arm64 (glibc 2.35 or later)
 and macOS on Apple silicon. On another machine, build it from this repository (`pnpm install && pnpm build` at its root)
@@ -55,13 +61,33 @@ await restate.serve(notes);
 
 ## Run it
 
+Start the service:
+
 ```sh
-node notes.ts                                                          # the service, on port 9080
-npx @restatedev/restate-server                                         # Restate, in another terminal
-npx @restatedev/restate deployments register http://localhost:9080    # tell Restate where the service is
-curl localhost:8080/notes/alice/add --json '"Buy milk"'
-curl localhost:8080/notes/alice/list                                   # ["Buy milk"]
+node notes.ts                                   # the service, on port 9080
 ```
+
+In another terminal, start Restate. Session objects run on Restate's explicit recovery protocol, which no released
+Restate serves yet: run the image of the runtime's `session-objects-protocol` branch, with the protocol's flag on.
+
+```sh
+docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
+  -e RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true \
+  ghcr.io/restatedev/restate:session-objects-protocol
+```
+
+In a third terminal, tell Restate where the service is, then call it. Restate runs in Docker, so it reaches the service
+at `host.docker.internal`:
+
+```sh
+npx @restatedev/restate deployments register http://host.docker.internal:9080
+curl localhost:8080/notes/alice/add --json '"Buy milk"'
+curl localhost:8080/notes/alice/list           # ["Buy milk"]
+```
+
+Without the CLI, register through Restate's admin API:
+`curl localhost:9070/deployments --json '{"uri": "http://host.docker.internal:9080"}'`. Restate's UI is at
+<http://localhost:9070>. Restate keeps its data in the container: a new container starts empty.
 
 ## When something goes wrong
 
@@ -70,8 +96,9 @@ curl localhost:8080/notes/alice/list                                   # ["Buy m
   how to make a handler safe to run again.
 - A statement the database rejects (SQL with an error) fails the request with a `TerminalError`, which Restate does not retry.
   See [the database](sessions/database.md#errors).
-- A Restate older than 1.8 (service protocol below V7) cannot run a session object: the invocation is answered with an
-  HTTP 415.
+- A Restate without the explicit recovery protocol (any release so far, or the image without the flag) cannot run a
+  session object: registering the service fails with "the Restate server is too old", and an invocation of another
+  protocol is answered with an HTTP 415.
 
 ## Next
 
@@ -84,4 +111,4 @@ curl localhost:8080/notes/alice/list                                   # ["Buy m
 - [S-4](semantics.md#attempts): a handler is exclusive per key, a view is shared.
 - [S-1](semantics.md#attempts): every attempt runs the function from its first line.
 - [S-34](semantics.md#how-an-attempt-ends): an SQL error becomes a `TerminalError`.
-- [S-38](semantics.md#how-an-attempt-ends): a protocol below V7 is answered 415.
+- [S-38](semantics.md#how-an-attempt-ends): another protocol is answered 415.

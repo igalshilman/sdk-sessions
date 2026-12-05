@@ -7,13 +7,12 @@
 // it waits for.
 //
 //   pnpm --filter e2e explicit-recovery
-import { spawn } from 'node:child_process';
 import { mkdtempSync, openSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as restate from '@restatedev/sessions';
-import { RESTATE_SERVER as SERVER } from './restate-server.ts';
+import { spawnServer } from './restate-server.ts';
 
 const ADMIN = 'http://127.0.0.1:9070';
 const INGRESS = 'http://127.0.0.1:8080';
@@ -111,7 +110,7 @@ const probe = restate.sessionObject({
 
 const dir = mkdtempSync(join(tmpdir(), 'recovery-'));
 const log = join(dir, 'server.log');
-const server = spawn(SERVER, ['--base-dir', join(dir, 'server')], {
+const server = spawnServer(['--base-dir', join(dir, 'server')], {
   env: {
     ...process.env,
     RESTATE_BIND_IP: '127.0.0.1',

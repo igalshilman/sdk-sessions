@@ -39,7 +39,7 @@ import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { withPi } from '@restatedev/ai/pi';
-import { RESTATE_SERVER as SERVER } from './restate-server.ts';
+import { spawnServer } from './restate-server.ts';
 import {
   ADMIN,
   admin,
@@ -191,7 +191,7 @@ async function run() {
   const dir = mkdtempSync(join(tmpdir(), 'restate-sessions-real-model-'));
   console.error(`logs in ${dir}`);
   const logOf = (name: string) => join(dir, `${name}.log`);
-  const server = spawn(SERVER, ['--base-dir', join(dir, 'server')], {
+  const server = spawnServer(['--base-dir', join(dir, 'server')], {
     env: { ...process.env, RESTATE_BIND_IP: '127.0.0.1', RESTATE_LISTEN_MODE: 'tcp' },
     stdio: ['ignore', openSync(logOf('server'), 'a'), openSync(logOf('server'), 'a')],
   });

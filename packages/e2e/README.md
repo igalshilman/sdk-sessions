@@ -1,11 +1,19 @@
 # End-to-end tests
 
-The tests against a real Restate server: the release that
-`@restatedev/restate-server` installs ([`restate-server.ts`](restate-server.ts)),
-or the binary `RESTATE_SERVER` names, which for the session objects must be
-one with the explicit recovery protocol and
-`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true` in the
-environment (CI takes the binary from the image below). `leak` and
+The tests against a real Restate server. The script suites start the binary
+`RESTATE_SERVER` names ([`restate-server.ts`](restate-server.ts)), with
+`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`: it must have
+the explicit recovery protocol, which no release has, so take the
+`restate-server` of the image below, as CI does (it needs glibc 2.39 or
+later):
+
+```sh
+id=$(docker create ghcr.io/restatedev/restate:session-objects-protocol)
+docker cp "$id:/usr/local/bin/restate-server" ./restate-server && docker rm "$id"
+RESTATE_SERVER=$PWD/restate-server pnpm --filter e2e concurrency
+```
+
+Without `RESTATE_SERVER` a suite fails at once, saying so. `leak` and
 `packaging` start no server. Each package's own tests, which need no server,
 are in its `test/` directory (`pnpm test` at the root runs them all).
 

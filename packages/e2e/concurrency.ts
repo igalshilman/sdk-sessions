@@ -7,14 +7,13 @@
 // request to the server. A wait is a call to a journaled service, `Helper`,
 // which sleeps.
 //
-//   pnpm --filter e2e concurrency   (RESTATE_SERVER=/path/to/restate-server to use another)
+//   pnpm --filter e2e concurrency   (RESTATE_SERVER=/path/to/restate-server: see restate-server.ts)
 import * as restate from '@restatedev/sessions';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, openSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
-import { RESTATE_SERVER as SERVER } from './restate-server.ts';
+import { spawnServer } from './restate-server.ts';
 import { assertNoneLeftSuspended } from './suspensions.ts';
 
 const INGRESS = 'http://127.0.0.1:8080';
@@ -324,7 +323,7 @@ if (
 ) {
   throw new Error(`a Restate server already listens at ${ADMIN}; stop it first`);
 }
-const server = spawn(SERVER, ['--base-dir', join(dir, 'server')], {
+const server = spawnServer(['--base-dir', join(dir, 'server')], {
   env: {
     ...process.env,
     RESTATE_BIND_IP: '127.0.0.1',

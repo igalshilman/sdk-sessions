@@ -52,7 +52,16 @@ const notes = restate.sessionObject({
 await restate.serve(notes);
 ```
 
+To run it: start the service, start Restate from its image (no released Restate serves session objects yet; see
+[Requirements](#requirements)), tell Restate where the service is, and call it through Restate
+([getting started](docs/getting-started.md) has every step):
+
 ```sh
+node packages/examples/basic/notes.ts           # the service, on port 9080
+docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
+  -e RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true \
+  ghcr.io/restatedev/restate:session-objects-protocol
+npx @restatedev/restate deployments register http://host.docker.internal:9080
 curl localhost:8080/notes/alice/add --json '"Buy milk"'
 curl localhost:8080/notes/alice/list
 ```
@@ -155,10 +164,11 @@ add a filter such as `stop`: `pnpm --filter @restatedev/ai test stop`.
 ### Tests against a real Restate server
 
 The `e2e` scripts that need a Restate server start one themselves: the
-1.8.0 release from `@restatedev/restate-server`, or the binary in
-`RESTATE_SERVER` if you set it. Session objects need a server with the
-explicit recovery protocol: CI sets `RESTATE_SERVER` to the `restate-server`
-of `ghcr.io/restatedev/restate:session-objects-protocol`. `leak` and
+binary in `RESTATE_SERVER`, with the explicit recovery protocol's flag on. No
+released server has the protocol: take the `restate-server` of
+`ghcr.io/restatedev/restate:session-objects-protocol`, as CI does (it needs
+glibc 2.39 or later); a script started without `RESTATE_SERVER` says how
+([`restate-server.ts`](packages/e2e/restate-server.ts)). `leak` and
 `packaging` need none. CI runs the ones below on pushes to `main` and on pull
 requests, after `pnpm test`; `pnpm --filter e2e test:e2e` runs the vitest
 tests of `packages/e2e/test` against that image, through testcontainers:

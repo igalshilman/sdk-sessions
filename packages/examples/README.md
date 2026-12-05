@@ -23,27 +23,25 @@ is answered with one model request.
 
 ## Run an example
 
+Restate runs from its image, since no released Restate serves session
+objects yet ([getting started](../../docs/getting-started.md#run-it)):
+
 ```sh
 node basic/notes.ts                                                           # the example, on port 9080
-npx @restatedev/restate-server                                               # Restate, in another terminal
-npx @restatedev/restate deployments register http://localhost:9080           # tell Restate where it is
+docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
+  -e RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true \
+  ghcr.io/restatedev/restate:session-objects-protocol
+npx @restatedev/restate deployments register http://host.docker.internal:9080 # tell Restate where it is
 curl localhost:8080/notes/alice/add --json '"Buy milk"'
 curl localhost:8080/notes/alice/list
 ```
 
-Each file's top comment has its own commands. Without the CLI, register
-through the admin API:
-`curl localhost:9070/deployments --json '{"uri": "http://localhost:9080"}'`.
+Restate in Docker reaches the example at the host's address, as the
+container sees it: `host.docker.internal`. Each file's top comment has its
+own commands. Without the CLI, register through the admin API:
+`curl localhost:9070/deployments --json '{"uri": "http://host.docker.internal:9080"}'`.
 
 To run another example on the same port with the same Restate, stop the
 first and register again with `--force`, since the address now serves
 other services:
-`npx @restatedev/restate -y deployments register --force http://localhost:9080`.
-
-With Restate in Docker, the example is at the host's address, as the
-container sees it:
-
-```sh
-docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway ghcr.io/restatedev/restate:1.8.0
-npx @restatedev/restate deployments register http://host.docker.internal:9080
-```
+`npx @restatedev/restate -y deployments register --force http://host.docker.internal:9080`.

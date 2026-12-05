@@ -2,11 +2,11 @@
  * Session objects on Restate's explicit recovery protocol, end to end: a
  * commit and its send in one atomic group, a call that outlives its attempt,
  * a signal the handler waits for, invocation state across attempts,
- * heartbeats, cancellation. Needs a Restate server with the protocol on
- * (`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`).
+ * heartbeats, cancellation. Needs a Restate server with the protocol on: its
+ * image, as docs/getting-started.md ("Run it") starts it.
  *
  *   PORT=9081 node basic/explicit-recovery.ts
- *   curl localhost:9070/deployments --json '{"uri": "http://localhost:9081"}'
+ *   curl localhost:9070/deployments --json '{"uri": "http://host.docker.internal:9081"}'
  *   curl localhost:8080/TsLedger/a/add --json '"first"'
  *   curl -X POST localhost:8080/TsMailer/a/sent
  *

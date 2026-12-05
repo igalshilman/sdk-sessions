@@ -10,6 +10,11 @@ cancellation do to a pi turn.
 npm install @restatedev/sessions @restatedev/ai @earendil-works/pi-durable@~1.7.0 @earendil-works/pi-ai@~1.7.0 @earendil-works/chord@~1.7.0
 ```
 
+Until this version is published, install `@restatedev/sessions`, its addon's package and `@restatedev/ai` packed from
+this repository, as [getting started](../getting-started.md#make-a-project) says (add `--filter @restatedev/ai` to its
+`pack`), and the pi packages from npm. Restate runs from its image, and the service is registered as there
+([run it](../getting-started.md#run-it)).
+
 The tool below builds its parameters with `@earendil-works/pi-schema`;
 install it too if you import it.
 

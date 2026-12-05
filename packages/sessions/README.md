@@ -676,8 +676,8 @@ the others (`node serve.ts` in [`packages/e2e/`](../e2e), or
 ```sh
 pnpm install && pnpm build   # from the repository root
 cd packages/e2e && node serve.ts ledger shop                       # the ledger and the shop, on port 9080
-npx @restatedev/restate-server                                       # Restate, in another terminal
-npx @restatedev/restate deployments register http://localhost:9080
+# Restate, in another terminal: its image, as docs/getting-started.md says
+npx @restatedev/restate deployments register http://host.docker.internal:9080
 curl localhost:8080/Ledger/bank/init --json '[8, 1000]'
 curl localhost:8080/Warehouse/apple/restock --json '{"id": "first", "qty": 10}'   # orders need stock
 curl localhost:8080/Orders/o1/place --json '{"sku": "apple", "qty": 2}'

@@ -95,19 +95,23 @@ test('an award counts once, however many attempts run it', async () => {
 
 ## Against a real Restate
 
-Run the program and a Restate server, register the program, and call it through Restate's ingress:
+Run the program and a Restate server, register the program, and call it through Restate's ingress. Restate runs from
+its image, with the explicit recovery protocol's flag on ([getting started](../getting-started.md#run-it)):
 
 ```sh
 node notes.ts
-npx @restatedev/restate-server
-npx @restatedev/restate deployments register http://localhost:9080
+docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
+  -e RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true \
+  ghcr.io/restatedev/restate:session-objects-protocol
+npx @restatedev/restate deployments register http://host.docker.internal:9080
 curl localhost:8080/notes/alice/add --json '"Buy milk"'
 ```
 
 - Restate's UI, at <http://localhost:9070>, shows each invocation, its attempts and its errors.
 - To see an attempt shut down or suspend without waiting a minute, shorten Restate's inactivity timeout and the
   heartbeat with it: the repository's tests run Restate with `RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT` set to 3
-  seconds and the services with `RESTATE_SESSIONS_HEARTBEAT=750`.
+  seconds (`-e RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT=3s` on `docker run`) and the services with
+  `RESTATE_SESSIONS_HEARTBEAT=750`.
 - [`packages/e2e`](../../packages/e2e/README.md) holds this repository's tests against a real server, a model for your
   own: [`crash.ts`](../../packages/e2e/crash.ts) kills services and the server mid-transfer and checks the balances,
   [`concurrency.ts`](../../packages/e2e/concurrency.ts) awaits calls and database calls together, and

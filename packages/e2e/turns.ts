@@ -11,7 +11,7 @@
 // tool's work of each key (`asked`), and the attempts of each invocation of
 // `chat` (`attempts`), both kept in the process, so lost when a check kills it.
 //
-//   pnpm --filter e2e turns   (RESTATE_SERVER=/path/to/restate-server to use another)
+//   pnpm --filter e2e turns   (RESTATE_SERVER=/path/to/restate-server: see restate-server.ts)
 //
 // Time. Restate's inactivity timeout is 3 s here (INACTIVITY), not a minute,
 // and the heartbeat 750 ms (RESTATE_SESSIONS_HEARTBEAT), not 20 s: an attempt
@@ -41,7 +41,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Asked, Turn } from '../ai/test/fakes/slow.ts';
-import { RESTATE_SERVER as SERVER } from './restate-server.ts';
+import { spawnServer } from './restate-server.ts';
 import {
   ADMIN,
   admin,
@@ -96,7 +96,7 @@ const log = (name: string) => logs.get(name) ?? logs.set(name, openSync(join(dir
 await refuseRunningServer();
 
 const startServer = () =>
-  spawn(SERVER, ['--base-dir', join(dir, 'server')], {
+  spawnServer(['--base-dir', join(dir, 'server')], {
     env: {
       ...process.env,
       RESTATE_BIND_IP: '127.0.0.1',

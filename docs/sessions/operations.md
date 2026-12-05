@@ -33,7 +33,8 @@ await endpoint.listen(9081);
 - A session object needs a bidirectional stream. A fetch or Lambda endpoint refuses its invocations with a
   `TerminalError`. An HTTP/1.1 handler serves one only when built with `{ bidirectional: true }`; otherwise the
   invocation fails, and Restate pauses it.
-- A Restate whose service protocol is below V7 (before 1.8) gets an HTTP 415, and the handler never runs.
+- A Restate without the explicit recovery protocol (any release so far, or the image without its flag) cannot register
+  a deployment with a session object, and an invocation of another protocol gets an HTTP 415: the handler never runs.
 - A size variable that is not a size, or an object store URL that names no store, fails every database open with
   its message. The process keeps serving and the invocations are retried: check its log.
 - Session objects are routed only on endpoints built from the copy of `@restatedev/restate-sdk` that
@@ -63,9 +64,9 @@ the first database open. Keep twice `RESTATE_SESSIONS_HEARTBEAT` below Restate's
   other state. Restate's UI hides these entries from the journal view.
 - A commit writes the pages it changed as an entry of a tail, then the head that points to it, and waits for Restate to
   acknowledge the head's write. Now and then a commit folds the tail into a checkpoint, whose packs never change.
-- An invocation starts with only the database's head preloaded. On protocol V7, which Restate 1.8 negotiates, a read
-  that misses the page cache is recorded in the invocation's journal with its value; on V8 it is not. The journal also
-  keeps the entries of earlier attempts.
+- An invocation starts with only the database's head preloaded; a read that misses the page cache fetches the pages
+  from the object's state. The explicit recovery protocol keeps no journal: what an attempt read is not recorded for
+  the next.
 - **The page cache** keeps, per process, the pages read and written and each database's state as of its last head.
   An attempt reads the stored head and fetches from Restate only the ranges the cache lacks. The cache keys include the
   database's random id, so one process can serve several Restate clusters.
@@ -77,7 +78,10 @@ the first database open. Keep twice `RESTATE_SESSIONS_HEARTBEAT` below Restate's
 
 ## Limits
 
-- Restate 1.8 or later; Node 24 or later; `@restatedev/restate-sdk` 1.18.2, which the package pins.
+- A Restate with the explicit recovery protocol and its flag on: the image
+  `ghcr.io/restatedev/restate:session-objects-protocol` with `RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`
+  ([getting started](../getting-started.md#run-it)); Node 24 or later; `@restatedev/restate-sdk` 1.18.2, which the
+  package pins.
 - One writer per key: handlers run one at a time per key, and views beside them.
 - No key/value state, `run`, `sleep`, awakeables or promises in a session object. Put them in a `restate.object`,
   `restate.service` or `restate.workflow`, and call it. A session object refuses the SDK's `restate.handlers.*`, and
@@ -88,7 +92,7 @@ the first database open. Keep twice `RESTATE_SESSIONS_HEARTBEAT` below Restate's
 
 ## Exactly
 
-- [S-38](../semantics.md#how-an-attempt-ends): protocols below V7 are answered 415.
+- [S-38](../semantics.md#how-an-attempt-ends): another protocol is answered 415.
 - [S-9](../semantics.md#keep-alive): the heartbeat interval.
 - [S-6](../semantics.md#attempts): the preloaded head.
 - [A-1](../semantics.md#restate), [A-4](../semantics.md#restate), [A-10](../semantics.md#restate): one writer per key,

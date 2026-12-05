@@ -66,7 +66,7 @@ sequenceDiagram
 
 - A crash: the process dies, or its connection to Restate breaks.
 - An error that is not a `TerminalError`. Restate retries after the error's `retryAfter` (milliseconds or a
-  `Duration`), or as Restate's retry policy says, which in Restate 1.8 can pause the invocation.
+  `Duration`), or as Restate's retry policy says, which can pause the invocation.
 - A shutdown: Restate closes an attempt it has heard nothing from for its inactivity timeout (a minute by default). The
   next attempt starts when a call it waited for answers, or at once if it waited for none. See
   [long work](long-work.md).

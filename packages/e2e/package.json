@@ -26,7 +26,6 @@
     "@restatedev/sessions": "workspace:*"
   },
   "devDependencies": {
-    "@restatedev/restate-server": "1.8.0",
     "testcontainers": "12.2.1"
   },
   "engines": {

@@ -10,8 +10,8 @@
  * and you call them through Restate:
  *
  *   node src/01_object.ts                                                           # serves the wallet on port 9080
- *   npx @restatedev/restate-server                                                  # Restate, in another terminal
- *   npx @restatedev/restate -y deployments register --force http://localhost:9080   # tells Restate where the wallet is
+ *   # Restate, in another terminal, from its image: README.md, or docs/getting-started.md
+ *   npx @restatedev/restate -y deployments register --force http://host.docker.internal:9080   # tells Restate where the wallet is
  *   curl localhost:8080/wallet/alice/hello                                          # "Hello, alice!"
  *
  * Every lesson serves on port 9080, so stop this one before you start the
