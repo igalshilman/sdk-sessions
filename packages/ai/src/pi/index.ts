@@ -14,7 +14,9 @@
 //
 // Crash: pi stores each commit in the key's database (storage.ts). The message
 // is submitted under the request id, so a retry waits for its run instead of
-// asking again, and pi resumes the run. A tool declared `replay: 'safe'` runs
+// asking again, and pi resumes the run; for the same reason an invocation asks
+// once (a second `ask` would find the first's message). The `agent` option is
+// what pi creates the root conversation with; pi keeps it after that. A tool declared `replay: 'safe'` runs
 // again under the same call id, so a callee invoked with an idempotency key
 // built from that id runs once. `restartLimit: Infinity` keeps pi from parking
 // work after 5 crashes.

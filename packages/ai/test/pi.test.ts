@@ -819,34 +819,47 @@ describe('withPi', () => {
     expect(systems[1]).not.toMatch(/Dutch/);
   });
 
-  it("[A-46] pi's configure on the root, through harness(), changes a conversation's agent: the next turn uses the new model", async () => {
-    const models = createModels();
-    models.setProvider(fakeProvider('teller', 'teller', teller));
-    models.setProvider(
-      fakeProvider('echo', 'echo', (context) => say(`echo: ${textOf(context.messages.at(-1)!.content)}`)),
-    );
-    const object = objectOf(bank, async () => 'moved 5');
-    const pi = withPi({ models, agent: { model } });
-    const chat = chatOn(pi);
-    // As packages/examples/docs/pi-reconfigure.ts does.
-    const reconfigure = (ctx: restate.SessionContext, modelId: string) =>
-      pi(ctx, async ({ harness }) => {
-        const root = await (await harness()).root(BACKGROUND_CONTEXT);
-        await root.configure({ model: { provider: modelId, modelId } }, BACKGROUND_CONTEXT);
-      });
-    expect(await object.run('inv1', (ctx) => chat(ctx, 'Hello')).result).toMatch(/^Ask me/);
-    await object.run('inv2', (ctx) => reconfigure(ctx, 'echo')).result;
-    expect(await object.run('inv3', (ctx) => chat(ctx, 'Hello')).result).toBe('echo: Hello');
-  });
+  it.each([
+    ['a key that chatted', true],
+    ["a key that never chatted: the conversation is created with the factory's agent first", false],
+  ] as const)(
+    "[A-46] pi's configure on the root, through harness(), changes a conversation's agent, on %s: the next turn uses the new model, with the factory's instructions",
+    async (_how, chatted) => {
+      const systems: string[] = [];
+      const models = createModels();
+      models.setProvider(fakeProvider('teller', 'teller', teller));
+      models.setProvider(
+        fakeProvider('echo', 'echo', (context) => {
+          systems.push(JSON.stringify(context.messages.flatMap((m) => (m.role === 'system' ? [m.sections] : []))));
+          return say(`echo: ${textOf(context.messages.at(-1)!.content)}`);
+        }),
+      );
+      const object = objectOf(bank, async () => 'moved 5');
+      const agent = { model, instructions: 'Answer briefly.' };
+      const pi = withPi({ models, agent });
+      const chat = chatOn(pi);
+      // As the `reconfigure` handler of packages/examples/docs/pi-teller.ts.
+      const reconfigure = (ctx: restate.SessionContext, modelId: string) =>
+        pi(ctx, async ({ harness }) => {
+          const root = await (await harness()).root(BACKGROUND_CONTEXT, { agent });
+          await root.configure({ model: { provider: modelId, modelId } }, BACKGROUND_CONTEXT);
+        });
+      const first = chatted ? await object.run('inv1', (ctx) => chat(ctx, 'Hello')).result : 'Ask me first';
+      expect(first).toMatch(/^Ask me/);
+      await object.run('inv2', (ctx) => reconfigure(ctx, 'echo')).result;
+      expect(await object.run('inv3', (ctx) => chat(ctx, 'Hello')).result).toBe('echo: Hello');
+      expect(systems.at(-1)).toMatch(/Answer briefly\./);
+    },
+  );
 });
 
 /**
  * A model of an 8000-token window whose every answer is long (600 words), so that a few turns pass pi's compaction
- * thresholds. A summarization request (its last message pi's `<conversation>` transcript) takes 300 ms, and ends as
- * aborted if its signal aborts first. `requests` records each request: its invocation, whether it summarizes, and how
- * it ended.
+ * thresholds. A summarization request (its last message pi's `<conversation>` transcript) takes `summaryMs`, any other
+ * `replyMs`; each ends as aborted if its signal aborts first. `requests` records each request: its invocation, whether
+ * it summarizes, and how it ended.
  */
-function longAnswers() {
+function longAnswers(summaryMs: number, replyMs: number) {
   const requests: { inv: string; summary: boolean; how?: 'answered' | 'aborted' }[] = [];
   const at = { inv: '' };
   const faux = fauxProvider({ provider: 'teller', models: [{ id: 'teller', contextWindow: 8000 }] });
@@ -856,7 +869,7 @@ function longAnswers() {
     const request: (typeof requests)[number] = { inv: at.inv, summary };
     requests.push(request);
     request.how = await new Promise<'answered' | 'aborted'>((resolve) => {
-      const timer = setTimeout(() => resolve('answered'), summary ? 300 : 0);
+      const timer = setTimeout(() => resolve('answered'), summary ? summaryMs : replyMs);
       options?.signal?.addEventListener('abort', () => {
         clearTimeout(timer);
         resolve('aborted');
@@ -870,35 +883,69 @@ function longAnswers() {
   return { models, requests, at };
 }
 
-/** Eight turns on one key, each in an invocation of its own, under `compaction`. */
-async function eightTurns(compaction: { reserveTokens: number; keepRecentTokens: number; backgroundTokens: number }) {
-  const { models, requests, at } = longAnswers();
-  const pi = withPi({
-    models,
-    agent: { model: { provider: 'teller', modelId: 'teller' } },
-    settings: { compaction },
-  });
+/** pi's compaction settings scaled to the 8000-token window: background above 8000 - 1000 - 4000 tokens. */
+const SCALED = { reserveTokens: 1000, keepRecentTokens: 500, backgroundTokens: 4000 };
+
+/**
+ * `turns` turns on one key, each in an invocation of its own, under `compaction`, the model as `longAnswers`; with
+ * `idle`, the closure awaits pi's `Harness.waitForIdle` after `ask`. The requests, in order.
+ */
+async function turnsOf(
+  turns: number,
+  compaction: { reserveTokens: number; keepRecentTokens: number; backgroundTokens: number },
+  { summaryMs = 300, replyMs = 0, idle = false } = {},
+) {
+  const { models, requests, at } = longAnswers(summaryMs, replyMs);
+  const pi = withPi({ models, agent: { model: { provider: 'teller', modelId: 'teller' } }, settings: { compaction } });
   const object = objectOf(bank, async () => 'moved 5');
-  for (let i = 1; i <= 8; i++) {
+  for (let i = 1; i <= turns; i++) {
     at.inv = `inv${i}`;
-    expect(await object.run(at.inv, (ctx) => pi(ctx, ({ ask }) => ask(`Turn ${i}`))).result).toMatch(/^word /);
+    const answer = await object.run(at.inv, (ctx) =>
+      pi(ctx, async ({ ask, harness }) => {
+        const answered = await ask(`Turn ${i}`);
+        if (idle) await (await harness()).waitForIdle(BACKGROUND_CONTEXT);
+        return answered;
+      }),
+    ).result;
+    expect(answer).toMatch(/^word /);
   }
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  return requests.filter((r) => r.summary);
+  await new Promise((resolve) => setTimeout(resolve, summaryMs + 100));
+  return requests;
 }
 
 describe("pi's compaction, at the closure's end", () => {
-  it('[A-48] a background compaction pi starts is aborted when the closure ends, and started again by the next turn: none completes in eight turns', async () => {
-    // pi's defaults scaled to the small window: background above 8000 - 1000 - 4000 tokens.
-    const summaries = await eightTurns({ reserveTokens: 1000, keepRecentTokens: 500, backgroundTokens: 4000 });
+  it('[A-48] a background compaction still running when the closure ends is aborted, and run again by the next turn; past `contextWindow - reserveTokens` pi compacts inside the turn', async () => {
+    const requests = await turnsOf(12, SCALED);
+    const summaries = requests.filter((r) => r.summary);
+    const first = summaries.findIndex((r) => r.how === 'answered');
+    const cut = summaries.slice(0, first);
+    // From the first turn past the background threshold, one summarization request per turn, each cut off.
+    expect(cut.length).toBeGreaterThanOrEqual(4);
+    expect(cut.every((r) => r.how === 'aborted')).toBe(true);
+    expect(new Set(cut.map((r) => r.inv)).size).toBe(cut.length);
+    // Then a turn whose context passes the blocking threshold waits for its compaction, which is answered.
+    expect(first).toBeGreaterThan(0);
+    expect(summaries.slice(first).every((r) => r.how === 'answered')).toBe(true);
+    expect(requests.filter((r) => !r.summary).every((r) => r.how === 'answered')).toBe(true);
+  }, 20_000);
+
+  it('[A-48] a background compaction that finishes before the turn ends completes', async () => {
+    // The turn's own request outlasts the summary.
+    const summaries = (await turnsOf(8, SCALED, { summaryMs: 50, replyMs: 300 })).filter((r) => r.summary);
+    expect(summaries.length).toBeGreaterThanOrEqual(1);
+    expect(summaries.every((r) => r.how === 'answered')).toBe(true);
+  }, 20_000);
+
+  it("[A-48] pi's Harness.waitForIdle in the closure does not wait for a background compaction: it is aborted all the same", async () => {
+    const summaries = (await turnsOf(8, SCALED, { idle: true })).filter((r) => r.summary);
     expect(summaries.length).toBeGreaterThanOrEqual(2);
     expect(summaries.every((r) => r.how === 'aborted')).toBe(true);
-    // One per turn from the first over the threshold on.
-    expect(new Set(summaries.map((r) => r.inv)).size).toBe(summaries.length);
-  });
+  }, 20_000);
 
   it('[A-48] with `backgroundTokens: 0`, pi compacts inside the turn that passes `contextWindow - reserveTokens`: the summary is answered', async () => {
-    const summaries = await eightTurns({ reserveTokens: 5000, keepRecentTokens: 500, backgroundTokens: 0 });
+    const summaries = (await turnsOf(8, { reserveTokens: 5000, keepRecentTokens: 500, backgroundTokens: 0 })).filter(
+      (r) => r.summary,
+    );
     expect(summaries.length).toBeGreaterThanOrEqual(1);
     expect(summaries.every((r) => r.how === 'answered')).toBe(true);
   });

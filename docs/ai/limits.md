@@ -1,10 +1,10 @@
 # Known limits
 
 This page lists what a pi agent on a session object does today that you may
-not expect, and what you can do about each now. Each
-item is a row of the specification's
-[known limits](../semantics.md#7-known-limits-and-open-decisions), where the
-alternative under consideration is named too.
+not expect, and what you can do about each now. An item with an id is stated
+exactly by that rule or assumption of the specification; the specification's
+[known limits](../semantics.md#7-known-limits-and-open-decisions) name the
+alternative under consideration for the limits that have one.
 
 ## Turns
 
@@ -38,11 +38,14 @@ retry; `restartLimit: Infinity` does not change it. Today: `withPi` passes
 `settings.retry` to pi unchanged, so a higher `maxRetries` allows more
 cut-offs, and more model retries too.
 
-**pi's background compaction never completes** (A-48). Once a conversation's
-context passes `contextWindow - reserveTokens - backgroundTokens`, pi starts
-a compaction in the background, a summarization request to the model. The
-closure's end closes pi, which aborts it, and the next turn starts another:
-each turn past that point pays for a summarization request that is cut off.
+**pi's background compaction is cut off at the closure's end** (A-48). Once a
+conversation's context passes `contextWindow - reserveTokens - backgroundTokens`,
+pi starts a compaction in the background, a summarization request to the
+model. The closure's end closes pi, which aborts it unless it has finished,
+and the next turn runs it again: with turns shorter than a summarization,
+each turn past that point pays for a summarization request that is cut off,
+until the context passes `contextWindow - reserveTokens`, where pi compacts
+inside the turn. pi's `waitForIdle` does not wait for it.
 Today: set `settings: { compaction: { backgroundTokens: 0 } }`. pi then starts
 no background compaction, and compacts inside the turn whose context passes
 `contextWindow - reserveTokens`, before that turn's model request: that turn
