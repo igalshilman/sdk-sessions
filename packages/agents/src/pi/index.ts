@@ -27,7 +27,8 @@
 // unanswered, as cancelled. `abortLeft` (left.ts) aborts a run another
 // invocation left, so the next message does not resume it, and keeps the runs
 // of this invocation's earlier attempts, told apart by the writer pi's
-// commits record (storage.ts).
+// commits record (storage.ts). A Harness on another database than `ctx.db`
+// gives `abortLeft` that database: `abortLeft(ctx, harness, context, db)`.
 export { openSqlKvStorage, SqlKvDatabase } from './storage.ts';
 export { keptModels } from './keepalive.ts';
 export { keptTools } from './tools.ts';

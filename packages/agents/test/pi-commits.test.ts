@@ -9,7 +9,7 @@ import { fauxProvider } from '@earendil-works/pi-ai/providers/faux';
 import type { SqliteExecutor } from '@earendil-works/pi-durable/storage/sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import { sqlAttempt } from '@restatedev/sessions/test/support';
-import { SqlKvDatabase, withPi } from '@restatedev/agents/pi';
+import { openSqlKvStorage, SqlKvDatabase, withPi } from '@restatedev/agents/pi';
 import { say, unavailable } from './fakes/pi.ts';
 import { objectOf } from './attempt.ts';
 
@@ -163,8 +163,8 @@ describe("the adapter's commits", () => {
 
 const bank = restate.sessionObject({ name: 'pi_retry_bank', handlers: {} });
 
-describe("pi's writes outside a transaction", () => {
-  it('[T-16] are its migrations only: once its tables exist, a turn writes in transactions, which record the writer', async () => {
+describe("pi's writes", () => {
+  it('[T-16] are all in transactions, its migrations at open included: no statement runs outside one, on a fresh key or after', async () => {
     const models = createModels();
     const faux = fauxProvider({ provider: 'teller', models: [{ id: 'teller' }] });
     const reply: Parameters<typeof faux.setResponses>[0][number] = async () => {
@@ -175,16 +175,24 @@ describe("pi's writes outside a transaction", () => {
     models.setProvider(faux.provider);
     const pi = withPi({ models, agent: { model: { provider: 'teller', modelId: 'teller' } } });
     const object = objectOf(bank, async () => undefined);
-    await object.run('inv1', (ctx) => pi(ctx, ({ ask }) => ask('Hi'))).result;
+    // The adapter's own statements, outside a transaction: a transaction's are its executor's.
     const run = vi.spyOn(SqlKvDatabase.prototype, 'run');
     const exec = vi.spyOn(SqlKvDatabase.prototype, 'exec');
+    const transaction = vi.spyOn(SqlKvDatabase.prototype, 'transaction');
     try {
+      // On a fresh key, opening pi's storage migrates it: one transaction, one commit.
+      let commits = 0;
+      await object.run('open', (ctx) => openSqlKvStorage(ctx.db), { onSync: async () => void commits++ }).result;
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect(commits).toBe(1);
+      expect(await object.run('inv1', (ctx) => pi(ctx, ({ ask }) => ask('Hi'))).result).toBe('Hello');
       expect(await object.run('inv2', (ctx) => pi(ctx, ({ ask }) => ask('Hi again'))).result).toBe('Hello');
       expect(run).not.toHaveBeenCalled();
       expect(exec).not.toHaveBeenCalled();
     } finally {
       run.mockRestore();
       exec.mockRestore();
+      transaction.mockRestore();
     }
   });
 });

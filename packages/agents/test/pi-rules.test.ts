@@ -4,6 +4,7 @@
 // it, so that an attempt can end, or the invocation be cancelled, during it.
 // The assumptions about pi (A-15 to A-20, A-34, A-38, A-41) are asserted on
 // pi-durable and pi-ai as installed.
+import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import * as restate from '@restatedev/sessions';
 import { BACKGROUND_CONTEXT, createContextKey, withContextValue } from '@earendil-works/chord/context';
@@ -22,7 +23,8 @@ import {
   type TaskId,
   type ToolRegistration,
 } from '@earendil-works/pi-durable';
-import { keptModels, keptTools, openSqlKvStorage, withPi } from '@restatedev/agents/pi';
+import { database } from '@restatedev/sessions/internal';
+import { abortLeft, keptModels, keptTools, openSqlKvStorage, withPi } from '@restatedev/agents/pi';
 import { callTools, say, textOf, unavailable } from './fakes/pi.ts';
 import { bankDyingIn, type Call, objectOf, until } from './attempt.ts';
 
@@ -282,6 +284,85 @@ async function cutInTool() {
   first.kill();
   return { object, calls, requests, pi };
 }
+
+/**
+ * A turn through the pieces, as a Harness wired by hand runs it: pi's Harness on `openSqlKvStorage(db)` (by default
+ * `ctx.db`), `abortLeft` on `db` if `left`, the message submitted under `requestId`, its answer read back as `ask`
+ * does; the run's status.
+ */
+async function byHand(
+  ctx: restate.SessionContext,
+  {
+    models,
+    db = ctx.db,
+    registry = createRegistry(),
+    left = false,
+  }: { models: Models; db?: restate.Database; registry?: ReturnType<typeof createRegistry>; left?: boolean },
+  message: string,
+  requestId: string,
+) {
+  const harness = await Harness.open(
+    await openSqlKvStorage(db),
+    { models: keptModels(ctx, models), registry: keptTools(ctx, registry) },
+    BACKGROUND_CONTEXT,
+  );
+  try {
+    if (left) await abortLeft(ctx, harness, BACKGROUND_CONTEXT, db);
+    const root = await harness.root(BACKGROUND_CONTEXT, { agent: { model } });
+    const input = { type: 'input' as const, content: message, requestId };
+    const settled = await (await root.submit(input, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+    if (settled.type === 'input' && settled.status === 'done') {
+      await root.entries({ minEntryId: settled.answer, maxEntryId: settled.answer }, 1, undefined, BACKGROUND_CONTEXT);
+    }
+    return settled.status;
+  } finally {
+    await harness.close(BACKGROUND_CONTEXT);
+  }
+}
+
+/** Two closures: `Hello` under `a`, then the transfer under `b`. */
+const twoClosures = (pi: ReturnType<typeof withPi>) => async (ctx: restate.SessionContext) => [
+  await pi(ctx, ({ ask }) => ask('Hello', { requestId: 'a' })),
+  await pi(ctx, ({ ask }) => ask('Please move 5 from 1 to 2', { requestId: 'b' })),
+];
+
+/** The same two turns through the pieces, without `abortLeft`. */
+const twoByHand = (models: Models) => async (ctx: restate.SessionContext) => [
+  await byHand(ctx, { models, registry: bankRegistry(ctx) }, 'Hello', 'a'),
+  await byHand(ctx, { models, registry: bankRegistry(ctx) }, 'Please move 5 from 1 to 2', 'b'),
+];
+
+/** pi models `teller/teller`: the first request fails as a provider error pi does not retry, later ones answer. */
+const firstFails = () =>
+  scripted(async (context, _signal, n) =>
+    n === 1 ? unavailable('400 Bad Request: the prompt is malformed') : tell(context),
+  );
+
+/** The key's live submissions, as `[request id, status]`, read through a read-only Harness in a handler. */
+const liveSubmissions = (object: ReturnType<typeof objectOf>, id = 'look') =>
+  object.run(id, async (ctx) => {
+    const harness = await Harness.open(
+      await openSqlKvStorage(ctx.db),
+      { models: createModels(), registry: createRegistry(), readOnly: true },
+      BACKGROUND_CONTEXT,
+    );
+    try {
+      const { submissions } = await harness.inspect(BACKGROUND_CONTEXT);
+      return submissions.map((s) => [s.requestId, s.status]);
+    } finally {
+      await harness.close(BACKGROUND_CONTEXT);
+    }
+  }).result;
+
+/** How `p` stands after `ms`: its value, its error's message, or 'pending'. */
+const after = (p: Promise<unknown>, ms: number) =>
+  Promise.race([
+    p.then(
+      (value) => value,
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    ),
+    new Promise((resolve) => setTimeout(() => resolve('pending'), ms)),
+  ]);
 
 /** A tool that parks until `wakeAt()` on its first run, and answers on the run after its wake. */
 /** The signal a parked `audit` waits for. */
@@ -739,6 +820,301 @@ describe('withPi: runs another invocation left (abortLeft)', () => {
     expect(calls).toHaveLength(1);
     expect(requests.slice(1)).toEqual([{ last: 'Hello', users: 2, how: 'answered' }]);
   });
+
+  it('[T-16] an invocation that aborted a run another left, then wrote and crashed: its retry keeps its own run, and answers', async () => {
+    const { models, requests } = teller();
+    // inv1 dies in its tool's call, and so does inv2's first attempt.
+    const { object, calls, inTool } = bankDyingIn(bank, [1, 2]);
+    const pi = withPi({ models, agent: { model }, tools: (ctx) => [transferOf(ctx)] });
+    const chat = (ctx: restate.SessionContext) => pi(ctx, ({ ask }) => ask('Please move 5 from 1 to 2'));
+    const left = object.run('inv1', chat);
+    await inTool(1);
+    left.kill();
+    const first = object.run('inv2', chat);
+    await inTool(2);
+    first.kill();
+    expect(await object.run('inv2', chat).result).toBe('Done: moved 5');
+    // inv1's call once; inv2's twice, under one idempotency key: its retry resumed its run.
+    expect(calls.map(([, call]) => call.idempotencyKey?.split(':')[0])).toEqual(['inv1', 'inv2', 'inv2']);
+    expect(new Set(calls.slice(1).map(([, call]) => call.idempotencyKey)).size).toBe(1);
+    expect(requests.map((r) => [r.last, r.users])).toEqual([
+      ['Please move 5 from 1 to 2', 1],
+      ['Please move 5 from 1 to 2', 2],
+      ['moved 5', 2],
+    ]);
+  });
+
+  it('[T-16] a Harness wired by hand on a named database, given to `abortLeft` too: a retry keeps its own run, and answers', async () => {
+    const { models, requests } = teller();
+    const { object, calls, inTool } = bankDyingIn(bank, [1]);
+    const turn = (ctx: restate.SessionContext) =>
+      byHand(
+        ctx,
+        { models, db: database(ctx.db, 'pi'), registry: bankRegistry(ctx), left: true },
+        'Please move 5 from 1 to 2',
+        ctx.request.id,
+      );
+    const first = object.run('inv1', turn);
+    await inTool(1);
+    first.kill();
+    expect(await object.run('inv1', turn).result).toBe('done');
+    expect(calls).toHaveLength(2);
+    expect(requests.map((r) => r.last)).toEqual(['Please move 5 from 1 to 2', 'moved 5']);
+    // The row is in the database pi's storage is on, and the key's own database has none.
+    const rows = await object.run('rows', async (ctx) => [
+      await database(ctx.db, 'pi').query('SELECT invocation FROM restate_withpi_writer'),
+      await ctx.db.values("SELECT name FROM sqlite_master WHERE name LIKE 'restate_%'"),
+    ]).result;
+    expect(rows).toEqual([[{ invocation: 'inv1' }], []]);
+  });
+});
+
+describe('withPi: the writer row and commits', () => {
+  it.each(['in the second closure’s tool call', 'between the two closures'] as const)(
+    '[T-16] a retry whose earlier attempt recorded the writer makes as many commits as the same retry without `abortLeft`: a crash %s',
+    async (where) => {
+      const retried = async (how: 'withPi' | 'by hand') => {
+        const { models } = teller();
+        const { object, inTool } = bankDyingIn(bank, [1]);
+        const pi = withPi({ models, agent: { model }, tools: (ctx) => [transferOf(ctx)] });
+        const between = Promise.withResolvers<void>();
+        const first = object.run(
+          'inv1',
+          where === 'between the two closures'
+            ? async (ctx) => {
+                await pi(ctx, ({ ask }) => ask('Hello', { requestId: 'a' }));
+                between.resolve();
+                return new Promise(() => {});
+              }
+            : twoClosures(pi),
+        );
+        await (where === 'between the two closures' ? between.promise : inTool(1));
+        first.kill();
+        const writer = await object.run('writer', (ctx) =>
+          ctx.db.values('SELECT invocation FROM restate_withpi_writer'),
+        ).result;
+        let commits = 0;
+        const answers = await object.run('inv1', how === 'withPi' ? twoClosures(pi) : twoByHand(models), {
+          onSync: async () => void commits++,
+        }).result;
+        return { writer, answers, commits };
+      };
+      const pieces = await retried('by hand');
+      const through = await retried('withPi');
+      expect(through.writer).toEqual([['inv1']]);
+      expect(pieces.answers).toEqual(['done', 'done']);
+      expect(through.answers).toEqual(['You said: Hello', 'Done: moved 5']);
+      expect(through.commits).toBe(pieces.commits);
+    },
+  );
+
+  it('[T-6][T-16] an attempt that opened pi for writing and has written nothing records the writer at its next open of pi’s storage: messages() in another closure makes a commit', async () => {
+    const { models } = teller();
+    const object = objectOf(bank, async () => 'moved 5');
+    const pi = withPi({ models, agent: { model } });
+    await object.run('inv1', (ctx) => pi(ctx, ({ ask }) => ask('Hello'))).result;
+    /** The commits of `messages()` in a closure of its own, after a closure that only opened `harness()` if `opened`. */
+    const commitsOfMessages = async (id: string, opened: boolean) => {
+      let commits = 0;
+      await object.run(
+        id,
+        async (ctx) => {
+          if (opened) await pi(ctx, async ({ harness }) => void (await harness()));
+          const before = commits;
+          await pi(ctx, ({ messages }) => messages());
+          return commits - before;
+        },
+        { onSync: async () => void commits++ },
+      ).result;
+      return commits;
+    };
+    expect(await commitsOfMessages('inv2', false)).toBe(0);
+    expect(await commitsOfMessages('inv3', true)).toBe(1);
+    expect(
+      await object.run('writer', (ctx) => ctx.db.values('SELECT invocation FROM restate_withpi_writer')).result,
+    ).toEqual([['inv3']]);
+  });
+
+  it.each([
+    ['no `invocation` column: the check’s read', '(note TEXT)', /no such column: invocation/],
+    [
+      'no `singleton` key: the first writing commit',
+      '(invocation TEXT)',
+      /ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint/,
+    ],
+  ])(
+    '[T-9][T-16] a table of the key named `restate_withpi_writer` with another shape fails the turn, before a model request: %s',
+    async (_, columns, error) => {
+      const { models, requests } = teller();
+      const object = objectOf(bank, async () => 'moved 5');
+      const run = object.run('inv1', async (ctx) => {
+        await ctx.db.execute(`CREATE TABLE restate_withpi_writer ${columns}`);
+        return withPi({ models, agent: { model } })(ctx, ({ ask }) => ask('Hello'));
+      });
+      await expect(run.result).rejects.toThrow(error);
+      expect(requests).toHaveLength(0);
+    },
+  );
+});
+
+describe('withPi: asks made at once', () => {
+  it('[T-3] two asks made at once, the first fails: the second stays queued and does not settle, also in a retry; the next invocation aborts it', async () => {
+    const { models, requests } = firstFails();
+    const object = objectOf(bank, async () => 'moved 5');
+    const pi = withPi({ models, agent: { model } });
+    const seen: unknown[] = [];
+    const handler = (ctx: restate.SessionContext) =>
+      pi(ctx, async ({ ask, harness }) => {
+        const first = ask('Hello', { requestId: 'a' });
+        const second = ask('Again', { requestId: 'b' });
+        seen.push(await after(first, 2000));
+        seen.push(await after(second, 1000));
+        const { submissions } = await (await harness()).inspect(BACKGROUND_CONTEXT);
+        seen.push(submissions.map((s) => [s.requestId, s.status]));
+        return second;
+      });
+    const attempt = object.run('inv1', handler);
+    await until(() => seen.length === 3, 'the second’s state', 6_000);
+    attempt.kill();
+    // A retry: the first's id returns its failure, the second's its queued submission.
+    const retry = object.run('inv1', handler);
+    await until(() => seen.length === 6, 'the retry’s state', 6_000);
+    retry.kill();
+    const state = ['unanswered: model_error', 'pending', [['b', 'queued']]];
+    expect(seen).toEqual([...state, ...state]);
+    expect(requests).toHaveLength(1);
+    expect(await liveSubmissions(object)).toEqual([['b', 'queued']]);
+    // The next invocation aborts it as a run left by another, and is answered; the second message never ran.
+    expect(await object.run('inv2', (ctx) => pi(ctx, ({ ask }) => ask('Hello again'))).result).toBe(
+      'You said: Hello again',
+    );
+    expect(await liveSubmissions(object)).toEqual([]);
+    expect(requests.map((r) => [r.last, r.users])).toEqual([
+      ['Hello', 1],
+      ['Hello again', 2],
+    ]);
+  }, 15_000);
+
+  it('[T-3] two asks made at once under `Promise.all`, the first fails: the invocation fails with its error, and the next one aborts the second', async () => {
+    const { models, requests } = firstFails();
+    const object = objectOf(bank, async () => 'moved 5');
+    const pi = withPi({ models, agent: { model } });
+    const run = object.run('inv1', (ctx) =>
+      pi(ctx, ({ ask }) => Promise.all([ask('Hello', { requestId: 'a' }), ask('Again', { requestId: 'b' })])),
+    );
+    await expect(run.result).rejects.toBeInstanceOf(restate.TerminalError);
+    await expect(run.result).rejects.toThrow(/^unanswered: model_error$/);
+    expect(await liveSubmissions(object)).toEqual([['b', 'queued']]);
+    expect(await object.run('inv2', (ctx) => pi(ctx, ({ ask }) => ask('Hello again'))).result).toBe(
+      'You said: Hello again',
+    );
+    expect(await liveSubmissions(object)).toEqual([]);
+    expect(requests.map((r) => [r.last, r.users])).toEqual([
+      ['Hello', 1],
+      ['Hello again', 2],
+    ]);
+  });
+
+  it('[T-3] with pi’s `afterFailedRun: "withdraw"`, two asks made at once, the first fails: the second rejects', async () => {
+    const { models, requests } = firstFails();
+    const object = objectOf(bank, async () => 'moved 5');
+    const pi = withPi({ models, agent: { model }, settings: { afterFailedRun: 'withdraw' } });
+    const outcomes = await object.run('inv1', (ctx) =>
+      pi(ctx, ({ ask }) => Promise.allSettled([ask('Hello', { requestId: 'a' }), ask('Again', { requestId: 'b' })])),
+    ).result;
+    expect(outcomes.map((o) => (o.status === 'rejected' ? String(o.reason) : o.value))).toEqual([
+      'TerminalError: unanswered: model_error',
+      'TerminalError: unanswered: run_failed',
+    ]);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('[T-3] with pi’s `followUpMode: "all"`, three asks made at once: the first runs alone, the other two share the next run and its answer', async () => {
+    const { models, requests } = teller();
+    const object = objectOf(bank, async () => 'moved 5');
+    const pi = withPi({ models, agent: { model }, settings: { followUpMode: 'all' } });
+    const answers = await object.run('inv1', (ctx) =>
+      pi(ctx, ({ ask }) =>
+        Promise.all([
+          ask('Hello', { requestId: 'a' }),
+          ask('Again', { requestId: 'b' }),
+          ask('Once more', { requestId: 'c' }),
+        ]),
+      ),
+    ).result;
+    expect(answers).toEqual(['You said: Hello', 'You said: Once more', 'You said: Once more']);
+    expect(requests.map((r) => [r.last, r.users])).toEqual([
+      ['Hello', 1],
+      ['Once more', 3],
+    ]);
+  });
+});
+
+describe('withPi: closures one after the other, across a retry', () => {
+  it('[T-12][T-13] a crash during the second closure’s model request; in the retry the first closure stays open after its ask: the second’s run resumes in its Harness, whose end cuts the request off again', async () => {
+    // Request 2 is cut off by the crash; request 3, made while the retry's first closure is open, by its end.
+    const { models, requests } = scripted((context, signal, n) =>
+      n === 2 || n === 3 ? hang(signal) : Promise.resolve(tell(context)),
+    );
+    const object = objectOf(bank, async () => 'moved 5');
+    const pi = retrying(models);
+    let attempts = 0;
+    const both = async (ctx: restate.SessionContext) => {
+      const retry = ++attempts > 1;
+      return [
+        await pi(ctx, async ({ ask }) => {
+          const answer = await ask('Hello', { requestId: 'a' });
+          // The closure goes on with other work; meanwhile its Harness runs what pi resumed.
+          if (retry) await until(() => requests.length === 3, 'a request while the first closure is open');
+          return answer;
+        }),
+        await pi(ctx, ({ ask }) => ask('Again', { requestId: 'b' })),
+      ];
+    };
+    const first = object.run('inv1', both);
+    await until(() => requests.length === 2, 'the second’s request out');
+    first.kill();
+    await until(() => requests[1]!.how !== undefined, 'the request’s end');
+    expect(await object.run('inv1', both).result).toEqual(['You said: Hello', 'You said: Again']);
+    expect(requests.map((r) => [r.last, r.users, r.how])).toEqual([
+      ['Hello', 1, 'answered'],
+      ['Again', 2, 'aborted'],
+      ['Again', 2, 'aborted'],
+      ['Again', 2, 'answered'],
+    ]);
+  });
+
+  it('[T-12][T-14] a crash during the second closure’s tool call, its tool installed in that closure only; in the retry the first closure stays open after its ask: the cut-off call runs again in its Harness, which lacks the tool', async () => {
+    const { models, requests } = teller();
+    const { object, calls, inTool } = bankDyingIn(bank, [1]);
+    const pi = withPi({ models, agent: { model } });
+    let attempts = 0;
+    const both = async (ctx: restate.SessionContext) => {
+      const retry = ++attempts > 1;
+      return [
+        await pi(ctx, async ({ ask }) => {
+          const answer = await ask('Hello', { requestId: 'a' });
+          if (retry) await until(() => requests.length === 3, 'a request while the first closure is open');
+          return answer;
+        }),
+        await pi(ctx, ({ ask, registry }) => {
+          registry.install(defineExtension({ name: 'bank', tools: [transferOf(ctx)] }));
+          return ask('Please move 5 from 1 to 2', { requestId: 'b' });
+        }),
+      ];
+    };
+    const first = object.run('inv1', both);
+    await inTool(1);
+    first.kill();
+    expect((await object.run('inv1', both).result)[0]).toBe('You said: Hello');
+    // The transfer did not run again: the first closure's Harness answered the call as interrupted, and asked the
+    // model with that result while the closure was open.
+    expect(calls).toHaveLength(1);
+    expect(requests).toHaveLength(3);
+    expect((await historyOf(object)).filter((m) => m.startsWith('toolResult: '))).toEqual([
+      expect.stringMatching(/interrupted and may have partially run/),
+    ]);
+  });
 });
 
 describe('withPi: request ids', () => {
@@ -831,6 +1207,34 @@ describe('withPi: request ids', () => {
       ['moved 5', 'answered'],
     ]);
     expect(calls).toHaveLength(2);
+  });
+
+  it('[T-3][T-12] an id that differs between attempts (a random one): the retry keeps the earlier run and submits the message again, two turns, and the tool moves twice', async () => {
+    const { models, requests } = teller();
+    const { object, calls, inTool } = bankDyingIn(bank, [1]);
+    const pi = withPi({ models, agent: { model }, tools: (ctx) => [transferOf(ctx)] });
+    const chat = (ctx: restate.SessionContext) =>
+      pi(ctx, ({ ask }) => ask('Please move 5 from 1 to 2', { requestId: randomUUID() }));
+    const first = object.run('inv1', chat);
+    await inTool(1);
+    first.kill();
+    // The retry's ask waits for the run of its own, new submission, queued behind the resumed one.
+    expect(await object.run('inv1', chat).result).toBe('Done: moved 5');
+    // The cut-off call again under its key, then a second transfer under another.
+    const keys = calls.map(([, call]) => call.idempotencyKey);
+    expect(keys).toHaveLength(3);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+    expect(requests.map((r) => [r.last, r.users])).toEqual([
+      ['Please move 5 from 1 to 2', 1],
+      ['moved 5', 1],
+      ['Please move 5 from 1 to 2', 2],
+      ['moved 5', 2],
+    ]);
+    expect((await historyOf(object)).filter((m) => m.startsWith('user: '))).toEqual([
+      'user: Please move 5 from 1 to 2',
+      'user: Please move 5 from 1 to 2',
+    ]);
   });
 
   it('[T-2] a requestId of null, or options of null, is the invocation id', async () => {

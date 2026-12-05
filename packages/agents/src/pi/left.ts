@@ -13,8 +13,9 @@
 // invocation that wrote pi on the key has ended. Once this check is done, pi's
 // next writing commit records this invocation as the writer (storage.ts), and
 // every run live from then on is its own. So a later attempt that finds itself
-// recorded keeps every live run; one that finds another invocation, or none,
-// aborts them: none of them is its own, as it has not written since its check.
+// recorded keeps every live run, and has nothing to record; one that finds
+// another invocation, or none, aborts them: none of them is its own, as it has
+// not written since its check.
 import type { Harness } from '@earendil-works/pi-durable';
 import type * as restate from '@restatedev/sessions';
 import { lastWriter, recordWriter } from './storage.ts';
@@ -25,18 +26,23 @@ type Context = Parameters<Harness['inspect']>[0];
 /**
  * Aborts the runs of conversations that hold a live input with a request id,
  * unless this invocation is the one that last wrote pi's storage after this
- * check; then records it as the writer of pi's next writing commit. Call it
+ * check; otherwise records it as the writer of pi's next writing commit. Call it
  * before this invocation's work (a prompt, a compaction, a wait). An input
  * without a request id is not a prompt, and pi's internal writes are not runs:
- * both are left alone.
+ * both are left alone. `db` is the database pi's storage was opened on
+ * (`openSqlKvStorage(db)`), by default `ctx.db`.
  */
-export async function abortLeft(ctx: restate.SessionContext, harness: Harness, context: Context): Promise<void> {
+export async function abortLeft(
+  ctx: restate.SessionContext,
+  harness: Harness,
+  context: Context,
+  db: restate.Database = ctx.db,
+): Promise<void> {
+  if ((await lastWriter(db)) === ctx.request.id) return;
   const { submissions } = await harness.inspect(context);
   const live = new Set(
     submissions.flatMap((s) => (s.type === 'input' && s.requestId !== undefined ? [s.conversationId] : [])),
   );
-  if (live.size > 0 && (await lastWriter(ctx.db)) !== ctx.request.id) {
-    for (const id of live) await (await harness.conversation(id, context))?.abort(context);
-  }
-  recordWriter(ctx.db, ctx.request.id);
+  for (const id of live) await (await harness.conversation(id, context))?.abort(context);
+  recordWriter(db, ctx.request.id);
 }

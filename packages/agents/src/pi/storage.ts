@@ -9,9 +9,15 @@
 // pi-durable's tables and indexes are prefixed `restate_pi_`, apart from yours.
 // The integration's own table, `restate_withpi_writer`, holds one row: the
 // invocation that last wrote pi's storage after `abortLeft` checked it
-// (left.ts). It is written in pi's own commits, in the first transaction of
-// the attempt that writes after the check, so it adds no commit. (pi writes
-// outside a transaction only as it migrates its tables at open, before.)
+// (left.ts), in the same database. It is written in the first transaction of
+// pi on that database that writes after the check, as part of it. pi writes
+// only in transactions, its migrations included: each open of its storage runs
+// them in one, which always runs statements, though on tables that are there
+// it changes nothing. So the row rides a commit pi makes anyway, unless the
+// attempt has written nothing since its check and opens pi's storage again
+// (another closure, a `messages()`): that open's migrations then commit the
+// row, a commit the attempt would not make otherwise. An attempt whose check
+// finds it recorded already records nothing, so a retry adds no commit.
 import type { DatabaseWriter, Database } from '@restatedev/sessions';
 import {
   SqliteStorage,
@@ -25,12 +31,12 @@ const PREFIX = 'restate_pi_';
 /** The table of the invocation that last wrote pi's storage after `abortLeft` checked it: one row. */
 const WRITER = 'restate_withpi_writer';
 
-/** The invocation each attempt's database records as pi's writer, by its `ctx.db`, and whether it has. */
+/** The invocation each attempt's database records as pi's writer, by the database object, and whether it has. */
 const writers = new WeakMap<Database, { invocation: string; recorded: boolean }>();
 
 /**
  * From now on, pi's next commit on `db` that writes also records `invocation` as the writer, once. `abortLeft` calls
- * it once it has checked the runs it found: every run live after that is the invocation's own.
+ * it once it has aborted the runs it found: every run live after that is the invocation's own.
  */
 export function recordWriter(db: Database, invocation: string): void {
   if (!writers.has(db)) writers.set(db, { invocation, recorded: false });

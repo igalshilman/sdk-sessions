@@ -96,8 +96,9 @@ export type Pi<Tool extends ToolRegistration = ToolRegistration> = {
   readonly ask: (message: string, options?: AskOptions) => Promise<string>;
   /**
    * The root conversation's messages, `[]` before its first turn. Read through a read-only Harness, which runs
-   * nothing, unless this invocation has opened pi for writing already; on a key never written, opening it commits
-   * pi's storage migrations.
+   * nothing, unless this invocation has opened pi for writing already. Opening pi's storage commits its migrations on
+   * a key never written, and the writer row (left.ts) after a closure of this attempt that opened pi for writing and
+   * wrote nothing.
    */
   readonly messages: () => Promise<readonly Message[]>;
   /**
