@@ -156,8 +156,7 @@ when the closure ends. A call after that rejects with a plain `Error`.
 It is opened on `ctx.db` with every model request and every tool call kept
 alive and stopped by a cancellation, `restartLimit: Infinity` unless your
 `settings` give one, and any run another invocation left aborted. For a
-Harness you open yourself, for example to batch pi's commits, the package
-exports the pieces (`openSqlKvStorage`, `SqlKvDatabase`, `keptModels`,
+Harness you open yourself, the package exports the pieces (`openSqlKvStorage`, `SqlKvDatabase`, `keptModels`,
 `keptTools`, `abortLeft`); the
 [package README](../../packages/ai/README.md#pi) lists them.
 

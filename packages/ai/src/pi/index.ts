@@ -24,11 +24,8 @@
 // may await a call to Restate in `ctx.suspendable`. A cancelled run ends
 // unanswered, as cancelled. `abortLeft` (left.ts) aborts a run another
 // invocation left, so the next message does not resume it.
-//
-// To batch commits, pass a `SqlKvDatabase` to `openSqlKvStorage` and open the
-// Harness with the pieces.
-export { openSqlKvStorage, SqlKvDatabase, type Commits, type SqlKvOptions } from './storage.ts';
-export { keptModels, type Effects } from './keepalive.ts';
+export { openSqlKvStorage, SqlKvDatabase } from './storage.ts';
+export { keptModels } from './keepalive.ts';
 export { keptTools } from './tools.ts';
 export { abortLeft } from './left.ts';
 export { withPi, type Pi, type PiOptions } from './factory.ts';

@@ -334,29 +334,29 @@ of an agent object (`signal`, `pending`, `status`, `stop`, `notifications`, `wat
 
 ## Summary
 
-| Seam                                                     | For                                                   | Verdict                       |
-| -------------------------------------------------------- | ----------------------------------------------------- | ----------------------------- |
-| `/internal` published                                    | everything non-public                                 | decide before                 |
-| handler options pass-through (`Entry`)                   | `explicitCancellation`, `ingressPrivate`, serdes      | decide before (public type)   |
-| cancellation default without the option                  | what a stop does                                      | decide before (default)       |
-| `cancelled` / `cancelCalls`                              | stop a turn's work and calls                          | additive later                |
-| `cancelled` does not suspend alone                       | a turn waiting on its cancellation                    | additive later (keep a test)  |
-| `needing`                                                | companion served beside its agent                     | additive later                |
-| `definitionOf`                                           | settings and companion from a context                 | additive later                |
-| `ScopeKey`                                               | per-attempt state                                     | additive later                |
-| `Link`                                                   | the layer's own links                                 | additive later / not needed   |
-| `rideCommit` / `flushRiders`                             | call records ride the result's commit                 | additive later                |
-| `deferSql` / `undeferSql`, `queued`, `commits: effects`  | pi's batched commits (still used by `@restatedev/ai`) | additive later                |
-| `start` / `attach`                                       | a workflow run once per id                            | additive later                |
-| `reset`                                                  | `clear`                                               | additive later                |
-| `database(db, name)`                                     | OpenCode's own database                               | decide before (stored, names) |
-| schema record and its names                              | library tables applied where used                     | decide before (stored, names) |
-| `restate_` table prefix                                  | library tables beside users'                          | decide before (namespace)     |
-| `<object>.prebuilt.restate`                              | the companion                                         | additive later (reserve now?) |
-| `[kind]` key of `remote` handles                         | keyed targets in tools                                | additive later                |
-| `sdk`                                                    | journaled companion, webhook, agentlib                | additive later                |
-| context behaviours (ids, signals, views, outbox, errors) | turns, stop, sync, steering, bookkeeping              | decide before (defaults)      |
-| `@restatedev/sessions/test/*`                            | the layer's tests                                     | additive later                |
+| Seam                                                     | For                                              | Verdict                       |
+| -------------------------------------------------------- | ------------------------------------------------ | ----------------------------- |
+| `/internal` published                                    | everything non-public                            | decide before                 |
+| handler options pass-through (`Entry`)                   | `explicitCancellation`, `ingressPrivate`, serdes | decide before (public type)   |
+| cancellation default without the option                  | what a stop does                                 | decide before (default)       |
+| `cancelled` / `cancelCalls`                              | stop a turn's work and calls                     | additive later                |
+| `cancelled` does not suspend alone                       | a turn waiting on its cancellation               | additive later (keep a test)  |
+| `needing`                                                | companion served beside its agent                | additive later                |
+| `definitionOf`                                           | settings and companion from a context            | additive later                |
+| `ScopeKey`                                               | per-attempt state                                | additive later                |
+| `Link`                                                   | the layer's own links                            | additive later / not needed   |
+| `rideCommit` / `flushRiders`                             | call records ride the result's commit            | additive later                |
+| `deferSql` / `undeferSql`, `queued`, `commits: effects`  | pi's batched commits (mode since removed)        | additive later                |
+| `start` / `attach`                                       | a workflow run once per id                       | additive later                |
+| `reset`                                                  | `clear`                                          | additive later                |
+| `database(db, name)`                                     | OpenCode's own database                          | decide before (stored, names) |
+| schema record and its names                              | library tables applied where used                | decide before (stored, names) |
+| `restate_` table prefix                                  | library tables beside users'                     | decide before (namespace)     |
+| `<object>.prebuilt.restate`                              | the companion                                    | additive later (reserve now?) |
+| `[kind]` key of `remote` handles                         | keyed targets in tools                           | additive later                |
+| `sdk`                                                    | journaled companion, webhook, agentlib           | additive later                |
+| context behaviours (ids, signals, views, outbox, errors) | turns, stop, sync, steering, bookkeeping         | decide before (defaults)      |
+| `@restatedev/sessions/test/*`                            | the layer's tests                                | additive later                |
 
 ## What the layer's frameworks imported from the adapter files
 

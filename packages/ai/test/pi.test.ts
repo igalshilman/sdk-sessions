@@ -19,15 +19,7 @@ import {
   type Registry,
   ROOT_CONVERSATION_ID,
 } from '@earendil-works/pi-durable';
-import {
-  type Commits,
-  keptModels,
-  keptTools,
-  openSqlKvStorage,
-  type PiOptions,
-  SqlKvDatabase,
-  withPi,
-} from '@restatedev/ai/pi';
+import { keptModels, keptTools, openSqlKvStorage, type PiOptions, withPi } from '@restatedev/ai/pi';
 import { callTools, fakeProvider, say, teller, textOf, unavailable } from './fakes/pi.ts';
 import { bankDyingIn, objectOf } from './attempt.ts';
 
@@ -151,68 +143,6 @@ const historyIn = (db: restate.Database) =>
 /** pi's history, read in a view: a view's database reads only, and `openSqlKvStorage` takes a handler's. */
 const history = (ctx: restate.ViewContext) => historyIn(ctx.db as restate.Database);
 
-/**
- * A turn of pi for `message` with its commits written as `commits` says. With `'effects'`, it drives the batch
- * itself, as pi/index.ts says a caller must: the commits between two effects share one transaction, so each effect
- * (a model request, a tool) writes what came before it first, and so does the run's end.
- */
-async function batchedTurn(
-  ctx: restate.SessionContext,
-  message: string,
-  models: ReturnType<typeof createModels>,
-  commits: Commits,
-) {
-  const context = BACKGROUND_CONTEXT;
-  let lost: unknown;
-  const database = new SqlKvDatabase(ctx.db, { commits, failed: (error) => (lost = error) });
-  const transfer = defineTool({
-    name: 'transfer',
-    description: 'Move money.',
-    parameters: obj({ from: int(), to: int(), amount: int() }),
-    replay: 'safe',
-    execute: async (args, { callId }) => {
-      // A tool is an effect: what pi committed before it is written first, and its own commits are not batched.
-      const ended = database.effectStarted();
-      try {
-        await database.flush();
-        const moved = await ctx.rpc(books, 'main', { idempotencyKey: `${ctx.request.id}:${callId}` }).transfer(args);
-        return { output: [{ type: 'text', text: moved }] };
-      } finally {
-        ended();
-      }
-    },
-  });
-  const registry = createRegistry();
-  registry.install(defineExtension({ name: 'bank', tools: [transfer] }));
-  const effects = { started: () => database.effectStarted(), flush: () => database.flush() };
-  const harness = await Harness.open(
-    await openSqlKvStorage(ctx.db, database),
-    {
-      models: keptModels(ctx, models, effects),
-      registry: keptTools(ctx, registry),
-      settings: { restartLimit: Infinity },
-    },
-    context,
-  );
-  try {
-    const root = await harness.root(context, { agent: { model: { provider: 'teller', modelId: 'teller' } } });
-    database.armed = true;
-    try {
-      const submission = await root.submit({ type: 'input', content: message, requestId: ctx.request.id }, context);
-      const { status, reason } = await submission.wait(context);
-      if (status !== 'done') throw new restate.TerminalError(`unanswered: ${reason ?? status}`);
-    } finally {
-      database.armed = false;
-      await database.flush();
-    }
-    if (lost !== undefined) throw lost;
-    const { messages } = await root.context(context);
-    return textOf(messages.at(-1)!.content);
-  } finally {
-    await harness.close(context);
-  }
-}
-
 describe('pi on a plain session object, through its integration', () => {
   it('[T-8][T-12][A-16][U-7] finishes a turn its attempt died in, without asking the model again, and continues it', async () => {
     const { models, asked, seen, kept } = tellerModels(() => object.open());
@@ -275,20 +205,6 @@ describe('pi on a plain session object, through its integration', () => {
   it('reads an empty history in a handler on a key never written', async () => {
     const object = objectOf(bank, async () => 'moved 5');
     expect(await object.run('read', (ctx) => historyIn(ctx.db)).result).toEqual([]);
-  });
-
-  it("batches pi's commits between effects natively (`commits: 'effects'`), with fewer writes", async () => {
-    const writes: Record<Commits, number> = { each: 0, effects: 0 };
-    for (const commits of ['each', 'effects'] as const) {
-      const { models } = tellerModels();
-      const object = objectOf(bank, async (call) => `moved ${(call.parameter as { amount: number }).amount}`);
-      const run = object.run('inv1', (ctx) => batchedTurn(ctx, 'Please move 5 from 1 to 2', models, commits), {
-        onSync: async () => void writes[commits]++,
-      });
-      expect(await run.result).toBe('Done: moved 5');
-    }
-    expect(writes.effects).toBeGreaterThan(0);
-    expect(writes.effects).toBeLessThan(writes.each);
   });
 });
 

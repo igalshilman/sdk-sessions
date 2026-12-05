@@ -84,7 +84,7 @@ the closure, in its `registry`. The closure gets, fresh for each invocation:
 - `messages()`: the root conversation's messages, `[]` before its first turn; resumes nothing.
 - `harness()`: pi's Harness, opened for writing; `ask` uses the same one.
 
-Exported types: `PiOptions`, `Pi`, `SqlKvOptions`, `Commits`, `Effects`.
+Exported types: `PiOptions`, `Pi`.
 
 From the first `ask` or `harness()`, pi may run a tool call a crash cut off.
 `ask` submits the message under the request id, so a retry waits for the
@@ -103,7 +103,8 @@ storage migrates its tables as it opens, and a view's database refuses writes.
 The pieces, for a need the factory does not cover: `openSqlKvStorage`,
 `SqlKvDatabase`, `keptModels`, `keptTools`, `abortLeft`.
 
-- `openSqlKvStorage(ctx.db)`: pi-durable's storage.
+- `openSqlKvStorage(ctx.db)`: pi-durable's storage, each pi commit one
+  transaction of the session (`SqlKvDatabase`, chord's SQLite facade over it).
 - `keptModels(ctx, models)`: the model registry, each request kept alive.
 - `registry: keptTools(ctx, registry)` as the Harness opens: every tool of
   the registry kept alive.
@@ -118,10 +119,6 @@ The pieces, for a need the factory does not cover: `openSqlKvStorage`,
   again for the reply that called the tool. What the tool did before the
   `ctx.suspendable` is done again.
 - A crash in a tool resumes the turn without asking the model again.
-- `new SqlKvDatabase(ctx.db, { commits: 'effects' })` batches pi's commits
-  between effects; the handler drives it (arm it during the run, start an
-  effect around each tool, pass `effects` to `keptModels`, flush at the end).
-  `withPi` does not batch: open the Harness with the pieces for that.
 - **Stopping a turn:** `keptModels` gives each request the stop signal
   beside pi's own, and `keptTools` gives it to each tool as its chord
   context's `abortSignal`; pi commits an aborted request as the run's

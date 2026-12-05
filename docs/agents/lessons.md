@@ -180,6 +180,11 @@ lessons:
 - **pi's `commits: 'effects'`** was kept opt-in, not the default: it loses what pi commits between one effect's result
   and the next effect's start in a crash, which widens the window in which a non-replayable tool is told it was
   interrupted (commit `5822c74e`). CI ran the agents suite and the e2e crash and steering suites a second time with it.
+  The mode was later removed (commit `ec8ab42d`): with it, pi-durable's retry checkpoint (the task `sleeping`, with its
+  deadline) stayed in the unwritten batch while pi waited out its backoff outside any keep-alive scope, so Restate
+  closed the silent attempt, the batch was lost, and the next attempt started the same backoff again; a session whose
+  inactivity timeout was at or below the backoff never recovered. Each pi commit is now one transaction of the
+  session.
 
 ## Invariants the tests pin
 

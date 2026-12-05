@@ -41,28 +41,16 @@ const REQUESTS = new Set<PropertyKey>([
  */
 const STOPPING = new Set<PropertyKey>(['cancelDeferred']);
 
-/** Batched-commit hooks for model requests, which are effects (see `SqlKvDatabase`). */
-export interface Effects {
-  /** The request starts: commits are written immediately until the returned function is called. */
-  started(): () => void;
-  flush(): Promise<void>;
-}
-
 /**
  * Keeps `stream` alive until `result()` settles (pi-ai ends an aborted stream
  * with an error event), the consumer stops iterating, or `signal` aborts.
- * A stream that reaches none of these leaves its effect open and batching off.
  */
 function keptStream(
   alive: { release(): void },
   stream: AssistantMessageEventStream,
   signal: AbortSignal,
-  ended: () => void,
 ): AssistantMessageEventStream {
-  const release = () => {
-    alive.release();
-    ended();
-  };
+  const release = () => alive.release();
   stream.result().then(release, release);
   signal.addEventListener('abort', release, { once: true });
   if (signal.aborted) release();
@@ -88,11 +76,9 @@ function keptStream(
 
 /**
  * Wraps `models` so that each request keeps the attempt of `ctx` alive while
- * it is open and is aborted by the stop signal (except `STOPPING`). With
- * `effects`, each request is also an effect. A stream does not wait for its
- * flush: a model request has no effect that must not repeat.
+ * it is open and is aborted by the stop signal (except `STOPPING`).
  */
-export function keptModels<M extends Models>(ctx: restate.SessionContext, models: M, effects?: Effects): M {
+export function keptModels<M extends Models>(ctx: restate.SessionContext, models: M): M {
   return new Proxy(models, {
     get(target, property) {
       const member: unknown = Reflect.get(target, property, target);
@@ -100,9 +86,6 @@ export function keptModels<M extends Models>(ctx: restate.SessionContext, models
       const method = member.bind(target) as (...args: unknown[]) => unknown;
       if (STREAMS.has(property)) {
         return (...args: unknown[]) => {
-          const ended = effects?.started() ?? (() => {});
-          // A failed flush fails the attempt (storage.ts), not this request.
-          void effects?.flush().catch(() => {});
           const alive = openScope(ctx);
           const kept = withSignal(args, alive.signal);
           const signal = (kept[OPTIONS] as { signal: AbortSignal }).signal;
@@ -111,26 +94,16 @@ export function keptModels<M extends Models>(ctx: restate.SessionContext, models
             stream = method(...kept) as AssistantMessageEventStream;
           } catch (error) {
             alive.release();
-            ended();
             throw error;
           }
-          return keptStream(alive, stream, signal, ended);
+          return keptStream(alive, stream, signal);
         };
       }
       if (REQUESTS.has(property)) {
         const request = STOPPING.has(property)
           ? (args: unknown[]) => ctx.working(() => method(...args) as Promise<unknown>)
           : (args: unknown[]) => ctx.stoppable((signal) => method(...withSignal(args, signal)) as Promise<unknown>);
-        if (!effects) return (...args: unknown[]) => request(args);
-        return async (...args: unknown[]) => {
-          const ended = effects.started();
-          try {
-            await effects.flush();
-            return await request(args);
-          } finally {
-            ended();
-          }
-        };
+        return (...args: unknown[]) => request(args);
       }
       return method;
     },
