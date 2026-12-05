@@ -3,9 +3,9 @@
 // no work held the stop signal (the attempt had ended, or it was between
 // requests), or crashed while stopping. Restate considers that turn over, but
 // `Harness.open` would dispatch its tasks again and ask the model for a message
-// whose invocation ended. `Conversation.abort()` commits abort marks first, so
-// the run's tasks run their abort handlers, not their progress, and its inputs
-// settle unanswered. The run of an earlier attempt of this invocation is kept:
+// whose invocation ended. `Conversation.abort()` commits abort marks before its
+// scheduler dispatches, so the run's tasks run their abort handlers, not their
+// progress, and its inputs settle unanswered. The run of an earlier attempt of this invocation is kept:
 // the retry resumes it.
 //
 // Which runs are this invocation's own is not in the request ids, which the
@@ -43,6 +43,10 @@ export async function abortLeft(
   const live = new Set(
     submissions.flatMap((s) => (s.type === 'input' && s.requestId !== undefined ? [s.conversationId] : [])),
   );
-  for (const id of live) await (await harness.conversation(id, context))?.abort(context);
+  const conversations = await Promise.all([...live].map((id) => harness.conversation(id, context)));
+  // `abort()` resumes pi's scheduler, which dispatches in a later microtask, and queues its marks' commit before it
+  // yields. So every abort is called before any is awaited: the scheduler's first dispatch comes after all the marks,
+  // where one conversation's abort awaited alone would let it run another's tasks.
+  await Promise.all(conversations.flatMap((conversation) => (conversation ? [conversation.abort(context)] : [])));
   recordWriter(db, ctx.request.id);
 }

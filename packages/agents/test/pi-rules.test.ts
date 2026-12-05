@@ -246,6 +246,30 @@ async function leftBy(requestId: string | undefined) {
   return { answer, calls };
 }
 
+/**
+ * inv1 opens the root and an ownerless conversation through `harness()`, submits `message` to each under a request id
+ * of its own, and is killed once `cut` holds: both runs are left. Then inv2 asks `Hi` under `hi`.
+ */
+async function leftInTwo(models: Models, message: string, object: ReturnType<typeof objectOf>, cut: () => boolean) {
+  const pi = withPi({ models, agent: { model }, tools: (ctx) => [transferOf(ctx)] });
+  const first = object.run('inv1', (ctx) =>
+    pi(ctx, async ({ harness }) => {
+      const opened = await harness();
+      const root = await opened.root(BACKGROUND_CONTEXT, { agent: { model } });
+      const other = await opened.createConversation(
+        { ownership: { kind: 'ownerless' }, agent: { model } },
+        BACKGROUND_CONTEXT,
+      );
+      await root.submit({ type: 'input', content: message, requestId: 'a' }, BACKGROUND_CONTEXT);
+      await other.submit({ type: 'input', content: message, requestId: 'b' }, BACKGROUND_CONTEXT);
+      return new Promise(() => {});
+    }),
+  );
+  await until(cut, 'both runs cut off');
+  first.kill();
+  return object.run('inv2', (ctx) => pi(ctx, ({ ask }) => ask('Hi', { requestId: 'hi' }))).result;
+}
+
 /** inv1 asks `Hello` under `a`, then the transfer under `b`, and dies in the transfer's call. */
 async function diesInSecond() {
   const { models, requests } = teller();
@@ -755,6 +779,27 @@ describe('withPi: runs another invocation left (abortLeft)', () => {
       expect(calls).toHaveLength(1);
     },
   );
+
+  it('[T-16] aborts the runs of two conversations another invocation left in their model requests: neither asks the model again', async () => {
+    const { models, requests } = scripted(async (context, signal, n) => (n <= 2 ? hang(signal) : tell(context)));
+    const object = objectOf(bank, async () => 'moved 5');
+    const answer = await leftInTwo(models, 'Hello', object, () => requests.length === 2);
+    expect(answer).toBe('You said: Hi');
+    expect(requests.map((r) => [r.last, r.how])).toEqual([
+      ['Hello', 'aborted'],
+      ['Hello', 'aborted'],
+      ['Hi', 'answered'],
+    ]);
+  });
+
+  it('[T-16] aborts the runs of two conversations another invocation left in their tool calls: neither calls its tool again', async () => {
+    const { models, requests } = teller();
+    const { object, calls } = bankDyingIn(bank, [1]);
+    const answer = await leftInTwo(models, 'Please move 5 from 1 to 2', object, () => calls.length === 2);
+    expect(answer).toBe('You said: Hi');
+    expect(calls).toHaveLength(2);
+    expect(requests.map((r) => r.last)).toEqual(['Please move 5 from 1 to 2', 'Please move 5 from 1 to 2', 'Hi']);
+  });
 
   it('[T-16] keeps the run of an input without a request id: pi resumes it', async () => {
     const { calls } = await leftBy(undefined);
