@@ -813,6 +813,41 @@ describe('withPi: request ids', () => {
     ]);
   });
 
+  it("[T-12] a crash during the second of two asks made in two closures: the retry gets the first's stored answer, and the second completes once", async () => {
+    const { models, requests } = teller();
+    const { object, calls, inTool } = bankDyingIn(bank, [1]);
+    const pi = withPi({ models, agent: { model }, tools: (ctx) => [transferOf(ctx)] });
+    const both = async (ctx: restate.SessionContext) => [
+      await pi(ctx, ({ ask }) => ask('Hello', { requestId: 'a' })),
+      await pi(ctx, ({ ask }) => ask('Please move 5 from 1 to 2', { requestId: 'b' })),
+    ];
+    const first = object.run('inv1', both);
+    await inTool(1);
+    first.kill();
+    expect(await object.run('inv1', both).result).toEqual(['You said: Hello', 'Done: moved 5']);
+    expect(requests.map((r) => [r.last, r.how])).toEqual([
+      ['Hello', 'answered'],
+      ['Please move 5 from 1 to 2', 'answered'],
+      ['moved 5', 'answered'],
+    ]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('[T-2] a requestId of null, or options of null, is the invocation id', async () => {
+    const { models, requests } = teller();
+    const object = objectOf(bank, async () => 'moved 5');
+    const pi = withPi({ models, agent: { model } });
+    const answers = await object.run('inv1', (ctx) =>
+      pi(ctx, async ({ ask }) => [
+        await ask('Hello', { requestId: null as unknown as string }),
+        await ask('Again', null as unknown as undefined),
+        await ask('Once more'),
+      ]),
+    ).result;
+    expect(answers).toEqual(['You said: Hello', 'You said: Hello', 'You said: Hello']);
+    expect(requests).toHaveLength(1);
+  });
+
   it('[T-12][T-16] a retry that makes the same asks in the other order: each finds its own submission', async () => {
     const { object, pi, requests } = await diesInSecond();
     const answers = await object.run('inv1', (ctx) =>

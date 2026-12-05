@@ -69,9 +69,8 @@ export type AskOptions = {
 export type Pi<Tool extends ToolRegistration = ToolRegistration> = {
   /**
    * This invocation's tools, the `tools` option's already in it. Install more before the first `ask` or
-   * `harness()`: from then on pi may run again a tool call a crash cut off (at `ask`'s submit, or in `harness()` when
-   * it aborts a run another invocation left), and a call whose tool it does not find then ends as interrupted ("may
-   * have partially run").
+   * `harness()`: from then on pi may run again a tool call a crash cut off (once its scheduler runs, at `ask`'s
+   * submit), and a call whose tool it does not find then ends as interrupted ("may have partially run").
    */
   readonly registry: Registry<Tool>;
   /**
@@ -165,8 +164,9 @@ export function withPi<Tool extends ToolRegistration = ToolRegistration>(options
     const pi: Pi<Tool> = {
       registry,
       harness,
-      ask: async (message, { requestId = ctx.request.id } = {}) => {
+      ask: async (message, given) => {
         live();
+        const requestId = given?.requestId ?? ctx.request.id;
         const root = await (await harness()).root(context, { agent });
         const submission = await root.submit({ type: 'input', content: message, requestId }, context);
         const settled = await submission.wait(context);
