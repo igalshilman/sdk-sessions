@@ -55,7 +55,7 @@ holding no process; a cancellation then ends the turn but not that call (a
 [known limit](../sessions/README.md#known-limits)).
 
 What a turn does, rule by rule, what the tests show of it and what it
-assumes of Restate, the frameworks and you is specified in
+assumes of Restate, pi and you is specified in
 [`docs/semantics.md`](../../docs/semantics.md).
 
 ## pi

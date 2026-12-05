@@ -24,7 +24,7 @@ These pages tell you how to build on session objects (`@restatedev/sessions`) an
 | [Operations](sessions/operations.md)           | serve, configure the cache and the object store, know the limits                  |
 | [Testing](sessions/testing.md)                 | test a session object without Restate, and against a real Restate                 |
 
-## Agent frameworks
+## pi
 
 | Page                     | Read it to                                                                   |
 | ------------------------ | ---------------------------------------------------------------------------- |

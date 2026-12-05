@@ -118,7 +118,7 @@ The reply that called the tool is not requested again, and `books` runs once
 
 ## Exactly
 
-- [T-1 to T-9](../semantics.md#common-to-the-integrations): a turn.
+- [T-1 to T-9](../semantics.md#the-factory): a turn.
 - [T-12 to T-15](../semantics.md#pi): retries and failures.
 - [C-1, C-4, C-6 to C-11](../semantics.md#4-cancellation-of-a-turn): cancellation.
 - [U-1 to U-3, U-7, U-8](../semantics.md#5-suspension-in-a-turn): suspension.

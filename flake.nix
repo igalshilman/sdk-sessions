@@ -1,5 +1,5 @@
 {
-  description = "restate-sessions: session objects on Restate, and integrations of agent frameworks with them";
+  description = "restate-sessions: session objects on Restate, and the pi agent framework on them";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";

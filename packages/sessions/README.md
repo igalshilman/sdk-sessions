@@ -446,9 +446,9 @@ that is all: the handler's end is its own.
 A call that should be cancelled with its handler, and takes no longer than
 an attempt may stay alive for, goes inside `ctx.stoppable`; a wait of hours
 or days stays outside, where the invocation suspends and holds no process.
-The integrations of [`@restatedev/ai`](../ai/README.md) run each model
+The pi integration of [`@restatedev/ai`](../ai/README.md) runs each model
 request and each tool call in `ctx.stoppable`, a call the tool makes
-included, so a framework's tool needs no scope of its own.
+included, so a pi tool needs no scope of its own.
 
 A transaction whose body awaits something else (a `ctx.rpc`) that a
 cancellation reaches fails with it and rolls back, unless the body catches

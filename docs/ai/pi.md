@@ -167,7 +167,7 @@ Harness you open yourself, the package exports the pieces (`openSqlKvStorage`, `
 
 ## Exactly
 
-- [T-1 to T-9](../semantics.md#common-to-the-integrations): the
+- [T-1 to T-9](../semantics.md#the-factory): the
   factory, a turn, `messages()`.
 - [T-10 to T-18](../semantics.md#pi): pi's turn, retries, tools, `abortLeft`.
 - [C-1, C-4, C-9, C-10](../semantics.md#4-cancellation-of-a-turn): pi

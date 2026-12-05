@@ -87,7 +87,7 @@ the [package README](../../packages/ai/README.md) describes.
 
 ## Exactly
 
-- [T-1 to T-9](../semantics.md#common-to-the-integrations): what a factory
+- [T-1 to T-9](../semantics.md#the-factory): what a factory
   does.
 - [A-32](../semantics.md#authors-and-model-providers): what the package
   assumes of you.

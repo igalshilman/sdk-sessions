@@ -1,7 +1,7 @@
 # Session objects on Restate
 
 This repository adds a library to the [Restate](https://restate.dev)
-TypeScript SDK, and integrations of agent frameworks with it:
+TypeScript SDK, and an integration of the pi agent framework with it:
 
 - **[`@restatedev/sessions`](packages/sessions/README.md)** gives every key of a
   virtual object its own SQL database. We call these _session objects_, or
@@ -81,13 +81,13 @@ recording a request or transfer id with its writes. The
 [`@restatedev/sessions` README](packages/sessions/README.md) covers this, and
 how the storage works.
 
-## Agent frameworks on a session
+## pi on a session
 
-An integration gives a framework its storage in the session's database, so
-the framework keeps its own history there, and adds the little a turn needs
+The integration gives pi its storage in the session's database, so
+pi keeps its own history there, and adds the little a turn needs
 to survive a crash in a handler: keeping the attempt alive while a model
 answers or a tool runs, and finding the turn again on a retry. You write a
-plain `restate.sessionObject` and use the framework as its own docs describe.
+plain `restate.sessionObject` and use pi as its own docs describe.
 This handler runs a pi turn, once per invocation
 ([`examples/basic/pi.ts`](packages/examples/basic/pi.ts)):
 
