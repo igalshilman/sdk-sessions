@@ -1,7 +1,7 @@
 # Test coverage
 
 What each test covers. The suites and how to run them are in the
-[README](README.md#build-and-test) and in [`packages/e2e`](packages/e2e/README.md).
+[contributing guide](CONTRIBUTING.md#tests-against-a-real-restate-server) and in [`packages/e2e`](packages/e2e/README.md).
 
 ## What is covered
 

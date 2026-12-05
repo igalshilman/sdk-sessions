@@ -15,7 +15,7 @@ handler continues from whatever it has committed to its database. The storage th
 [`native/`](native/README.md), built on Turso's SQLite-compatible engine.
 
 It runs beside the published SDK, version 1.18.2, which it pins
-([why](#concurrent-awaits)). See [the requirements](../../README.md#requirements).
+([why](#concurrent-awaits)).
 
 A session object runs on Restate's **explicit recovery protocol**, version 1
 (content type `application/vnd.restate.invocation.explicitrecovery.v1`), over

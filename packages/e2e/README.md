@@ -3,8 +3,8 @@
 The tests against a real Restate server. The script suites start the binary
 `RESTATE_SERVER` names ([`restate-server.ts`](restate-server.ts)), with
 `RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`: it must have
-the explicit recovery protocol, which no release has, so take the
-`restate-server` of the image below, as CI does. It is a Linux binary (x64 or
+the explicit recovery protocol, so take the `restate-server` of the image
+below, as CI does. It is a Linux binary (x64 or
 arm64, glibc 2.39 or later), so the script suites run on Linux only; on
 macOS, run them in a Linux container, or run the tests of [`test/`](test)
 (`pnpm --filter e2e test:e2e`), which start the image itself:
@@ -102,3 +102,21 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   without a Restate server: packed, linted (publint, Are the Types Wrong?),
   and installed with npm into a project with pi, whose integration loads and
   type-checks in a session object (`pnpm --filter e2e packaging`).
+
+## Running them
+
+- The suites take ports 8080 and 9070 (Restate), and 9132 and 9180 to 9194 (the services): run them one at a time.
+  `crash` and `concurrency` refuse to start while a Restate server already listens, and `crash` while a service's port
+  is taken.
+- `crash.ts` gives each of its four service processes a page cache file under the temporary directory: 1 GiB, sparse,
+  or 8 MiB for the processes with the small cache. A failed run keeps that directory, with every process's log, and
+  prints its path.
+- `crash.ts` prints the seed of its random aborts; a failed run prints it again, to run it once more with the same
+  aborts. With `SOAK_MINUTES` it runs in rounds until then, over as many keys as you give it, and checks every service
+  process's memory. The memory check reads `/proc`, so it runs on Linux only; elsewhere the soak checks everything
+  else.
+
+```sh
+ABORT_SEED=1234 pnpm --filter e2e crash
+SOAK_MINUTES=45 CRASH_ORDERS=300 CRASH_MOVES=600 CRASH_ACCOUNTS=100 pnpm --filter e2e crash
+```
