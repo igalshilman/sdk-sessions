@@ -779,12 +779,14 @@ and what an integration of a framework can: `openScope` (a `ctx.stoppable`
 scope held open until it is released, for a framework's hooks; `pinned`, a
 `ctx.suspendable` inside it does not stop it), and `locateScopes` (to tell
 `ctx.suspendable` the scope a framework's hook opened apart from the work it
-keeps alive; it returns a function that takes the locator back). Provisional, for libraries, from a context of an attempt on
-the VM: `invocationState` (state of the invocation's own, which every attempt
-of it finds), `readSignal` and `sendSignal` (signals addressed to an
-invocation, by name), and `flush` (resolves once every action before it is
-applied). A cancellation takes `readSignal` as it takes a `ctx.rpc`; it never
-fails an invocation-state read or a flush.
+keeps alive; it returns a function that takes the locator back).
+Provisional, for libraries, from a context of an attempt on the VM:
+`invocationState` (state of the invocation's own, which every attempt of it
+finds), `readSignal` and `sendSignal` (signals addressed to an invocation, by
+name), and `flush` (resolves once every action before it is applied). A
+view's context writes no invocation state and sends no signal: those throw a
+`TerminalError`. A cancellation takes `readSignal` as it takes a `ctx.rpc`;
+it never fails an invocation-state read or a flush.
 
 Nothing is kept per process but the native page cache, and the wrapper the
 package installs on the SDK's endpoint class. What a session

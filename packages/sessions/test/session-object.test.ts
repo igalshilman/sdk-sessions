@@ -2,7 +2,7 @@
 // contexts, transactions with sends, and the types users write against.
 import assert from 'node:assert/strict';
 import * as restate from '@restatedev/sessions';
-import { contextOf, invoke } from '@restatedev/sessions/internal';
+import { contextOf, invoke, sendSignal } from '@restatedev/sessions/internal';
 import { expectTypeOf, test } from 'vitest';
 import { fakeHost, type Made, memoryDatabase, sqlAttempt } from './support.ts';
 
@@ -250,6 +250,17 @@ test("[S-5][S-34] a view's write fails, rather than vanish", async () => {
   await assert.rejects(
     invoke(writer, 'writing', fakeHost({ map: new Map(), service: 'writer' })),
     (error: Error) => error instanceof restate.TerminalError && /query_only/.test(error.message),
+  );
+});
+
+test("[S-5] sendSignal from a view's context throws a TerminalError: a view sends nothing", async () => {
+  const signalling = restate.sessionObject({
+    name: 'signalling',
+    views: { signal: async (ctx) => sendSignal(ctx, 'inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl', 'go') },
+  });
+  await assert.rejects(
+    invoke(signalling, 'signal', fakeHost({ map: new Map(), service: 'signalling' })),
+    (error: Error) => error instanceof restate.TerminalError && /a view writes and sends nothing/.test(error.message),
   );
 });
 

@@ -532,14 +532,27 @@ export interface InvocationState {
   keys(): Promise<string[]>;
 }
 
-/** The invocation state of the invocation whose context `ctx` is: see {@link InvocationState}. */
+/** Throws a TerminalError if `ctx` is a view's: a view writes and sends nothing. */
+function refusedInView(ctx: SessionContext | ViewContext, of: string): void {
+  if (!('working' in ctx))
+    throw new restate.TerminalError(`${of} takes a handler's context: a view writes and sends nothing`);
+}
+
+/**
+ * The invocation state of the invocation whose context `ctx` is: see
+ * {@link InvocationState}. A view's reads it; its writes throw a TerminalError.
+ */
 export function invocationState(ctx: SessionContext | ViewContext): InvocationState {
+  const view = !('working' in ctx);
+  const writes = (of: string) => {
+    if (view) refusedInView(ctx, `invocationState(ctx).${of}`);
+  };
   const driver = driverOf(ctx, 'invocationState');
   return {
     get: (key) => driver.stateGet('invocation', key),
-    set: (key, value) => driver.stateSet('invocation', key, value),
-    clear: (key) => driver.stateClear('invocation', key),
-    clearAll: () => driver.stateClearAll('invocation'),
+    set: (key, value) => (writes('set'), driver.stateSet('invocation', key, value)),
+    clear: (key) => (writes('clear'), driver.stateClear('invocation', key)),
+    clearAll: () => (writes('clearAll'), driver.stateClearAll('invocation')),
     keys: () => driver.stateKeys('invocation'),
   };
 }
@@ -567,6 +580,7 @@ export function sendSignal(
   name: string,
   value?: Uint8Array | restate.TerminalError,
 ): void {
+  refusedInView(ctx, 'sendSignal');
   driverOf(ctx, 'sendSignal').signalSend(invocationId, name, value);
 }
 

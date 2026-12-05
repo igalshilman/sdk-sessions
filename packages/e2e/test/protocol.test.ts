@@ -169,6 +169,26 @@ const ledger = restate.sessionObject({
   views: {
     entries: async (ctx: restate.ViewContext) =>
       (await ctx.db.query<{ body: string }>('SELECT body FROM entries ORDER BY id')).map((r) => r.body),
+    /** Reads its invocation state, then tries to write it and to send a signal: what each did. */
+    writes: async (ctx: restate.ViewContext, target: string) => {
+      const state = invocationState(ctx);
+      const did = async (step: () => unknown) => {
+        try {
+          await step();
+          return 'ok';
+        } catch (error) {
+          return `${(error as Error).name}: ${(error as Error).message}`;
+        }
+      };
+      return [
+        await did(() => state.get('x')),
+        await did(() => state.keys()),
+        await did(() => state.set('x', bytes('y'))),
+        await did(() => state.clear('x')),
+        await did(() => state.clearAll()),
+        await did(() => sendSignal(ctx, target, 'approval', bytes('"from a view"'))),
+      ];
+    },
   },
 });
 
@@ -339,6 +359,24 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
       expect(await callees(id)).toEqual([]);
       expect(await entries(key)).toEqual(['after']);
     }
+  });
+
+  it('[S-5] a view reads its invocation state; its writes and a signal it sends throw a TerminalError, and nothing is sent', async () => {
+    const target = await send('Ledger/v/approve');
+    await until('the signal read', async () => (await outcomes(target)).includes('suspended'));
+    const refused = (of: string) => `TerminalError: ${of} takes a handler's context: a view writes and sends nothing`;
+    expect((await call('Ledger/v/writes', target)).body).toEqual([
+      'ok',
+      'ok',
+      refused('invocationState(ctx).set'),
+      refused('invocationState(ctx).clear'),
+      refused('invocationState(ctx).clearAll'),
+      refused('sendSignal'),
+    ]);
+    // The signal went nowhere: the reader waits on until one comes from a handler.
+    expect(await outcomes(target)).toEqual(['suspended']);
+    expect((await call('Ledger/v2/notify', target)).body).toBe('notified');
+    expect((await attach(target)).body).toMatch(/^"shipped" on attempt \d$/);
   });
 
   it('invocation state carries progress across attempts, apart from the object', async () => {
