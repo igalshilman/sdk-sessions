@@ -105,7 +105,7 @@ was tried and dropped, the invariants the tests pin, and the mutants of past bug
    (`ride-commit.test.ts`, `scope.test.ts`, the `cancelled`/`start`/`attach` cases).
 3. Move model requests to `ctx.stoppable` and tools' calls to `ctx.suspendable`; decide the companion's waits versus
    `readSignal`; send `taken` in the atomic group with its key.
-4. Rebuild on `@restatedev/ai`'s pi (`withPi`'s pieces) rather than the layer's own copy of the adapter, keeping the
+4. Rebuild on the pi integration (`withPi`'s pieces) rather than the layer's own copy of the adapter, keeping the
    schema names `restate-ai.*` ([sessions-seams.md](sessions-seams.md#what-the-layers-frameworks-imported-from-the-adapter-files)).
 5. Write the layer's rules in `docs/semantics.md` with new ids (the layer predates the document), each with its test in
    section 8; the record's "Invariants the tests pin" ([lessons.md](lessons.md#invariants-the-tests-pin)) is the list

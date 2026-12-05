@@ -146,15 +146,15 @@ tests at `a333cc1b` and `79e72468` were in the suites CI ran.
    left `packages/sessions/native/src/node.rs`.
 2. Restore `SqlKvDatabase`'s batch from `79e72468:packages/ai/src/pi/storage.ts` and `Effects` from
    `79e72468:packages/ai/src/pi/keepalive.ts`; re-export `Commits`, `SqlKvOptions`, `Effects` from
-   `packages/ai/src/pi/index.ts`.
+   `packages/agents/src/pi/index.ts`.
 3. Add the flush that the guarantee above asks for, and the server test for it beside
-   `packages/ai/test/pi-commits.test.ts`.
+   `packages/agents/test/pi-commits.test.ts`.
 4. Bring back the batch's unit tests from `a333cc1b:packages/agents/test/pi-batch.test.ts`, adapted from the layer's
    `chat` to `withPi`'s pieces, and a second CI run of the pi suites and the `turns` and `crash` scripts with the mode
    on (the `PI_COMMITS` switch of `a333cc1b:packages/agents/test/commits-default.ts`).
 5. `docs/semantics.md` has no rule of the batch: write ones for it (what a batch holds across a wait, when it is
    written, what its failure does), appended with new ids, and their rows in section 8.
-6. Document it in `docs/ai/pi.md` and `packages/ai/README.md` (the text removed by `309f9065`).
+6. Document it in `docs/agents/pi.md` and `packages/agents/README.md` (the text removed by `309f9065`).
 
 ## The sessions helpers only the batch used
 

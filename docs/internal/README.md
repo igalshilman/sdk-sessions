@@ -2,18 +2,26 @@
 
 > **A design record, not documentation.** This directory describes code that was removed from this repository on the
 > way to this branch, so that each piece can be brought back without rediscovering what was learned. It began as the
-> record of `@restatedev/agents`, a high-level agents layer removed before its first release, whose code, docs and
-> tests are in git at commit `6bee9fec` (on `main`); the pages on the layer cite paths at that commit unless they say
-> otherwise. The pages added since cite every path as `<hash>:<path>`, which `git show` takes as it is. Nothing here is
-> an API you can call today.
+> record of the agents layer, a high-level package published as `@restatedev/agents` and removed by `57886b34`, whose
+> code, docs and tests are in git at commit `6bee9fec` (on `main`); the pages on the layer cite paths at that commit
+> unless they say otherwise. The pages added since cite every path as `<hash>:<path>`, which `git show` takes as it
+> is. Nothing here is an API you can call today.
+
+> **Two packages, one name.** The package `@restatedev/agents` of this branch, in `packages/agents` with its pages in
+> `docs/agents/`, is the pi integration (`withPi`, `@restatedev/agents/pi`). It took that name in the commit that
+> added this note; in the commits from `57886b34` up to that one, `3cc91b8f` among them, it was called
+> `@restatedev/ai`, in `packages/ai` (its pages, once written, in `docs/ai/`). "The agents layer", and
+> `@restatedev/agents` in this record's prose, are the older package of that name, removed by `57886b34`, whose
+> directory was also `packages/agents`. `@restatedev/ai` names the integrations package as it was named at the commit
+> cited, and a `<hash>:<path>` keeps the path it had at that commit (`packages/ai` existed then). Where the record
+> speaks of today's package it says "the pi integration"; the bare paths and commands of a checklist name today's
+> tree.
 
 A bare file name (`conversation.ts`, `object.ts`) in the layer's pages is under `packages/agents/src/` at `6bee9fec`;
 files of the session SDK are named with their full path. "The first-release tree" is the tree the layer's pages were
 written in: `@restatedev/sessions` and `@restatedev/ai`, without the layer, before the protocol change. "This branch"
-is `3cc91b8f`. `@restatedev/agents` in this record always means the layer removed by `57886b34`, whatever
-package later takes the name; `@restatedev/ai` means the package of the integrations as it was named at the commit
-cited. A date given with a commit is its commit date (`git log --format=%cs`); `git show` prints the author date,
-which for some commits of the protocol change is days earlier.
+is `3cc91b8f`. A date given with a commit is its commit date (`git log --format=%cs`); `git show` prints the author
+date, which for some commits of the protocol change is days earlier.
 
 ## Everything trimmed
 
@@ -90,9 +98,9 @@ Its surface, at `6bee9fec` (`packages/agents/src/index.ts`, `package.json` expor
 
 ## What it gave that the thin integrations do not
 
-What ships first instead is `@restatedev/sessions` alone, plus `@restatedev/ai`: integrations (in the first-release
-tree pi, LangGraph, DeepSeek and OpenCode; in this tree pi alone) that put a framework's own storage in the session's
-database and nothing else; the user writes a
+What ships first instead is `@restatedev/sessions` alone, plus thin integrations (in the first-release tree
+`@restatedev/ai` with pi, LangGraph, DeepSeek and OpenCode; on this branch the pi integration alone) that put a
+framework's own storage in the session's database and nothing else; the user writes a
 plain session object and uses the framework as its docs say (the first-release tree's `packages/ai/README.md`). Compared with
 that, the layer gave:
 
@@ -150,7 +158,7 @@ All at `6bee9fec`:
 The adapter files moved to the first-release tree's `packages/ai` (pi's storage, LangGraph's checkpointer, DeepSeek's
 persistence, OpenCode's host, the keep-alive helpers); what changed in the move is in
 [sessions-seams.md](sessions-seams.md#what-the-layers-frameworks-imported-from-the-adapter-files). On this branch
-`packages/ai` keeps pi's alone; LangGraph's and OpenCode's are at `fd258642` ([integrations.md](integrations.md)), and
+the pi integration keeps pi's alone; LangGraph's and OpenCode's are at `fd258642` ([integrations.md](integrations.md)), and
 DeepSeek's only in the layer ([integrations.md](integrations.md#deepseek)). The layer is also whole at `ec8ab42d`, on
 the explicit recovery protocol, with the sessions seams it used ([layer.md](layer.md#where-the-last-working-code-is)).
 

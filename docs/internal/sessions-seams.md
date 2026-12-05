@@ -69,7 +69,7 @@ SDK's re-exports (`TerminalError`, `CancelledError`, the definition types). Its 
   only the layer used, and the candidates for pruning. All of them but `ensureSchemas` were then removed from the
   session SDK (`Link` stays as a class the package uses itself, no longer exported); a rebuilt layer takes them from
   `6bee9fec`.
-- **On this branch:** `@restatedev/ai` imports from `/internal` only `openScope`
+- **On this branch:** the pi integration imports from `/internal` only `openScope`
   (`3cc91b8f:packages/ai/src/pi/keepalive.ts`). The LangGraph and OpenCode files cited above are at `fd258642`
   ([integrations.md](integrations.md)); the DeepSeek file `packages/ai/src/deepseek/persistence.ts` is in no kept
   commit, so its line cannot be checked. `pi/storage.ts` no longer imports `deferSql`/`undeferSql` (`309f9065`). The
@@ -202,7 +202,7 @@ SDK's re-exports (`TerminalError`, `CancelledError`, the definition types). Its 
 - **Not agents-only.** The first-release tree's `packages/ai/src/pi/storage.ts:21` still imports `deferSql`/`undeferSql`, and
   `SqlKvDatabase` keeps the `commits` option. **Additive later** in any case (an export, an option, and a public
   promise already shipped), but pruning them breaks `@restatedev/ai`, not only the layer.
-- **On this branch:** the mode is gone from `@restatedev/ai` too (`309f9065`), and the helpers, used by nothing at
+- **On this branch:** the mode is gone from the pi integration too (`309f9065`), and the helpers, used by nothing at
   `3cc91b8f`, are last present there on the TypeScript side; the addon's `queryColumnsAfter` remains, unused. What each did, where it lived and why the mode was removed:
   [batched-commits.md](batched-commits.md).
 
@@ -264,7 +264,7 @@ SDK's re-exports (`TerminalError`, `CancelledError`, the definition types). Its 
   the Python SDK's steps for `restate_agents.turns`, in order (D2 of `packages/agents/docs/plan.md:100`), so that a
   database's record reads the same in both SDKs. `Schema`/`ensureSchemas` as exports are additive; the record format
   and the naming convention are not.
-- **On this branch:** present. No schema of `@restatedev/ai` is left: pi's tables are pi-durable's own migrations
+- **On this branch:** present. No schema of the pi integration is left: pi's tables are pi-durable's own migrations
   (`restate_pi_*`), and `restate-ai.langgraph` left with LangGraph (`fd258642:packages/ai/src/langgraph/checkpointer.ts`).
 
 ### 14. Reserved table names (`restate_` prefix)
@@ -386,7 +386,7 @@ of an agent object (`signal`, `pending`, `status`, `stop`, `notifications`, `wat
 | `reset`                                                  | `clear`                                          | additive later                | gone (`ec8ab42d`)                                     |
 | `database(db, name)`                                     | OpenCode's own database                          | decide before (stored, names) | present, unused by any library                        |
 | schema record and its names                              | library tables applied where used                | decide before (stored, names) | present                                               |
-| `restate_` table prefix                                  | library tables beside users'                     | decide before (namespace)     | present (README names `@restatedev/ai`)               |
+| `restate_` table prefix                                  | library tables beside users'                     | decide before (namespace)     | present (README names the pi integration)             |
 | `<object>.prebuilt.restate`                              | the companion                                    | additive later (reserve now?) | not reserved                                          |
 | `[kind]` key of `remote` handles                         | keyed targets in tools                           | additive later                | present                                               |
 | `sdk`                                                    | journaled companion, webhook, agentlib           | additive later                | present (SDK 1.18.2)                                  |
@@ -410,7 +410,7 @@ framework code (`src/<framework>/index.ts` and the files beside it) imported fro
 | `src/opencode/db.ts`                                  | `openOpenCode`, types `Fence`, `Host`, `Restart` (`opencode/index.ts:114, 257-258, 1137-1147`)                                                                  | exported (`src/opencode/index.ts:22`, with `Closer`, `OpenOptions`); only the transaction symbol's name changed (`@restatedev/ai/OpenCodeTransaction`)                                                                      |
 | `keepAlive`, `keptAlive` (in `src/common.ts:262-292`) | both, from pi's and LangGraph's keep-alive files and DeepSeek's `llm/stream` hook (`deepseek/index.ts:160`)                                                     | moved to `src/keepalive.ts`; `keptAlive` exported from `@restatedev/ai/deepseek` only; `keepAlive` exported from no entry                                                                                                   |
 
-On this branch `packages/ai` has pi's adapter alone (`openSqlKvStorage`, `SqlKvDatabase` without the `commits`
+On this branch the pi integration has pi's adapter alone (`openSqlKvStorage`, `SqlKvDatabase` without the `commits`
 option, `keptModels` without `Effects`, `keptTools`, `abortLeft`: `3cc91b8f:packages/ai/src/pi/index.ts`);
 `armed`, `onCommit` and `afterCommit` are not on `SqlKvDatabase` there. LangGraph's and OpenCode's adapters are at
 `fd258642` ([integrations.md](integrations.md)); the `@restatedev/ai` DeepSeek column above describes a tree that is

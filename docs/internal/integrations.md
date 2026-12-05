@@ -91,7 +91,7 @@ Nothing they used was removed from sessions; they left `@restatedev/ai` alone.
 They were built on this protocol: `fd258642` is a commit of this branch, after `cefd1cf3`. What changed since is the
 package around them:
 
-- `@restatedev/ai`'s peers are required, not optional, now that pi is the only integration
+- The pi integration's peers are required, not optional, now that pi is the only integration
   (`3cc91b8f:packages/ai/package.json`); with three integrations again each framework's peers go back to optional
   (`peerDependenciesMeta`), as at `fd258642`.
 - CI and the nightly run `turns` for pi alone; the suites start the runtime image's `restate-server` with the
@@ -148,8 +148,9 @@ From the doc pages, the tests' findings and the rules' limits at `fd258642`:
 ### A checklist to bring them back
 
 1. Restore the files of `14df931d` from `fd258642` (`git checkout fd258642 -- <paths>` for the code, tests, fakes,
-   e2e services, examples and the two doc pages in the table above).
-2. Re-apply `79e72468` backwards for `packages/ai/package.json` (exports, `publishConfig`, optional peers and
+   e2e services, examples and the two doc pages in the table above); they come back under `packages/ai` and `docs/ai`,
+   which are `packages/agents` and `docs/agents` today.
+2. Re-apply `79e72468` backwards for `packages/agents/package.json` (exports, `publishConfig`, optional peers and
    `peerDependenciesMeta`, dev dependencies), `fd258642:packages/ai/vitest.config.ts`, the examples' and e2e's
    `package.json`, and regenerate the lockfile.
 3. Restore their cases in the shared tests (`stop`, `suspendable`, `tools`, `closure`, `fakes/slow.ts`) and in
@@ -159,9 +160,9 @@ From the doc pages, the tests' findings and the rules' limits at `fd258642`:
 5. Re-add the rules from `fd258642:docs/semantics.md` under their old ids, widen T-1, T-7, T-9, C-11 and A-38, and
    regenerate section 8, so that every id the document defines has its row there and every Source names a file
    and a symbol that exist.
-6. Restore the text of `docs/ai/{README,limits,tools,turns}.md`, `packages/ai/README.md`, the root `README.md` and
+6. Restore the text of `docs/agents/{README,limits,tools,turns}.md`, `packages/agents/README.md`, the root `README.md` and
    `coverage.md` from `fd258642`.
-7. Run `pnpm --filter @restatedev/ai test` and `pnpm --filter e2e turns`; the two `it.fails` above should still
+7. Run `pnpm --filter ./packages/agents test` and `pnpm --filter e2e turns`; the two `it.fails` above should still
    fail as recorded, or be fixed and turned into tests.
 
 ## DeepSeek
@@ -215,4 +216,4 @@ None recorded in code at `ec8ab42d` beyond those of [frameworks.md](frameworks.m
 2. Keep the harness's model requests in `ctx.stoppable`, and its tool calls in scopes a `ctx.suspendable` can find.
 3. Port the layer's tests (`deepseek.test.ts`, `deepseek-commits.test.ts`) to the factory, on `sqlAttempt`, and add
    DeepSeek to `packages/e2e/turns.ts`.
-4. Write its rules in `docs/semantics.md` with new ids (it never had any), and its page under `docs/ai/`.
+4. Write its rules in `docs/semantics.md` with new ids (it never had any), and its page under `docs/agents/`.
