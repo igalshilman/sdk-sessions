@@ -301,14 +301,6 @@ you await them together, and so do a transaction's statements. A
 transaction holds `ctx.db` until it ends: inside its body, use `tx`, since a
 call to `ctx.db` is refused (but see [known limits](#known-limits)).
 
-A body that holds its transaction open for more work (a library that batches
-the commits of what it does) can ask whether another call is waiting:
-`tx.queued` is a promise that settles once a call to `ctx.db` has queued
-behind the transaction. A body that returns on it commits, and the waiting
-call runs after that commit and sees it, so that call waits for one commit
-and no more. A call made before the transaction began does not settle it, and
-a body that ignores it commits when it returns.
-
 If a crash happens between two commits, the first one stays. Statements that
 must succeed or fail together belong in one transaction.
 
@@ -772,8 +764,7 @@ It also has what a library that runs in the database can use: `Schema`
 (tables a library owns, applied where it uses them with
 `schema.ensure(ctx.db)`, which fails with a `TerminalError` given a
 transaction's `tx`; `ensureSchemas` applies several in one commit), `database` (another database of the same key),
-`deferSql` and `undeferSql` (queue one statement to run just before a
-transaction's next call, and take it back), `sdk` (the copy of the Restate
+`sdk` (the copy of the Restate
 SDK that `@restatedev/sessions` runs, so a library's journaled handlers
 serve beside its objects) and `served` (also exported from
 `@restatedev/sessions`: what `serve` serves, for an endpoint of your own);
