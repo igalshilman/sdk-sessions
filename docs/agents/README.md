@@ -1,6 +1,6 @@
 # Agents on session objects
 
-`@restatedev/ai` runs pi on session objects, with its storage in the key's
+`@restatedev/agents` runs pi on session objects, with its storage in the key's
 database. This page shows the layers a turn passes through and who owns
 each, so you can tell where a behaviour comes from and which part to use.
 
@@ -29,7 +29,7 @@ flowchart TD
 a turn is asked, which tools the agent has, and what the caller gets back.
 It calls the factory's function with its `ctx` and a closure.
 
-**The factory** (`withPi`, from `@restatedev/ai/pi`) is configured once, at module scope. For each invocation
+**The factory** (`withPi`, from `@restatedev/agents/pi`) is configured once, at module scope. For each invocation
 it opens the framework on the key's database, hands the closure `ask` (one
 turn, named by a request id, by default `ctx.request.id`), `messages()` (the history), a place for
 tools and the framework's own object, and closes what it opened when the
@@ -39,7 +39,7 @@ closure ends.
 in its own tables and its own format. You use its API for tools, models and
 anything beyond one turn.
 
-**The pieces** (also `@restatedev/ai`) connect the framework to the session
+**The pieces** (also `@restatedev/agents`) connect the framework to the session
 object: a storage adapter puts the framework's storage in the key's
 database; keep-alive wrappers keep the attempt alive while a model request
 or a tool runs, in a stoppable scope that
@@ -75,7 +75,7 @@ crash, retry and cancellation handling of [turns](turns.md) done for you,
 and the framework's own object (pi's Harness) for more. Use the pieces when
 you open the framework yourself, for something the factory does not do; then
 the request id, the keep-alive and the stop handling are yours to wire, as
-the [package README](../../packages/ai/README.md) describes.
+the [package README](../../packages/agents/README.md) describes.
 
 ## Pages
 

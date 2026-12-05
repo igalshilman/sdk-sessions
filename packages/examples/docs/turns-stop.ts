@@ -2,7 +2,7 @@
  * A turn and its Stop button: `chat` takes a turn and records it, under its
  * invocation id, in a table of its own; the view `turns` lists the turns while
  * one runs, and the view `stop` cancels a turn of this key that has no answer
- * yet. docs/ai/turns.md.
+ * yet. docs/agents/turns.md.
  *
  *   OPENAI_API_KEY=… node docs/turns-stop.ts
  *   curl localhost:8080/assistant/alice/chat/send --json '"Write a long poem"'   # Restate answers with the invocation's id
@@ -12,7 +12,7 @@
 import * as restate from '@restatedev/sessions';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
-import { withPi } from '@restatedev/ai/pi';
+import { withPi } from '@restatedev/agents/pi';
 
 const models = createModels();
 models.setProvider(openaiProvider());

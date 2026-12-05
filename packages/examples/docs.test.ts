@@ -1,4 +1,4 @@
-// The pages under docs/ (not docs/agents/), held to the code they show:
+// The pages under docs/ (not docs/internal/), held to the code they show:
 //
 // - A code block after `<!-- from: path#region -->` is that region of that
 //   file, as written between `// #region region` and `// #endregion`, without
@@ -17,11 +17,11 @@ import { describe, it } from 'vitest';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const DOCS = join(ROOT, 'docs');
 
-/** The Markdown files under `dir`, but those of docs/agents/, a historical record. */
+/** The Markdown files under `dir`, but those of docs/internal/, a historical record. */
 function pages(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) return path === join(DOCS, 'agents') ? [] : pages(path);
+    if (entry.isDirectory()) return path === join(DOCS, 'internal') ? [] : pages(path);
     return entry.name.endsWith('.md') ? [path] : [];
   });
 }

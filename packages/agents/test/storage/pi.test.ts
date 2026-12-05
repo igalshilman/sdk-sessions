@@ -1,10 +1,10 @@
-// pi-durable's storage conformance suite on @restatedev/ai/pi, over an SQL
-// database in memory: `pnpm --filter @restatedev/ai test pi`.
+// pi-durable's storage conformance suite on @restatedev/agents/pi, over an SQL
+// database in memory: `pnpm --filter @restatedev/agents test pi`.
 import { registerStorageConformance } from '@earendil-works/pi-durable/testing';
 import { asDatabase, open } from '@restatedev/sessions/internal';
 import { describe, expect, it } from 'vitest';
 import { memoryStore } from '@restatedev/sessions/test/support';
-import { openSqlKvStorage, SqlKvDatabase } from '@restatedev/ai/pi';
+import { openSqlKvStorage, SqlKvDatabase } from '@restatedev/agents/pi';
 
 let n = 0;
 

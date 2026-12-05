@@ -1,4 +1,4 @@
-# @restatedev/ai
+# @restatedev/agents
 
 pi on [`@restatedev/sessions`](../sessions/README.md). The integration is
 pi-durable's own storage moved into a session object's database (`ctx.db`),
@@ -9,7 +9,7 @@ its own history.
 
 The guide to the integration, page by page, starts at [`docs/README.md`](../../docs/README.md).
 
-The entry is `@restatedev/ai/pi`. pi's packages are peer dependencies:
+The entry is `@restatedev/agents/pi`. pi's packages are peer dependencies:
 install `@earendil-works/pi-durable` `~1.7.0`, `@earendil-works/pi-ai`
 `~1.7.0` and `@earendil-works/chord` `~1.7.0` beside `@restatedev/sessions`,
 so that your code and the integration share them.
@@ -160,7 +160,7 @@ storage) in `ctx.db`. Give yours other names.
 
 ## Tests
 
-`pnpm --filter @restatedev/ai test`: on scripted models (`test/fakes/`), a
+`pnpm --filter @restatedev/agents test`: on scripted models (`test/fakes/`), a
 turn whose attempt dies in a tool call and is finished by the next attempt,
 turns stopped during a model request and a tool's call (`test/stop.test.ts`),
 a long tool kept alive and stopped (`test/tools.test.ts`), and a tool

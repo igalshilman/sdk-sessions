@@ -1,5 +1,5 @@
 // Test only: a plain session object running pi natively through the integration's
-// entry (@restatedev/ai/pi), whose model takes SLOW_SECONDS
+// entry (@restatedev/agents/pi), whose model takes SLOW_SECONDS
 // (default 75) to answer: longer than Restate's inactivity timeout (a minute),
 // for the keep-alive check against a real Restate server. The turn is
 // `withPi`'s `ask`, as the example's (examples/basic/pi.ts) is: the attempt
@@ -8,7 +8,7 @@
 // `keptTools`) Restate shuts the attempt down mid-request and runs it again
 // from the start, asking the model again.
 //
-//   PORT=9181 SLOW_SECONDS=75 node test/slow.ts             # from packages/ai; register it with Restate
+//   PORT=9181 SLOW_SECONDS=75 node test/slow.ts             # from packages/agents; register it with Restate
 //   curl localhost:8080/Slow/k1/chat --json '"Hello"'
 //   curl -X POST localhost:8080/Slow/other/asked            # another key: `asked` waits behind a turn of its own key
 //
@@ -36,7 +36,7 @@ import { createRegistry, defineExtension, defineTool, Harness } from '@earendil-
 import { contentText } from '@earendil-works/pi-ai';
 import { obj } from '@earendil-works/pi-schema';
 import { serveIfMain } from '@restatedev/sessions/test/faults';
-import { abortLeft, openSqlKvStorage, withPi } from '@restatedev/ai/pi';
+import { abortLeft, openSqlKvStorage, withPi } from '@restatedev/agents/pi';
 import { callTools, say, textOf, unavailable } from './fakes/pi.ts';
 import {
   asked,

@@ -2,7 +2,7 @@
  * pi-durable on a session object: a teller agent whose pi storage is the key's
  * database, with a `transfer` tool that moves money through another session
  * object, `books`. A retry resumes the turn and runs a cut-off tool call again
- * under the same call id. A cancellation stops the turn. How: packages/ai/src/pi/index.ts.
+ * under the same call id. A cancellation stops the turn. How: packages/agents/src/pi/index.ts.
  *
  *   OPENAI_API_KEY=… node basic/pi.ts       # pi's OpenAI provider reads its key from this process's environment
  *   # Restate, in another terminal, from its image: docs/getting-started.md, "Run it"
@@ -17,7 +17,7 @@ import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { contentText } from '@earendil-works/pi-ai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { withPi } from '@restatedev/ai/pi';
+import { withPi } from '@restatedev/agents/pi';
 
 const books = restate.sessionObject({
   name: 'books',

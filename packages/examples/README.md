@@ -10,7 +10,7 @@ Each one is a file you run with Node (24 or later), from here, after
 | [`notes.ts`](basic/notes.ts) | SQL in a virtual object, with `ctx.db`                                                            |
 | [`pi.ts`](basic/pi.ts)       | pi-durable on a session object, with a tool that moves money in another object (`OPENAI_API_KEY`) |
 
-The pi example uses pi's own API, with [`@restatedev/ai`](../ai/README.md)
+The pi example uses pi's own API, with [`@restatedev/agents`](../agents/README.md)
 for its storage and for what a turn needs to survive a crash and to stop.
 It has a `chat` handler that answers a message once per invocation, and a
 `history` handler that reads pi's own history back. A model request or a

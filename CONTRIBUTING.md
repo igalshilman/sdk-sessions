@@ -16,7 +16,7 @@ pnpm format
 ```
 
 `pnpm --filter <package> test` runs a single package's tests, and you can add a filter such as `stop`:
-`pnpm --filter @restatedev/ai test stop`.
+`pnpm --filter @restatedev/agents test stop`.
 
 To run an example, see [Run an example](packages/examples/README.md#run-an-example). [`coverage.md`](coverage.md) says
 what each test covers, and what is left.
@@ -68,7 +68,7 @@ JavaScript with type declarations in `dist/` (`pnpm --filter <package> build:ts`
 The addon ships as one npm package per platform (`@restatedev/sessions-<platform>`, in `packages/sessions/npm`), and
 `@restatedev/sessions` lists them as optional dependencies, so a package manager installs only the one for its machine.
 CI builds them for Linux (x64 and arm64, glibc 2.35 or later) and macOS on Apple silicon, and installs the packed
-packages on each ([`packages.yml`](.github/workflows/packages.yml)). `@restatedev/ai` lists pi's packages as peer
+packages on each ([`packages.yml`](.github/workflows/packages.yml)). `@restatedev/agents` lists pi's packages as peer
 dependencies, at the versions it was tested with.
 
 ```sh

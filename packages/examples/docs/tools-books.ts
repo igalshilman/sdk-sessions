@@ -1,7 +1,7 @@
 /**
  * The service the docs' tools call: `books`, a session object that records a
  * move of money once per invocation, and a view that lists the moves.
- * docs/ai/tools.md.
+ * docs/agents/tools.md.
  *
  *   curl localhost:8080/books/main/moves     # one row per transfer, however often a turn was retried
  */

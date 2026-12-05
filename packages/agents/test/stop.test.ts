@@ -14,7 +14,7 @@ import * as restate from '@restatedev/sessions';
 import { describe, expect, it } from 'vitest';
 import { answer as pi, slow } from './slow.ts';
 import { createModels } from '@earendil-works/pi-ai/models';
-import { withPi } from '@restatedev/ai/pi';
+import { withPi } from '@restatedev/agents/pi';
 import { asked } from './fakes/slow.ts';
 import { textOf } from './fakes/pi.ts';
 import { objectOf, until } from './attempt.ts';

@@ -314,7 +314,7 @@ If a crash happens between two commits, the first one stays. Statements that
 must succeed or fail together belong in one transaction.
 
 Libraries can keep their data in `ctx.db` too: the
-[pi integration](../ai/README.md#pi) stores pi-durable's state there.
+[pi integration](../agents/README.md#pi) stores pi-durable's state there.
 
 ### Errors
 
@@ -341,7 +341,7 @@ column or index, it runs once on each key's database. Never change a step
 that has already run; add a new one instead. A view of a key that has never
 been written sees empty tables.
 
-Libraries that run in the database add their own tables. `@restatedev/ai`
+Libraries that run in the database add their own tables. `@restatedev/agents`
 names its tables `restate_…`, so give yours other names.
 
 ## Calls and sends
@@ -447,7 +447,7 @@ that is all: the handler's end is its own.
 A call that should be cancelled with its handler, and takes no longer than
 an attempt may stay alive for, goes inside `ctx.stoppable`; a wait of hours
 or days stays outside, where the invocation suspends and holds no process.
-The pi integration of [`@restatedev/ai`](../ai/README.md) runs each model
+The pi integration of [`@restatedev/agents`](../agents/README.md) runs each model
 request and each tool call in `ctx.stoppable`, a call the tool makes
 included, so a pi tool needs no scope of its own.
 
@@ -690,7 +690,7 @@ Both run through crashes against a real server in
 [the crash test](../e2e/crash.ts) (`pnpm --filter e2e crash`).
 
 For an agent that keeps its state in `ctx.db`, see
-[`@restatedev/ai/pi`](../ai/README.md#pi), which runs pi-durable's
+[`@restatedev/agents/pi`](../agents/README.md#pi), which runs pi-durable's
 storage in the session's database.
 
 ## Caveats
@@ -749,7 +749,7 @@ To test a session object of your own, run its handler attempt by attempt
 with `invoke` of `@restatedev/sessions/internal` over its state in a `Map`,
 as [testing](../../docs/sessions/testing.md) shows. Inside this repository,
 [`test/support.ts`](test/support.ts) has richer hosts, through crashes and
-fencing, which `@restatedev/ai`'s tests use too; it is not part of the
+fencing, which `@restatedev/agents`'s tests use too; it is not part of the
 published package.
 
 `@restatedev/sessions/internal` exposes what the tests take apart:

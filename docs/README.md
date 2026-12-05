@@ -1,7 +1,7 @@
 # Documentation
 
 These pages tell you how to build on session objects (`@restatedev/sessions`) and how to run pi on them
-(`@restatedev/ai`). Find the question you have below, and read that page.
+(`@restatedev/agents`). Find the question you have below, and read that page.
 
 ## Start
 
@@ -26,13 +26,13 @@ These pages tell you how to build on session objects (`@restatedev/sessions`) an
 
 ## pi
 
-| Page                     | Read it to                                                                   |
-| ------------------------ | ---------------------------------------------------------------------------- |
-| [Overview](ai/README.md) | see the layers a turn passes through, and choose the factory or the pieces   |
-| [pi](ai/pi.md)           | run pi with `withPi`                                                         |
-| [Turns](ai/turns.md)     | know what a turn is, and how it ends                                         |
-| [Tools](ai/tools.md)     | write a tool that survives a retry, does long work, or waits on a service    |
-| [Limits](ai/limits.md)   | know what the integration does that you may not expect, and what to do today |
+| Page                         | Read it to                                                                   |
+| ---------------------------- | ---------------------------------------------------------------------------- |
+| [Overview](agents/README.md) | see the layers a turn passes through, and choose the factory or the pieces   |
+| [pi](agents/pi.md)           | run pi with `withPi`                                                         |
+| [Turns](agents/turns.md)     | know what a turn is, and how it ends                                         |
+| [Tools](agents/tools.md)     | write a tool that survives a retry, does long work, or waits on a service    |
+| [Limits](agents/limits.md)   | know what the integration does that you may not expect, and what to do today |
 
 ## Reference
 
@@ -40,5 +40,6 @@ These pages tell you how to build on session objects (`@restatedev/sessions`) an
   the tests that show it. The other pages link to the rules they rest on; where a page and the specification differ,
   the specification is right.
 - The package READMEs: [`@restatedev/sessions`](../packages/sessions/README.md) and
-  [`@restatedev/ai`](../packages/ai/README.md), and the addon's [storage](../packages/sessions/native/README.md).
-- [`agents/`](agents/README.md): internal design notes, not documentation of an API you can call.
+  [`@restatedev/agents`](../packages/agents/README.md), and the addon's
+  [storage](../packages/sessions/native/README.md).
+- [`internal/`](internal/README.md): internal design notes, not documentation of an API you can call.

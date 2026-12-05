@@ -1,5 +1,5 @@
 // The packages as a user installs them: @restatedev/sessions, its addon's package
-// for this machine, and @restatedev/ai packed (pnpm pack, which builds their
+// for this machine, and @restatedev/agents packed (pnpm pack, which builds their
 // JavaScript), checked (publint, and Are the Types Wrong?), then installed
 // with npm into a new project with pi's harness. Every tarball carries the
 // licence. A database opens through the addon, a handler runs attempt by
@@ -33,7 +33,7 @@ console.log(`in ${at}`);
 const packages = process.env.PACKAGES ?? at;
 if (!process.env.PACKAGES) {
   const addon = `./packages/sessions/npm/${platform()}`;
-  const filters = ['@restatedev/sessions', '@restatedev/ai', addon].flatMap((name) => ['--filter', name]);
+  const filters = ['@restatedev/sessions', '@restatedev/agents', addon].flatMap((name) => ['--filter', name]);
   run('pnpm', [...filters, 'pack', '--pack-destination', at], { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] });
 }
 // A tarball is named after its package, scope and all: restatedev-sessions-<version>.tgz.
@@ -56,15 +56,15 @@ for (const t of tarballs) {
   if (!listed.includes('package/LICENSE')) throw new Error(`${t} has no LICENSE`);
 }
 console.log(`each of ${tarballs.length} tarballs has its LICENSE`);
-for (const name of ['@restatedev/sessions', '@restatedev/ai']) {
+for (const name of ['@restatedev/sessions', '@restatedev/agents']) {
   run(bin('publint'), ['run', tarball(name), '--strict']);
   // ESM only: CommonJS imports them with import().
   run(bin('attw'), [tarball(name), '--profile', 'esm-only', '--no-emoji', '--format', 'table-flipped']);
 }
 
-// A user's project, with pi: what @restatedev/ai/pi needs beside @restatedev/ai (chord for the user's own
+// A user's project, with pi: what @restatedev/agents/pi needs beside @restatedev/agents (chord for the user's own
 // code, as pi-durable's context is chord's), and pi-schema for a tool's parameters.
-const ai = JSON.parse(readFileSync(join(root, 'packages/ai/package.json'), 'utf8')) as {
+const agents = JSON.parse(readFileSync(join(root, 'packages/agents/package.json'), 'utf8')) as {
   devDependencies: Record<string, string>;
 };
 const pi = [
@@ -83,8 +83,8 @@ writeFileSync(
     type: 'module',
     dependencies: {
       '@restatedev/sessions': `file:${tarball('@restatedev/sessions')}`,
-      '@restatedev/ai': `file:${tarball('@restatedev/ai')}`,
-      ...Object.fromEntries(pi.map((name) => [name, ai.devDependencies[name]])),
+      '@restatedev/agents': `file:${tarball('@restatedev/agents')}`,
+      ...Object.fromEntries(pi.map((name) => [name, agents.devDependencies[name]])),
     },
     // Not published: from their tarballs, each skipped on another platform.
     optionalDependencies: addons,
@@ -94,14 +94,14 @@ run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: ap
 
 // A database opens through the addon, and the pi integration loads in a
 // session object, from the package's JavaScript: `withPi` with a tool, as
-// docs/ai/pi.md configures it.
+// docs/agents/pi.md configures it.
 writeFileSync(
   join(app, 'agent.ts'),
   `import * as restate from '@restatedev/sessions';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { keptModels, openSqlKvStorage, withPi } from '@restatedev/ai/pi';
+import { keptModels, openSqlKvStorage, withPi } from '@restatedev/agents/pi';
 import { open } from '@restatedev/sessions/internal';
 
 const values = new Map<string, Uint8Array>();
@@ -141,7 +141,7 @@ export const agent = restate.sessionObject({
   },
 });
 const loaded = Object.keys(agent).length > 0 && typeof keptModels === 'function' && typeof pi === 'function';
-console.log(loaded ? '@restatedev/ai/pi runs' : 'no pi integration');
+console.log(loaded ? '@restatedev/agents/pi runs' : 'no pi integration');
 
 // Types, not run: the storage takes a session's database, and \`tools\` gives pi tools.
 // @ts-expect-error
@@ -221,7 +221,7 @@ writeFileSync(
   }),
 );
 run(bin('tsc'), ['-p', app]);
-console.log('@restatedev/ai/pi type-checks');
+console.log('@restatedev/agents/pi type-checks');
 
 // What the install weighs.
 const size = (path: string): number =>
@@ -233,7 +233,7 @@ const size = (path: string): number =>
 const installed = output('npm', ['ls', '--all', '--parseable'], app).trim().split('\n').length - 1;
 const mb = (bytes: number) => `${(bytes / 1e6).toFixed(1)} MB`;
 console.log(`installed: ${installed} packages, ${mb(size(join(app, 'node_modules')))}`);
-for (const name of ['@restatedev/sessions', `@restatedev/sessions-${platform()}`, '@restatedev/ai']) {
+for (const name of ['@restatedev/sessions', `@restatedev/sessions-${platform()}`, '@restatedev/agents']) {
   console.log(`  ${name}: ${mb(size(join(app, 'node_modules', name)))} (packed ${mb(statSync(tarball(name)).size)})`);
 }
 rmSync(at, { recursive: true });

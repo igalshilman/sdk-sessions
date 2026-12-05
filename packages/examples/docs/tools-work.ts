@@ -1,7 +1,7 @@
 /**
  * A tool that works itself, with nothing to write: `read_page` fetches a web
  * page of the hosts it allows, in pi, stopped by the signal pi hands it.
- * docs/ai/tools.md.
+ * docs/agents/tools.md.
  *
  *   OPENAI_API_KEY=… node docs/tools-work.ts
  */
@@ -10,7 +10,7 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
-import { withPi } from '@restatedev/ai/pi';
+import { withPi } from '@restatedev/agents/pi';
 
 const LIMIT = 10_000;
 // #region pi

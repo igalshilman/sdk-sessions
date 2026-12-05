@@ -1,5 +1,5 @@
 // pi-durable natively on a plain session object, with only the integration's
-// entry (@restatedev/ai/pi): a turn whose attempt dies in a tool
+// entry (@restatedev/agents/pi): a turn whose attempt dies in a tool
 // call is finished by the next attempt of the same invocation, without asking
 // the model again for what pi stored, and the tool's call to another object
 // carries the same idempotency key both times. A second message continues
@@ -21,7 +21,7 @@ import {
   type Registry,
   ROOT_CONVERSATION_ID,
 } from '@earendil-works/pi-durable';
-import { keptModels, keptTools, openSqlKvStorage, type PiOptions, withPi } from '@restatedev/ai/pi';
+import { keptModels, keptTools, openSqlKvStorage, type PiOptions, withPi } from '@restatedev/agents/pi';
 import { callTools, fakeProvider, say, teller, textOf, unavailable } from './fakes/pi.ts';
 import { bankDyingIn, objectOf, type Span } from './attempt.ts';
 

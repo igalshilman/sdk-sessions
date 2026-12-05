@@ -1,12 +1,12 @@
 {
-  "name": "@restatedev/ai",
+  "name": "@restatedev/agents",
   "version": "0.11.2",
   "description": "pi on Restate session objects, with its storage in the object's SQL database",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/restatedev/sdk-sessions.git",
-    "directory": "packages/ai"
+    "directory": "packages/agents"
   },
   "files": [
     "dist",

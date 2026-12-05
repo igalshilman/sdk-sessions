@@ -80,7 +80,7 @@ jobs:
       - run: pnpm build
       - run: pnpm --filter @restatedev/sessions test
       - run: pnpm --filter @restatedev/sessions test:rust
-      - run: pnpm --filter @restatedev/ai test
+      - run: pnpm --filter @restatedev/agents test
       # The runtime with the explicit recovery protocol, which no release has
       # yet: the binary of the image of its `session-objects-protocol` branch,
       # which the scripts start (RESTATE_SERVER) with the protocol's flag on.

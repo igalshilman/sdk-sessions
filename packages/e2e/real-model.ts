@@ -38,7 +38,7 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
-import { withPi } from '@restatedev/ai/pi';
+import { withPi } from '@restatedev/agents/pi';
 import { spawnServer } from './restate-server.ts';
 import {
   ADMIN,

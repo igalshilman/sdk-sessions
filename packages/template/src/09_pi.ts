@@ -20,7 +20,7 @@
  *   crash cut off is requested again, but pi counts each cut-off with its
  *   model errors against one retry policy (3 retries by default): the fourth
  *   failure of a request ends the turn with a TerminalError, which Restate
- *   does not retry (docs/ai/limits.md).
+ *   does not retry (docs/agents/limits.md).
  * - Each model request and each tool keeps the attempt alive. Restate shuts
  *   down an attempt that does nothing visible for a minute and runs it again
  *   from the start; a slow model would be asked again. The tool's call to the
@@ -41,7 +41,7 @@
  *
  * Underneath are pieces you can use yourself when you need what `withPi`
  * does not cover: `openSqlKvStorage`, `keptModels`, `keptTools`, `abortLeft`
- * and `SqlKvDatabase` (see packages/ai/README.md).
+ * and `SqlKvDatabase` (see packages/agents/README.md).
  *
  * `tools` is called once per invocation, with its `ctx`, so the tool reaches
  * the wallet through it. The tool is declared `replay: 'safe'`: a crash in
@@ -71,7 +71,7 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { withPi } from '@restatedev/ai/pi';
+import { withPi } from '@restatedev/agents/pi';
 
 const balanceOf = async (db: restate.DatabaseReader) =>
   (await db.get<{ balance: number }>('SELECT coalesce(sum(amount), 0) AS balance FROM entries'))?.balance ?? 0;

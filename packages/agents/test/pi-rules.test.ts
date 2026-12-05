@@ -22,7 +22,7 @@ import {
   type TaskId,
   type ToolRegistration,
 } from '@earendil-works/pi-durable';
-import { keptModels, keptTools, openSqlKvStorage, withPi } from '@restatedev/ai/pi';
+import { keptModels, keptTools, openSqlKvStorage, withPi } from '@restatedev/agents/pi';
 import { callTools, say, textOf, unavailable } from './fakes/pi.ts';
 import { bankDyingIn, type Call, objectOf, until } from './attempt.ts';
 

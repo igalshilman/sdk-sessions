@@ -1,9 +1,9 @@
 // The turn semantics of docs/semantics.md against a real Restate server: a
 // pi turn kept alive, suspended, cancelled, crashed and failed, each check
 // naming the rules it shows. The service is pi's slow test service
-// (packages/ai/test/slow.ts), in a process of its own (a check kills it),
+// (packages/agents/test/slow.ts), in a process of its own (a check kills it),
 // with a scripted model: no key, no network. Each turn gives its
-// own settings (`Turn` of packages/ai/test/fakes/slow.ts: the model's seconds,
+// own settings (`Turn` of packages/agents/test/fakes/slow.ts: the model's seconds,
 // a tool round's call or work, `ctx.suspendable`, a model that fails), so one
 // process serves every check; the environment gives the defaults. What the
 // checks look at: Restate's `sys_invocation` and `sys_journal_events` through
@@ -42,7 +42,7 @@ import { mkdtempSync, openSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type Asked, FAILS, type Turn } from '../ai/test/fakes/slow.ts';
+import { type Asked, FAILS, type Turn } from '../agents/test/fakes/slow.ts';
 import { spawnServer } from './restate-server.ts';
 import {
   ADMIN,
@@ -125,12 +125,12 @@ async function restartServer() {
   await healthy();
 }
 
-const AI = fileURLToPath(new URL('../ai/', import.meta.url));
+const AGENTS = fileURLToPath(new URL('../agents/', import.meta.url));
 
 /** Start `fw`'s service process, and wait until it listens. */
 async function startService(fw: Framework) {
-  fw.child = spawn(process.execPath, [join(AI, 'test', fw.file)], {
-    cwd: AI,
+  fw.child = spawn(process.execPath, [join(AGENTS, 'test', fw.file)], {
+    cwd: AGENTS,
     env: {
       ...process.env,
       PORT: String(fw.port),

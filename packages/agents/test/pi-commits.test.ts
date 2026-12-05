@@ -9,7 +9,7 @@ import { fauxProvider } from '@earendil-works/pi-ai/providers/faux';
 import type { SqliteExecutor } from '@earendil-works/pi-durable/storage/sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import { sqlAttempt } from '@restatedev/sessions/test/support';
-import { SqlKvDatabase, withPi } from '@restatedev/ai/pi';
+import { SqlKvDatabase, withPi } from '@restatedev/agents/pi';
 import { say, unavailable } from './fakes/pi.ts';
 import { objectOf } from './attempt.ts';
 

@@ -4,7 +4,7 @@
 // steps, so a step added later (a column, an index) runs on each key's
 // database when that key is next opened. A view applies missing steps only in
 // its session, which stores nothing, so a key never written reads as empty
-// tables. Libraries (@restatedev/ai) keep their tables in a named `Schema` and
+// tables. Libraries (@restatedev/agents) keep their tables in a named `Schema` and
 // apply it where they use it with `schema.ensure(ctx.db)`, or `ensureSchemas`
 // for several in one commit (from @restatedev/sessions/internal).
 import { TerminalError } from '@restatedev/restate-sdk';

@@ -1,6 +1,6 @@
 /**
  * pi on a session object: a teller whose `transfer` tool moves money through
- * `books`. docs/ai/pi.md.
+ * `books`. docs/agents/pi.md.
  *
  *   OPENAI_API_KEY=… node docs/pi-teller.ts        # pi's OpenAI provider reads its key from this process's environment
  *   # Restate, in another terminal, from its image: docs/getting-started.md, "Run it"
@@ -18,7 +18,7 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { withPi } from '@restatedev/ai/pi';
+import { withPi } from '@restatedev/agents/pi';
 import { books } from './tools-books.ts';
 
 // #region tool

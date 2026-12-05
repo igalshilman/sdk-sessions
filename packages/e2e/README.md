@@ -65,7 +65,7 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   and the service processes killed mid-turn, queued messages, history reads
   beside a turn, a turn left by a killed invocation, and a model that fails
   (`pnpm --filter e2e turns`, about a minute and a half). The service is pi's
-  slow test service (`packages/ai/test/slow.ts`), with a scripted model, in a
+  slow test service (`packages/agents/test/slow.ts`), with a scripted model, in a
   process of its own on port 9185. The
   server's inactivity timeout is 3 seconds and the services' heartbeat 750 ms
   (`RESTATE_SESSIONS_HEARTBEAT`), in place of a minute and 20 seconds, so that
@@ -75,7 +75,7 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   Each check's label begins with the ids of `docs/semantics.md` it shows
   (`[C-1, S-22, C-10] …`), as do the labels of `explicit-recovery.ts`,
   `concurrency.ts` and `crash.ts`'s tagged assertions; section 8 of the
-  specification is generated from them (`packages/ai/test/semantics.test.ts`).
+  specification is generated from them (`packages/agents/test/semantics.test.ts`).
 - [`real-model.ts`](real-model.ts): the same shape with a real model (OpenAI,
   as the example in `packages/examples/basic` is wired), not in CI: a session
   object with pi and a tool that calls a slow callee, the turns,

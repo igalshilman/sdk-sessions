@@ -9,8 +9,8 @@ what the database committed, so a handler must be safe to run twice.
 This repository has two libraries:
 
 - **[`@restatedev/sessions`](packages/sessions/README.md)**: the Restate TypeScript SDK plus `restate.sessionObject`.
-- **[`@restatedev/ai`](packages/ai/README.md)**: the pi agent framework on a session object. pi keeps its storage in
-  the key's database, and a turn survives a crash and stops when it is cancelled.
+- **[`@restatedev/agents`](packages/agents/README.md)**: the pi agent framework on a session object. pi keeps its
+  storage in the key's database, and a turn survives a crash and stops when it is cancelled.
 
 Session objects run on Restate's explicit recovery protocol, so they need the Restate image
 `ghcr.io/restatedev/restate:session-objects-protocol`, with the protocol's flag on
@@ -78,8 +78,8 @@ your own, follow [getting started](docs/getting-started.md).
 
 ## pi on a session object
 
-`withPi` of `@restatedev/ai/pi` is configured once, with pi's models, the agent and its tools; a handler of yours then
-runs a pi turn per invocation ([`basic/pi.ts`](packages/examples/basic/pi.ts)):
+`withPi` of `@restatedev/agents/pi` is configured once, with pi's models, the agent and its tools; a handler of yours
+then runs a pi turn per invocation ([`basic/pi.ts`](packages/examples/basic/pi.ts)):
 
 ```ts
 const pi = withPi({
@@ -101,11 +101,11 @@ chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
   [calls and sends](docs/sessions/calls-and-sends.md), [long work](docs/sessions/long-work.md),
   [cancellation](docs/sessions/cancellation.md), [views](docs/sessions/views.md),
   [operations](docs/sessions/operations.md), [testing](docs/sessions/testing.md).
-- pi: [overview](docs/ai/README.md), [`withPi`](docs/ai/pi.md), [turns](docs/ai/turns.md), [tools](docs/ai/tools.md),
-  [limits](docs/ai/limits.md).
+- pi: [overview](docs/agents/README.md), [`withPi`](docs/agents/pi.md), [turns](docs/agents/turns.md),
+  [tools](docs/agents/tools.md), [limits](docs/agents/limits.md).
 - [The specification](docs/semantics.md): every rule of handlers, views and turns, with the tests that show it.
 - The package references: [`@restatedev/sessions`](packages/sessions/README.md), its
-  [storage addon](packages/sessions/native/README.md), [`@restatedev/ai`](packages/ai/README.md); and
+  [storage addon](packages/sessions/native/README.md), [`@restatedev/agents`](packages/agents/README.md); and
   [the examples](packages/examples/README.md).
 
 ## Repository
@@ -115,7 +115,7 @@ A pnpm workspace of five packages, each with its own README, and the addon's pac
 
 - [`packages/sessions`](packages/sessions/README.md): `@restatedev/sessions`, with the Rust addon in
   [`native/`](packages/sessions/native/README.md).
-- [`packages/ai`](packages/ai/README.md): `@restatedev/ai`.
+- [`packages/agents`](packages/agents/README.md): `@restatedev/agents`.
 - [`packages/template`](packages/template/README.md): the tutorial.
 - [`packages/examples`](packages/examples/README.md): examples, each a file you run with Node.
 - [`packages/e2e`](packages/e2e/README.md): tests against a real Restate server, and of the packages as a user installs

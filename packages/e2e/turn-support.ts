@@ -146,7 +146,7 @@ export const outcome = { failures: [] as string[], passed: 0 };
 /**
  * One check, printed as one line: `ok   [ids] name` or `FAIL [ids] name: what
  * was seen`. `label` is `[ids] name` as one string literal where the check is
- * written, so that packages/ai/test/semantics.test.ts reads its ids (the
+ * written, so that packages/agents/test/semantics.test.ts reads its ids (the
  * docs/semantics.md ids it shows) from the source. `finding` marks a check
  * that fails because the code does something else than docs/semantics.md
  * says: it is left failing as written, and its failure says so.

@@ -15,14 +15,14 @@ curl localhost:8080/books/main/moves    # the transfer, recorded once
 
 ## Install
 
-The npm registry does not have this version of `@restatedev/ai`. Build and pack it with `@restatedev/sessions` in the
-checkout of this repository, as [getting started](../getting-started.md#build-the-package) does, with `@restatedev/ai`
-added to the `pack`:
+The npm registry does not have this version of `@restatedev/agents`: its package of the same version number is another
+build. Build and pack it with `@restatedev/sessions` in the checkout of this repository, as
+[getting started](../getting-started.md#build-the-package) does, with `@restatedev/agents` added to the `pack`:
 
 ```sh
 pnpm install
 pnpm build
-pnpm --filter @restatedev/sessions --filter ./packages/sessions/npm/<platform> --filter @restatedev/ai pack --pack-destination /tmp/packs
+pnpm --filter @restatedev/sessions --filter ./packages/sessions/npm/<platform> --filter @restatedev/agents pack --pack-destination /tmp/packs
 ```
 
 Then, in your project, install the packs and pi's packages from npm:
@@ -294,7 +294,7 @@ alive and stopped by a cancellation, `restartLimit: Infinity` unless your
 `settings` give one, and any run another invocation left aborted. For a
 Harness you open yourself, the package exports the pieces (`openSqlKvStorage`, `SqlKvDatabase`, `keptModels`,
 `keptTools`, `abortLeft`); the
-[package README](../../packages/ai/README.md#pi) lists them.
+[package README](../../packages/agents/README.md#pi) lists them.
 
 ## Exactly
 
