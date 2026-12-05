@@ -744,9 +744,12 @@ storage in the session's database.
   [`e2e/crash.ts`](../e2e/crash.ts): against the image's `restate-server`,
   on Linux.
 
-[`test/support.ts`](test/support.ts) runs a handler's attempts over an
-in-memory copy of the object's state, through crashes and fencing.
-`@restatedev/ai` uses it in its tests too, as `@restatedev/sessions/test/support`.
+To test a session object of your own, run its handler attempt by attempt
+with `invoke` of `@restatedev/sessions/internal` over its state in a `Map`,
+as [testing](../../docs/sessions/testing.md) shows. Inside this repository,
+[`test/support.ts`](test/support.ts) has richer hosts, through crashes and
+fencing, which `@restatedev/ai`'s tests use too; it is not part of the
+published package.
 
 `@restatedev/sessions/internal` exposes what the tests take apart:
 
