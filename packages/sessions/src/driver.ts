@@ -545,15 +545,6 @@ export class AttemptDriver {
     }
   }
 
-  /** The result of an invocation, once it ends. */
-  attach(invocationId: string): Promise<Uint8Array | null> {
-    return quiet(
-      this.issue((vm) => vm.attachInvocation(invocationId, this.optionsOf('attach'))).then((value) =>
-        value === undefined ? null : (value as Uint8Array),
-      ),
-    );
-  }
-
   cancel(invocationId: string): void {
     this.tell((vm) => vm.cancelInvocation(invocationId, false, this.optionsOf('cancel')));
   }

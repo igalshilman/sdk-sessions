@@ -64,6 +64,12 @@ const aborted = (signal: AbortSignal) =>
     else signal.addEventListener('abort', () => resolve(), { once: true });
   });
 
+/** An error the `mapped` handler's `asTerminalError` maps to a TerminalError. */
+class Mapped extends Error {}
+
+/** A valid invocation id of no invocation: a cancel of it is issued, and does nothing. */
+const NO_INVOCATION = 'inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl';
+
 const echo = (ctx: restate.SessionContext, input: unknown) =>
   ctx.rpc({ service: 'SemEcho', key: ctx.key, handler: 'echo', input });
 /** A call the test answers (`held`); with `key`, idempotent. */
@@ -200,6 +206,7 @@ const sem = restate.sessionObject({
       const steps: string[] = [];
       if (input.next === 'send') {
         steps.push(await said(() => ctx.send({ service: 'SemEcho', key: ctx.key, handler: 'echo', input: 'x' })));
+        steps.push(await said(() => ctx.cancel(NO_INVOCATION)));
       }
       steps.push(await said(() => ctx.db.values('SELECT 1')));
       steps.push(await said(() => ctx.db.values('SELECT 1')));
@@ -237,6 +244,24 @@ const sem = restate.sessionObject({
     /** Attempt 1 fails with a retry delay; attempt 2 answers. */
     retries: async (ctx: restate.SessionContext) => {
       if (ctx.request.attempt === 1) throw Object.assign(new Error('again'), { retryAfter: { milliseconds: 500 } });
+      return ctx.request.attempt;
+    },
+    /** Throws `Mapped`, which its `asTerminalError` maps to a TerminalError of code 422. */
+    mapped: {
+      asTerminalError: (error: unknown) =>
+        error instanceof Mapped ? new restate.TerminalError('mapped', { errorCode: 422 }) : undefined,
+      handler: async () => {
+        throw new Mapped('raw');
+      },
+    },
+    /** Records why the request's signal aborted: after its value (`value`), or after a retryable error on attempt 1. */
+    endReason: async (ctx: restate.SessionContext, how: 'value' | 'retryable') => {
+      const signal = ctx.request.attemptCompletedSignal;
+      signal.addEventListener('abort', () =>
+        see(ctx.key, { attempt: ctx.request.attempt, reason: (signal.reason as Error).name }),
+      );
+      if (how === 'retryable' && ctx.request.attempt === 1)
+        throw Object.assign(new Error('again'), { retryAfter: 100 });
       return ctx.request.attempt;
     },
     /** A TerminalError whose code the protocol cannot carry. */
@@ -382,6 +407,24 @@ describe.skipIf(skip)('the semantics of a session handler, against a Restate ser
       expect(ended.at(-1)).toBe('returned');
     });
 
+    it('[S-33] asTerminalError maps an error it names to the TerminalError it returns', async () => {
+      const ended = await call('Sem/x4/mapped');
+      expect(ended.status).toBe(422);
+      expect(ended.text).toContain('mapped');
+    });
+
+    it('[S-12] after the value is written the request’s signal aborts with AttemptShutDown, after a retryable error with AttemptFailed', async () => {
+      expect((await call('Sem/x5/endReason', 'value')).body).toBe(1);
+      await until('the signal of x5', () => seen.has('x5'));
+      expect(seen.get('x5')).toEqual([{ attempt: 1, reason: 'AttemptShutDown' }]);
+      expect((await call('Sem/x6/endReason', 'retryable')).body).toBe(2);
+      await until('both signals of x6', () => (seen.get('x6')?.length ?? 0) === 2);
+      expect(seen.get('x6')).toEqual([
+        { attempt: 1, reason: 'AttemptFailed' },
+        { attempt: 2, reason: 'AttemptShutDown' },
+      ]);
+    });
+
     it('[S-33] a TerminalError whose code the protocol cannot carry ends the invocation with 500', async () => {
       const ended = await call('Sem/x2/bigCode');
       expect(ended.status).toBe(500);
@@ -457,10 +500,10 @@ describe.skipIf(skip)('the semantics of a session handler, against a Restate ser
       expect((await attach(id)).status).toBe(409);
     });
 
-    it('[S-20] a send does not take an owed cancellation: the database call after it does', async () => {
+    it('[S-20][S-36] a send and a cancel do not take an owed cancellation: the database call after them does', async () => {
       const id = await send('Sem/n6/ignores', { next: 'send' });
       await cancelWhileHeld(id, 'n6');
-      expect(await attach(id)).toMatchObject({ status: 200, body: 'ok,CancelledError,ok' });
+      expect(await attach(id)).toMatchObject({ status: 200, body: 'ok,ok,CancelledError,ok' });
       expect(await made(id, 'SemEcho/n6/echo')).toHaveLength(1);
     });
 
