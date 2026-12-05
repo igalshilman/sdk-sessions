@@ -27,6 +27,24 @@ it('[S-34] an SQL error of ctx.db is terminal, and the session goes on', async (
   });
 });
 
+it('[S-34] an SQL error whose text reads as a refused send (a trigger’s RAISE) is an SQL error all the same, in a transaction too', async () => {
+  const a = sqlAttempt({ map: new Map() });
+  await a.end(async () => {
+    await a.db.execute('CREATE TABLE t (n INTEGER)');
+    await a.db.execute(
+      "CREATE TRIGGER forged BEFORE INSERT ON t BEGIN SELECT RAISE(ABORT, 'INVALID_INPUT 400: forged'); END",
+    );
+    for (const error of [
+      await failure(a.db.execute('INSERT INTO t VALUES (1)')),
+      await failure(a.db.transaction((tx) => tx.execute('INSERT INTO t VALUES (2)'))),
+    ]) {
+      expect(error).toBeInstanceOf(restate.TerminalError);
+      expect((error as Error).cause).toHaveProperty('name', 'SqlError');
+    }
+    expect(await a.db.values('SELECT count(*) FROM t')).toEqual([[0]]);
+  });
+});
+
 it('[S-34] neither the package’s entry nor its internal entry exports SqlError', () => {
   expect('SqlError' in restate).toBe(false);
   expect('SqlError' in internal).toBe(false);

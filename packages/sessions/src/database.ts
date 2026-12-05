@@ -353,8 +353,13 @@ abstract class Sql implements DatabaseWriter {
     });
   }
 
-  /** An {@link SqlError} if a retry would repeat `error`; the store error if that ended the session. */
-  protected failure(error: unknown): unknown {
+  /**
+   * An {@link SqlError} if a retry would repeat `error`; the store error if
+   * that ended the session. `sends`: `error` failed the commit of a
+   * transaction that sends on the VM, the one call whose failure can be the
+   * VM's refusal of a send.
+   */
+  protected failure(error: unknown, { sends = false }: { sends?: boolean } = {}): unknown {
     if (error instanceof SqlError) return error;
     // On the VM the end of the attempt fails state waits inside the addon,
     // and only its text crosses back. Use the class the driver fails with.
@@ -364,8 +369,9 @@ abstract class Sql implements DatabaseWriter {
     if (stateWait !== undefined) return stateWait;
     // A send of the commit that Restate would refuse (an empty idempotency
     // key): the VM dropped the commit's group, and the handler gets a
-    // TerminalError (400), as from a send of its own.
-    const refused = invalidInput(error);
+    // TerminalError (400), as from a send of its own. Only the commit's text
+    // is read so: any other call's is SQL's, which a trigger can make read so.
+    const refused = sends ? invalidInput(error) : undefined;
     if (refused !== undefined) return new InvalidInput(refused.message, { errorCode: refused.code });
     const failed = this.boundary.failed;
     if (failed !== undefined && !this.native.isUsable()) return failed.error;
@@ -448,7 +454,7 @@ export class Connection extends Sql {
       // A failed COMMIT (a deferred constraint) leaves the transaction open:
       // without the rollback, later calls would run inside it.
       await this.rollback();
-      throw this.failure(error);
+      throw this.failure(error, { sends: withCommit !== undefined });
     } finally {
       unsynced = this.boundary.withSync;
       this.boundary.withSync = undefined;
