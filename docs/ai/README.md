@@ -31,7 +31,7 @@ It calls the factory's function with its `ctx` and a closure.
 
 **The factory** (`withPi`, from `@restatedev/ai/pi`) is configured once, at module scope. For each invocation
 it opens the framework on the key's database, hands the closure `ask` (one
-turn, named by `ctx.request.id`), `messages()` (the history), a place for
+turn, named by a request id, by default `ctx.request.id`), `messages()` (the history), a place for
 tools and the framework's own object, and closes what it opened when the
 closure ends.
 

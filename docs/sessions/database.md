@@ -134,7 +134,8 @@ const inventory = restate.sessionObject({
   again.
 - A view applies missing steps only in its own session, which stores nothing. A key never written reads as empty
   tables.
-- `@restatedev/ai` keeps pi's tables in the same database, named `restate_pi_…`. Give yours other names.
+- `@restatedev/ai` keeps pi's tables in the same database, named `restate_pi_…`, and one of its own,
+  `restate_withpi_writer`. Give yours other names.
 
 ## Exactly
 

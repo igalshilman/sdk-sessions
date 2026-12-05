@@ -1,13 +1,14 @@
 # pi
 
-This page shows how to run a pi-durable agent on a session object with `withPi`: one turn per invocation, its
-history, and its tools. It also says what a crash, a retry and a
+This page shows how to run a pi-durable agent on a session object with `withPi`: its turns, each under a request
+id, its history, and its tools. It also says what a crash, a retry and a
 cancellation do to a pi turn. The code on this page is one file you can run,
 [`packages/examples/docs/pi-teller.ts`](../../packages/examples/docs/pi-teller.ts);
 its top comment has the commands. Once it runs and is registered:
 
 ```sh
 curl localhost:8080/pi_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
+curl localhost:8080/pi_teller/alice/confirm --json '"Please move 3 from account 2 to account 1"'
 curl localhost:8080/pi_teller/alice/history
 curl localhost:8080/books/main/moves    # the transfer, recorded once
 ```
@@ -76,16 +77,59 @@ const pi = withPi({ models, agent, tools: (ctx) => [transfer(ctx)] });
 chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
 ```
 
-`ask(message)` submits the message to pi's root conversation under
-`ctx.request.id` and returns the text of the reply that answered it. A
-retried attempt finds the submission by that id and waits for the same run;
-it does not submit the message again. Because the id is the invocation's,
-one `ask` per invocation: a second, in the same closure or in another closure
-or factory of the same handler, rejects with a `TerminalError` and asks
-nothing. A run that does not end `done` rejects `ask` with a `TerminalError`
-whose message is `unanswered: <pi's reason>`, followed by the detail pi
-stored, such as the provider's error message (up to 1000 characters):
+`ask(message)` submits the message to pi's root conversation and returns
+the text of the reply that answered it. A run that does not end `done`
+rejects `ask` with a `TerminalError` whose message is
+`unanswered: <pi's reason>`, followed by the detail pi stored, such as the
+provider's error message (up to 1000 characters):
 `unanswered: model_error: 401 Incorrect API key provided`, say.
+
+### The request id
+
+pi names each submission with a request id, and returns the submission it
+already holds under an id instead of making a new one. That is what a retry
+needs: a handler runs again from its first line after a crash, and its `ask`
+finds the submission of the attempt before by its id, instead of asking the
+model again. `ask(message, { requestId })` submits under `requestId`, given
+to pi as it is; without it, under the invocation id (`ctx.request.id`),
+which is the same on every attempt.
+
+- **In one attempt**, one id is one submission. A second `ask` under the
+  same id, the default included, in the same closure or another, gets the
+  first's answer (or the first's error), and its message is not stored. To
+  ask again in one invocation, pass another `requestId`.
+- **Across attempts**, the same id is the retry: a submission already
+  answered returns its answer without a model request, one in flight
+  continues, and one not yet made is made.
+- **Across invocations**, an id the conversation holds returns that
+  submission's answer, whichever invocation made it: an id of your own (an
+  order number, a client's message id) makes a message idempotent. If the
+  invocation that made it ended while its run was in flight, that run was
+  aborted (below), and `ask` under its id rejects with `unanswered: aborted`.
+
+Two turns in one invocation, the second under an id of its own:
+
+<!-- from: packages/examples/docs/pi-teller.ts#confirm -->
+
+```ts
+// Two turns in one invocation: the second `ask` has an id of its own, the same on every attempt.
+confirm: (ctx, message: string) =>
+  pi(ctx, async ({ ask }) => {
+    const answer = await ask(message);
+    const check = await ask('In one line: which accounts and amounts did you just move?', {
+      requestId: `${ctx.request.id}:check`,
+    });
+    return { answer, check };
+  }),
+```
+
+A crash in the second turn retries the invocation: the first `ask` returns
+its stored answer, and the second continues its run. pi runs one turn of a
+conversation at a time: two `ask`s made at once in one closure
+(`Promise.all`) are answered one after the other. Two closures that ask at
+once open a Harness each over the same storage, and pi refuses the second
+one's commit with a plain `Error` (`ID … already belongs to …`), which
+Restate retries.
 
 ## History
 
@@ -205,7 +249,9 @@ const transfer = (ctx: restate.SessionContext) =>
   cancelled message before the new one.
 - **A run left by another invocation** (cancelled while suspended, or never
   retried) is aborted at the next writing open, not resumed; its message
-  stays in the history with no reply.
+  stays in the history with no reply. A run of an earlier attempt of the
+  same invocation is resumed, whatever its request id: the integration
+  records, in pi's own commits, which invocation last wrote pi's storage.
 
 [Turns](turns.md) says what the caller gets and what the history holds in each case.
 
@@ -228,7 +274,7 @@ Fresh for each invocation, and ended with the closure:
 | Name         | What it is                                                                                 |
 | ------------ | ------------------------------------------------------------------------------------------ |
 | `registry`   | pi's registry, with the `tools` option's tools in it. Install more before the first `ask`. |
-| `ask`        | One turn of the root conversation, under the request id. Returns the answer's text.        |
+| `ask`        | One turn of the root conversation, under `requestId` (default: the invocation id).         |
 | `messages()` | The root conversation's messages.                                                          |
 | `harness()`  | pi's own Harness, opened for writing. `ask` uses the same one.                             |
 

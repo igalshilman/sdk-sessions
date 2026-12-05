@@ -9,14 +9,18 @@ model. It says what the caller gets and what the history holds in each case.
 A turn is one `ask(message)`: it stores the message and runs the framework
 until it answers it, then returns the answer's text.
 
-- **Named by the request id.** The message is stored under an id made of
-  `ctx.request.id`, which is the same on every attempt of the invocation. A
-  retried attempt finds the message and waits for its run instead of storing
-  it again.
-- **One per invocation.** A second `ask` in the same invocation, in the same
-  closure or another (of any factory), rejects with a `TerminalError` and asks
-  nothing: under the same request id, pi would find the first message and
-  answer with the first answer.
+- **Named by a request id.** The message is stored under the `requestId`
+  given to `ask(message, { requestId })`, by default `ctx.request.id`, which
+  is the same on every attempt of the invocation. A retried attempt finds the
+  message and waits for its run instead of storing it again; that is why a
+  turn needs an id at all.
+- **One id, one turn.** In one attempt, a second `ask` under the same id gets
+  the first's answer and its message is not stored: to ask again in one
+  invocation, pass another `requestId`. Across attempts the same id is the
+  retry. Across invocations an id the conversation holds returns that turn's
+  answer, so an id of the caller's own makes a message idempotent
+  ([pi](pi.md#the-request-id) has the three scopes and an example with two
+  turns).
 - **One at a time per key.** Restate runs one handler invocation per key at a
   time, so a second message waits until the first turn has ended, its retries
   included. A view runs beside it.
@@ -109,7 +113,8 @@ the provider's error, `unanswered: model_error: <the provider's message>`.
 
 A turn another invocation left (killed, or cancelled while nothing could
 stop it) is aborted before the next message: its message stays, with no
-reply. History is read in a handler, not a view.
+reply. A turn an earlier attempt of the same invocation left is resumed,
+whatever its request id. History is read in a handler, not a view.
 
 ## A turn cut off in a tool call, and resumed
 
@@ -123,7 +128,7 @@ sequenceDiagram
     participant B as books
     C->>R: chat "move 5 from 1 to 2"
     R->>A1: run chat
-    A1->>A1: ask stores the message under ctx.request.id
+    A1->>A1: ask stores the message under its request id
     A1->>M: model request
     M-->>A1: tool call transfer, call id c1
     A1->>A1: the reply is stored
@@ -144,7 +149,7 @@ The reply that called the tool is not requested again, and `books` runs once
 
 ## Exactly
 
-- [T-1 to T-9](../semantics.md#the-factory): a turn; [T-3](../semantics.md#the-factory): one `ask` per invocation.
+- [T-1 to T-9](../semantics.md#the-factory): a turn; [T-3](../semantics.md#the-factory): one request id, one turn.
 - [T-12 to T-15](../semantics.md#pi): retries and failures.
 - [C-1, C-4, C-6 to C-11](../semantics.md#4-cancellation-of-a-turn): cancellation.
 - [U-1 to U-3, U-7, U-8](../semantics.md#5-suspension-in-a-turn): suspension.

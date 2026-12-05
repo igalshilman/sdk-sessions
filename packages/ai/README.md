@@ -27,10 +27,10 @@ against what the database holds. What the integration settles:
   `await ctx.suspendable(() => ctx.rpc(...).handler(...))`, and while that
   call is pending its scope keeps nothing alive, so an invocation with
   nothing else at work may suspend on the call.
-- **A retried attempt finds the turn it was in**, by an id of the request
-  (`ctx.request.id`), instead of asking for it again. A tool that calls
-  another object passes an idempotency key made of the request's id and the
-  tool call's id.
+- **A retried attempt finds the turn it was in**, by the turn's request id
+  (by default `ctx.request.id`), instead of asking for it again. A tool that
+  calls another object passes an idempotency key made of the request's id
+  and the tool call's id.
 - **A cancelled turn stops.** A cancellation (a Stop button: a view that
   calls `ctx.cancel`, see
   [cancelling an invocation](../sessions/README.md#cancelling-an-invocation))
@@ -80,16 +80,22 @@ extension, `withPi.tools`. A tool decided per call can also be installed in
 the closure, in its `registry`. The closure gets, fresh for each invocation:
 
 - `registry`: pi's registry, the option's tools in it; install more before the first `ask` or `harness()`.
-- `ask(message)`: a turn of the root conversation under the request id; returns the answer's text.
+- `ask(message, { requestId })`: a turn of the root conversation, submitted to pi under `requestId` (default: the
+  invocation id); returns the answer's text.
 - `messages()`: the root conversation's messages, `[]` before its first turn; resumes nothing.
 - `harness()`: pi's Harness, opened for writing; `ask` uses the same one.
 
-Exported types: `PiOptions`, `Pi`.
+Exported types: `PiOptions`, `Pi`, `AskOptions`.
 
 From the first `ask` or `harness()`, pi may run a tool call a crash cut off.
-`ask` submits the message under the request id, so a retry waits for the
-same run: one `ask` per closure, a second is a `TerminalError`, and so is
-a run that does not end `done`. `messages()` reads through a read-only
+`ask` submits the message under its request id, so a retry waits for the
+same run. One id is one submission, as pi keeps them: in one attempt, a
+second `ask` under the same id (the default included) gets the first's
+answer, and its message is not stored, so a second turn in one invocation
+passes another `requestId`; across attempts the same id is the retry; across
+invocations an id the conversation holds returns that submission's answer,
+which makes a message under an id of the caller's own idempotent. A run that
+does not end `done` is a `TerminalError`. `messages()` reads through a read-only
 Harness, which runs nothing, unless this invocation has opened pi for
 writing; on a key never written it commits pi's storage migrations. `harness()` keeps model requests and tool calls alive
 and stops them on a cancellation (`keptModels`, `keptTools`), sets
@@ -108,7 +114,7 @@ The pieces, for a need the factory does not cover: `openSqlKvStorage`,
 - `keptModels(ctx, models)`: the model registry, each request kept alive.
 - `registry: keptTools(ctx, registry)` as the Harness opens: every tool of
   the registry kept alive.
-- From pi itself: submit with `requestId: ctx.request.id`; declare tools
+- From pi itself: submit with a `requestId` that is the same on every attempt (`ctx.request.id`); declare tools
   `replay: 'safe'`, so a tool a crash cut off runs again with the same call
   id.
 - A tool that awaits its call in `ctx.suspendable` lets the invocation
@@ -125,13 +131,16 @@ The pieces, for a need the factory does not cover: `openSqlKvStorage`,
   failure, and the submission ends unanswered, as cancelled.
   `abortLeft(ctx, harness, context)` before the turn: a run another
   invocation left (cancelled while nothing could stop it, crashed as it
-  stopped) is aborted, not resumed; this invocation's own is. The history
-  holds the cancelled message with no reply.
+  stopped) is aborted, not resumed; this invocation's own is, whatever its
+  request id. The history holds the cancelled message with no reply.
+  `abortLeft` tells them apart by the table `restate_withpi_writer`, which
+  pi's next writing commit after it fills with the invocation id, through
+  `openSqlKvStorage(ctx.db)`.
 
 ## Tables
 
-The integration's tables are `restate_pi_*` in `ctx.db`. Give yours other
-names.
+The integration's tables are `restate_pi_*` (pi's) and `restate_withpi_writer` (which invocation last wrote pi's
+storage) in `ctx.db`. Give yours other names.
 
 ## Tests
 

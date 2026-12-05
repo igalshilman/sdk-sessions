@@ -6,6 +6,7 @@
  *   # Restate, in another terminal, from its image: docs/getting-started.md, "Run it"
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/pi_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
+ *   curl localhost:8080/pi_teller/alice/confirm --json '"Please move 3 from account 2 to account 1"'
  *   curl localhost:8080/pi_teller/alice/history
  *   curl localhost:8080/books/main/moves                      # the transfer, recorded once
  *   curl localhost:8080/pi_teller/alice/reconfigure --json '"gpt-6.1-sol"'
@@ -49,6 +50,17 @@ const teller = restate.sessionObject({
   handlers: {
     // #region chat
     chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
+    // #endregion
+    // #region confirm
+    // Two turns in one invocation: the second `ask` has an id of its own, the same on every attempt.
+    confirm: (ctx, message: string) =>
+      pi(ctx, async ({ ask }) => {
+        const answer = await ask(message);
+        const check = await ask('In one line: which accounts and amounts did you just move?', {
+          requestId: `${ctx.request.id}:check`,
+        });
+        return { answer, check };
+      }),
     // #endregion
     // #region history
     history: (ctx) =>
