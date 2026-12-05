@@ -36,6 +36,19 @@ const text = (value: Uint8Array | null) => (value === null ? null : new TextDeco
 /** Invocation ids Restate would refuse: user code that passes one gets a TerminalError (D65). */
 const MALFORMED_IDS = ['inv_garbage', 'inv_1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '', 'order-7'];
 
+/** How a step ended: `ok`, or the name and message of what it threw. */
+async function did(step: () => unknown): Promise<string> {
+  try {
+    await step();
+    return 'ok';
+  } catch (error) {
+    return `${(error as Error).name}: ${(error as Error).message}`;
+  }
+}
+
+/** What a view's write of its invocation state, or its signal, throws. */
+const refused = (of: string) => `TerminalError: ${of} takes a handler's context: a view writes and sends nothing`;
+
 const ledger = restate.sessionObject({
   name: 'Ledger',
   schema: ['CREATE TABLE entries (id INTEGER PRIMARY KEY, body TEXT NOT NULL)'],
@@ -172,14 +185,6 @@ const ledger = restate.sessionObject({
     /** Reads its invocation state, then tries to write it and to send a signal: what each did. */
     writes: async (ctx: restate.ViewContext, target: string) => {
       const state = invocationState(ctx);
-      const did = async (step: () => unknown) => {
-        try {
-          await step();
-          return 'ok';
-        } catch (error) {
-          return `${(error as Error).name}: ${(error as Error).message}`;
-        }
-      };
       return [
         await did(() => state.get('x')),
         await did(() => state.keys()),
@@ -364,7 +369,6 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
   it('[S-5] a view reads its invocation state; its writes and a signal it sends throw a TerminalError, and nothing is sent', async () => {
     const target = await send('Ledger/v/approve');
     await until('the signal read', async () => (await outcomes(target)).includes('suspended'));
-    const refused = (of: string) => `TerminalError: ${of} takes a handler's context: a view writes and sends nothing`;
     expect((await call('Ledger/v/writes', target)).body).toEqual([
       'ok',
       'ok',
