@@ -208,34 +208,39 @@ function streamOf(request: Http2ServerRequest, response: Http2ServerResponse): S
   };
 }
 
+/** A path the SDK serves as a serde preview (its `PREVIEW_PATH_REGEX`). */
+const PREVIEW = /(?:^|\/)serdes\/[^/]+\/(?:encode|decode)\/.+?\/?$/;
+
 /**
- * The path of `url` and the route it names, as the SDK reads it: the last
- * three fragments. Nothing if it names no invocation, or is no path at all —
- * `//` is a URL with an empty host, which `URL` refuses. Restate sends none
- * of those, but anything that reaches the port can, and this runs in the
- * request listener, where a throw is an `uncaughtException`.
+ * What `url` names, read as the SDK reads it (`parseUrlComponents`), in its
+ * order: a serde preview; an invocation, by the last three fragments of the
+ * path (`.../invoke/<service>/<handler>`); discovery, by the last one. So a
+ * handler named `discover` is invoked, not answered with the manifest.
+ * Anything else, and anything that is no path at all, is `other`: `//` is a
+ * URL with an empty host, which `URL` refuses. Restate sends none of those,
+ * but anything that reaches the port can, and this runs in the request
+ * listener, where a throw is an `uncaughtException`.
  */
-function parse(url: string): { path: string; service: string; handler: string } | undefined {
+function routeOf(
+  url: string,
+):
+  | { kind: 'invoke'; path: string; service: string; handler: string }
+  | { kind: 'discover'; path: string }
+  | { kind: 'other' } {
   let path;
   try {
     path = new URL(url, 'http://invoke').pathname;
   } catch {
-    return undefined;
+    return { kind: 'other' };
   }
+  if (PREVIEW.test(path)) return { kind: 'other' };
   const parts = path.split('/');
-  if (parts.length < 3 || parts[parts.length - 3] !== 'invoke') return undefined;
-  const service = parts[parts.length - 2]!;
-  const handler = parts[parts.length - 1]!;
-  return service === '' || handler === '' ? undefined : { path, service, handler };
-}
-
-/** The path of `url`, if it is one; `undefined` for anything `URL` refuses. */
-function pathOf(url: string): string | undefined {
-  try {
-    return new URL(url, 'http://invoke').pathname;
-  } catch {
-    return undefined;
+  if (parts.length >= 3 && parts[parts.length - 3] === 'invoke') {
+    const service = parts[parts.length - 2]!;
+    const handler = parts[parts.length - 1]!;
+    return service === '' || handler === '' ? { kind: 'other' } : { kind: 'invoke', path, service, handler };
   }
+  return parts.at(-1) === 'discover' ? { kind: 'discover', path } : { kind: 'other' };
 }
 
 /**
@@ -264,16 +269,14 @@ function routing(
       sdk(request as never, response as never);
       return;
     }
-    const url = request.url ?? '';
-    const path = pathOf(url);
-    if (path !== undefined && path.split('/').at(-1) === 'discover') {
-      if (unsigned(path, request) !== null) return unauthorized(response);
+    const route = routeOf(request.url ?? '');
+    if (route.kind === 'discover') {
+      if (unsigned(route.path, request) !== null) return unauthorized(response);
       discover(endpoint, bidirectional(request) ? 'BIDI_STREAM' : 'REQUEST_RESPONSE', request.headers.accept, response);
       return;
     }
-    const route = parse(url);
-    const definition = route === undefined ? undefined : sessions.get(route.service);
-    if (definition === undefined || route === undefined) {
+    const definition = route.kind === 'invoke' ? sessions.get(route.service) : undefined;
+    if (definition === undefined || route.kind !== 'invoke') {
       sdk(request as never, response as never);
       return;
     }

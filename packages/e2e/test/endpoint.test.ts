@@ -12,6 +12,7 @@ import * as http2 from 'node:http2';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
 import { CONTENT_TYPE } from '@restatedev/sessions/internal';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { call, server, serve, skip } from './restate.ts';
 
 let ran = 0;
@@ -22,12 +23,14 @@ const watched = restate.sessionObject({
       ran += 1;
       return `touched ${who}`;
     },
+    /** Named as the discovery's path ends: invoked all the same. */
+    discover: async () => 'a session handler named discover',
   },
 });
 /** Beside it, served by the SDK: journaled, and verified too. */
 const plain = restate.object({
   name: 'Plain',
-  handlers: { ping: async () => 'pong' },
+  handlers: { ping: async () => 'pong', discover: async () => 'an SDK handler named discover' },
 });
 /** Served behind a path prefix. */
 const prefixed = restate.sessionObject({
@@ -83,6 +86,9 @@ async function handlersOf(service: string): Promise<Record<string, unknown>[]> {
   return ((await r.json()) as { handlers: Record<string, unknown>[] }).handlers;
 }
 
+/** A call's answer within a few seconds, or `undefined`: a manifest on an invocation's stream is a failure Restate retries for ever. */
+const within = (path: string) => Promise.race([call(path), sleep(10_000).then(() => undefined)]);
+
 describe.skipIf(skip)('the sessions endpoint, against a Restate server', () => {
   let port = 0;
   const closing: (() => Promise<void>)[] = [];
@@ -99,8 +105,8 @@ describe.skipIf(skip)('the sessions endpoint, against a Restate server', () => {
   });
 
   it('[S-4][S-38] declares the session objects on the explicit recovery protocol, and the SDK keeps its journaled services', async () => {
-    expect(await families('Watched')).toEqual(['ExplicitRecovery']);
-    expect(await families('Plain')).toEqual(['DurableExecution']);
+    expect(await families('Watched')).toEqual(['ExplicitRecovery', 'ExplicitRecovery']);
+    expect(await families('Plain')).toEqual(['DurableExecution', 'DurableExecution']);
   });
 
   it('a signed invocation of a session object runs and answers, behind a prefix too; the SDK still serves its own', async () => {
@@ -109,6 +115,11 @@ describe.skipIf(skip)('the sessions endpoint, against a Restate server', () => {
     expect(ran).toBe(before + 1);
     expect(await call('Prefixed/k/touch', 'there')).toMatchObject({ status: 200, body: 'prefixed there' });
     expect(await call('Plain/k/ping')).toMatchObject({ status: 200, body: 'pong' });
+  });
+
+  it('[S-38] a handler named discover, of a session object or of the SDK, is invoked, not answered with the manifest', async () => {
+    expect(await within('Watched/k/discover')).toMatchObject({ status: 200, body: 'a session handler named discover' });
+    expect(await within('Plain/k/discover')).toMatchObject({ status: 200, body: 'an SDK handler named discover' });
   });
 
   it('refuses an invocation unsigned, signed for another handler, or expired, before the handler runs', async () => {
