@@ -12,9 +12,9 @@ This repository has two libraries:
 - **[`@restatedev/ai`](packages/ai/README.md)**: the pi agent framework on a session object. pi keeps its storage in
   the key's database, and a turn survives a crash and stops when it is cancelled.
 
-Session objects run on Restate's explicit recovery protocol, which the Restate image
-`ghcr.io/restatedev/restate:session-objects-protocol` serves with its flag on
-(`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`). The quick start below runs that image.
+Session objects run on Restate's explicit recovery protocol, so they need the Restate image
+`ghcr.io/restatedev/restate:session-objects-protocol`, with the protocol's flag on
+(`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`). The quick start below runs it.
 
 ## A session object
 
@@ -47,7 +47,7 @@ await restate.serve(notes);
 ## Quick start
 
 You need Node 24 or later, pnpm (`corepack enable`), a Rust toolchain ([rustup](https://rustup.rs)) and Docker. Build
-the packages and the native addon, then run the example above:
+the native addon, then run the example above:
 
 ```sh
 git clone https://github.com/restatedev/sdk-sessions.git && cd sdk-sessions
