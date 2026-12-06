@@ -11,8 +11,9 @@ its top comment has the commands. Once it runs and is registered:
 ```sh
 curl localhost:8080/langgraph_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
 curl localhost:8080/langgraph_teller/alice/confirm --json '"Please move 3 from account 2 to account 1"'
+curl localhost:8080/langgraph_teller/alice/chatWithId --json '{"id": "order-7", "message": "Please move 4 from account 1 to account 3"}'
 curl localhost:8080/langgraph_teller/alice/history
-curl localhost:8080/books/main/moves    # the transfer, recorded once
+curl localhost:8080/books/main/moves    # each transfer, recorded once
 ```
 
 ## Install
@@ -158,6 +159,26 @@ its id, instead of putting it in again.
   message before the next one, which is no answer: the message itself, or
   the error answer to its cut-off tool call ([limits](limits.md#langgraph)).
 
+A message under an id of the caller's, given with the message:
+
+<!-- from: packages/examples/docs/langgraph-teller.ts#request-id -->
+
+```ts
+// The caller's own id (an order number): asked again under it, by a retry or by another invocation, the message
+// gets the answer of its first run, and makes no second turn.
+chatWithId: (ctx, { id, message }: { id: string; message: string }) =>
+  langgraph(ctx, ({ ask }) => ask(message, { requestId: id })),
+```
+
+Sent twice, it is answered twice with the same text, and the second
+invocation makes no model request and no transfer:
+
+```sh
+curl localhost:8080/langgraph_teller/alice/chatWithId --json '{"id": "order-7", "message": "Please move 4 from account 1 to account 3"}'
+curl localhost:8080/langgraph_teller/alice/chatWithId --json '{"id": "order-7", "message": "Please move 4 from account 1 to account 3"}'
+curl localhost:8080/books/main/moves    # one move of 4
+```
+
 Two turns in one invocation, the second under an id of its own:
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#confirm -->
@@ -193,8 +214,24 @@ answer are not in its history.
 
 ```ts
 history: (ctx) =>
-  langgraph(ctx, async ({ messages }) => (await messages()).map((m) => ({ role: m.getType(), text: m.text }))),
+  langgraph(ctx, async ({ messages }) =>
+    (await messages()).flatMap((m) => {
+      if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
+      // The tools' results are left out.
+      if (!AIMessage.isInstance(m)) return [];
+      const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
+      // One that only calls tools often has no text: its calls are its rows.
+      if (m.text !== '') rows.unshift({ role: 'assistant', text: m.text });
+      return rows;
+    }),
+  ),
 ```
+
+`messages()` returns the thread's messages as LangGraph keeps them: the
+human messages, the model's AI messages (one that only calls tools often
+has no text) and a tool message for each call's result. This `history` returns the
+user's and the assistant's messages with their text, and a `tool call` row
+naming each tool the assistant called.
 
 `withLangGraph` takes a view's context too. In a view the closure gets
 `messages()`, `app` and a `config` with the thread only, and no `ask`;
