@@ -17,9 +17,12 @@
 // is stored before any task of the next starts. Otherwise the pending writes
 // commit on their own at the end of the macrotask: a finished task is stored
 // while its siblings run, and does not run again after a crash. Reads, `prune`
-// and `deleteThread` store what is pending first. A failed commit rejects the
-// promises of what it carried, nothing is stored again, and the retry goes on
-// from what is stored.
+// and `deleteThread` store what is pending first. Each `putWrites` succeeds or
+// fails on its own, as with LangGraph's savers that store each call apart: one
+// whose values the serializer refuses fails alone, and the writes a `put` took
+// are stored on their own when the `put` fails. A failed commit of writes
+// rejects their promises, nothing is stored again, and the retry goes on from
+// what is stored.
 //
 // `history: 'latest'` makes each `put` drop earlier checkpoints, except those needed
 // to rebuild a `DeltaChannel` (`#kept`): a thread then stores its state once, not per step.
@@ -171,11 +174,25 @@ interface PendingWrites {
   stored: PromiseWithResolvers<void>;
 }
 
-function settle(writes: PendingWrites[], error?: { error: unknown }) {
-  for (const { stored } of writes) {
+/** Writes whose rows are serialized: each with its rows. */
+type Serialized = [PendingWrites, SqlValue[][]][];
+
+function settle(writes: Serialized, error?: { error: unknown }) {
+  for (const [{ stored }] of writes) {
     if (error) stored.reject(error.error);
     else stored.resolve();
   }
+}
+
+/** The writes whose rows serialized, in order; each of the others fails with its own error, alone. */
+async function serialized(writes: PendingWrites[]): Promise<Serialized> {
+  const results = await Promise.allSettled(writes.map(({ rows }) => rows));
+  const ready: Serialized = [];
+  results.forEach((result, i) => {
+    if (result.status === 'fulfilled') ready.push([writes[i]!, result.value]);
+    else writes[i]!.stored.reject(result.reason);
+  });
+  return ready;
 }
 
 /**
@@ -255,9 +272,9 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
     return this.#pending.splice(0);
   }
 
-  async #store(tx: DatabaseWriter, writes: PendingWrites[]) {
-    for (const { verb, rows } of writes) {
-      for (const row of await rows) {
+  async #store(tx: DatabaseWriter, writes: Serialized) {
+    for (const [{ verb }, rows] of writes) {
+      for (const row of rows) {
         await tx.execute(
           `${verb} INTO restate_langgraph_writes (thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, value, task_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           row,
@@ -266,18 +283,25 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
     }
   }
 
+  /** Stores serialized writes in a transaction of their own, and settles them. */
+  async #storeAlone(writes: Serialized): Promise<void> {
+    if (writes.length === 0) return;
+    try {
+      await this.#writer.transaction((tx) => this.#store(tx, writes));
+      settle(writes);
+    } catch (error) {
+      settle(writes, { error });
+    }
+  }
+
   /** Stores what is pending in its own transaction, in order with the other operations. */
   #storePending(): void {
     const writes = this.#take();
     if (writes.length === 0) return;
-    this.#serial(async () => {
-      // Serialize before the transaction opens, as `put` does.
-      await Promise.all(writes.map(({ rows }) => rows));
-      await this.#writer.transaction((tx) => this.#store(tx, writes));
-    }).then(
-      () => settle(writes),
-      (error: unknown) => settle(writes, { error }),
-    );
+    // Serialize before the transaction opens, as `put` does.
+    this.#serial(async () => this.#storeAlone(await serialized(writes))).catch((error: unknown) => {
+      for (const { stored } of writes) stored.reject(error);
+    });
   }
 
   async #channelValues(threadId: string, ns: string, checkpoint: Checkpoint): Promise<Record<string, unknown>> {
@@ -445,53 +469,61 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
     if (!config.configurable?.thread_id) {
       return Promise.reject(new Error('Missing "thread_id" field in passed "config.configurable".'));
     }
-    // The writes from before this call commit in its transaction.
-    const writes = this.#take();
+    // The writes from before this call commit in its transaction; if it fails, on their own.
+    const pending = this.#take();
     return this.#serial(async () => {
+      const writes = await serialized(pending);
       const { thread_id, checkpoint_ns = '', checkpoint_id: parentId } = config.configurable ?? {};
       const { channel_values: values, ...rest } = copyCheckpoint(checkpoint);
-      const [type, stored] = await this.serde.dumpsTyped(rest);
-      const [metadataType, metadataValue] = await this.serde.dumpsTyped({ ...metadata, ...this.#metadata });
-      if (type !== metadataType) throw new Error('Failed to serialize checkpoint and metadata to the same type.');
-      const changed = await Promise.all(
-        Object.entries(newVersions ?? {}).map(async ([channel, version]): Promise<SqlValue[]> => {
-          const [valueType, value] = channel in values ? await this.serde.dumpsTyped(values[channel]) : [EMPTY, null];
-          return [channel, String(version), valueType, value];
-        }),
-      );
-      await Promise.all(writes.map(({ rows }) => rows));
-      let kept: Needed[] | undefined;
-      await this.#writer.transaction(async (tx) => {
-        await this.#store(tx, writes);
-        for (const row of changed) {
-          await tx.execute(
-            'INSERT OR REPLACE INTO restate_langgraph_channel_values (thread_id, checkpoint_ns, channel, version, type, value) VALUES (?, ?, ?, ?, ?, ?)',
-            [thread_id, checkpoint_ns, ...row],
-          );
-        }
-        await tx.execute(
-          `INSERT OR REPLACE INTO restate_langgraph_checkpoints (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [thread_id, checkpoint_ns, checkpoint.id, parentId ?? null, type, stored, metadataValue],
+      let type: string, stored: Uint8Array, metadataValue: Uint8Array, changed: SqlValue[][];
+      try {
+        [type, stored] = await this.serde.dumpsTyped(rest);
+        let metadataType: string;
+        [metadataType, metadataValue] = await this.serde.dumpsTyped({ ...metadata, ...this.#metadata });
+        if (type !== metadataType) throw new Error('Failed to serialize checkpoint and metadata to the same type.');
+        changed = await Promise.all(
+          Object.entries(newVersions ?? {}).map(async ([channel, version]): Promise<SqlValue[]> => {
+            const [valueType, value] = channel in values ? await this.serde.dumpsTyped(values[channel]) : [EMPTY, null];
+            return [channel, String(version), valueType, value];
+          }),
         );
-        if (!this.#latest) return;
-        const latest = needed(checkpoint.id, parentId ?? null, rest, metadata);
-        kept = await this.#kept(tx, thread_id, checkpoint_ns, latest);
-        await dropEarlier(tx, thread_id, checkpoint_ns, kept);
-      });
+      } catch (error) {
+        await this.#storeAlone(writes);
+        throw error;
+      }
+      let kept: Needed[] | undefined;
+      try {
+        await this.#writer.transaction(async (tx) => {
+          await this.#store(tx, writes);
+          for (const row of changed) {
+            await tx.execute(
+              'INSERT OR REPLACE INTO restate_langgraph_channel_values (thread_id, checkpoint_ns, channel, version, type, value) VALUES (?, ?, ?, ?, ?, ?)',
+              [thread_id, checkpoint_ns, ...row],
+            );
+          }
+          await tx.execute(
+            `INSERT OR REPLACE INTO restate_langgraph_checkpoints (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [thread_id, checkpoint_ns, checkpoint.id, parentId ?? null, type, stored, metadataValue],
+          );
+          if (!this.#latest) return;
+          const latest = needed(checkpoint.id, parentId ?? null, rest, metadata);
+          kept = await this.#kept(tx, thread_id, checkpoint_ns, latest);
+          await dropEarlier(tx, thread_id, checkpoint_ns, kept);
+        });
+      } catch (error) {
+        // The transaction stored nothing: its writes go on their own, as a saver that stores each call apart has them.
+        await this.#storeAlone(writes);
+        throw error;
+      }
+      settle(writes);
       // After the commit only: a rollback leaves the previous list valid.
       if (kept) this.#needed.set(JSON.stringify([thread_id, checkpoint_ns]), kept);
       return { configurable: { thread_id, checkpoint_ns, checkpoint_id: checkpoint.id } };
-    }).then(
-      (stored) => {
-        settle(writes);
-        return stored;
-      },
-      (error: unknown) => {
-        // Its writes fail with it and are not stored again.
-        settle(writes, { error });
-        throw error;
-      },
-    );
+    }).catch((error: unknown) => {
+      // Writes no step of the operation reached (the schema could not be ensured) fail with it.
+      for (const { stored } of pending) stored.reject(error);
+      throw error;
+    });
   }
 
   putWrites(config: RunnableConfig, writes: PendingWrite[], taskId: string, taskPath?: string): Promise<void> {
