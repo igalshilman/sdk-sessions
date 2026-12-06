@@ -1,11 +1,11 @@
 // Session objects on the explicit recovery protocol, against a real Restate
 // server, over as many attempts as an invocation takes: a commit with its
 // send, a call that outlives its attempt, restarts, a SIGTERM, signals, a
-// malformed id, a refused send, invocation state, cancellation and spans.
+// malformed id, a refused send, cancellation and spans.
 // What the runtime saw is read from the attempt record (`sys_journal_events`).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
-import { flush, goAway, invocationState, readSignal, sendSignal } from '@restatedev/sessions/internal';
+import { flush, goAway, sendSignal } from '@restatedev/sessions/internal';
 import {
   admin,
   attach,
@@ -20,7 +20,6 @@ import {
   isWaiting,
   open,
   outcomes,
-  query,
   resolveAwakeable,
   send,
   serve,
@@ -31,7 +30,6 @@ import {
 } from './restate.ts';
 
 const bytes = (text: string) => new TextEncoder().encode(text);
-const text = (value: Uint8Array | null) => (value === null ? null : new TextDecoder().decode(value));
 
 /** Invocation ids Restate would refuse: user code that passes one gets a TerminalError (D65). */
 const MALFORMED_IDS = ['inv_garbage', 'inv_1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '', 'order-7'];
@@ -46,8 +44,8 @@ async function did(step: () => unknown): Promise<string> {
   }
 }
 
-/** What a view's write of its invocation state, or its signal, throws. */
-const refused = (of: string) => `TerminalError: ${of} takes a handler's context: a view writes and sends nothing`;
+/** What a view's signal throws. */
+const refused = `TerminalError: sendSignal takes a handler's context: a view writes and sends nothing`;
 
 const ledger = restate.sessionObject({
   name: 'Ledger',
@@ -96,7 +94,7 @@ const ledger = restate.sessionObject({
     },
     /** Waits for the signal `approval`, then commits what it carried. */
     approve: async (ctx: restate.SessionContext) => {
-      const approval = text(await readSignal(ctx, 'approval'));
+      const approval = await ctx.invocation.signal<string>('approval').readAt(0);
       await ctx.db.execute('INSERT INTO entries (body) VALUES (?)', [`approval:${approval}`]);
       return `${approval} on attempt ${ctx.request.attempt}`;
     },
@@ -158,16 +156,6 @@ const ledger = restate.sessionObject({
       await ctx.db.execute("INSERT INTO entries (body) VALUES ('after')");
       return caught;
     },
-    /** Invocation state: attempt 1 notes its step, flushes, then waits on nothing until it is shut down. */
-    progress: async (ctx: restate.SessionContext) => {
-      const state = invocationState(ctx);
-      if ((await state.get('step')) === null) {
-        state.set('step', bytes('reserved'));
-        await flush(ctx);
-        await gate(`progress/${ctx.key}`);
-      }
-      return `${text(await state.get('step'))} on attempt ${ctx.request.attempt}`;
-    },
     /** A call the test holds: a cancellation lands while it is under way. */
     held: async (ctx: restate.SessionContext) =>
       ctx.rpc({ service: 'Payments', key: ctx.key, handler: 'slow', input: 'x' }),
@@ -190,18 +178,11 @@ const ledger = restate.sessionObject({
   views: {
     entries: async (ctx: restate.ViewContext) =>
       (await ctx.db.query<{ body: string }>('SELECT body FROM entries ORDER BY id')).map((r) => r.body),
-    /** Reads its invocation state, then tries to write it and to send a signal: what each did. */
-    writes: async (ctx: restate.ViewContext, target: string) => {
-      const state = invocationState(ctx);
-      return [
-        await did(() => state.get('x')),
-        await did(() => state.keys()),
-        await did(() => state.set('x', bytes('y'))),
-        await did(() => state.clear('x')),
-        await did(() => state.clearAll()),
-        await did(() => sendSignal(ctx, target, 'approval', bytes('"from a view"'))),
-      ];
-    },
+    /** Whether it has an invocation of its own, and what sending a signal did. */
+    writes: async (ctx: restate.ViewContext, target: string) => [
+      'invocation' in ctx,
+      await did(() => sendSignal(ctx, target, 'approval', bytes('"from a view"'))),
+    ],
   },
 });
 
@@ -243,7 +224,7 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     ({ close } = await serve([ledger, mailer, payments, oracle]));
   });
   afterAll(async () => {
-    for (const name of ['once/e', 'once/f', 'progress/j']) open(name);
+    for (const name of ['once/e', 'once/f']) open(name);
     await close?.();
   });
 
@@ -327,23 +308,23 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     open('once/f');
   });
 
-  it('[S-28][A-6] a signal read suspends the invocation, the signal wakes it, and a signal sent by another invocation does too', async () => {
+  it('[S-28][S-42][A-6][A-51] a signal read suspends the invocation, the signal wakes it, and a signal sent by another invocation does too', async () => {
     const id = await send('Ledger/g/approve');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
     await signal(id, 'approval', 'yes');
-    expect(await attach(id)).toMatchObject({ status: 200, body: '"yes" on attempt 2' });
-    expect(await entries('g')).toEqual(['approval:"yes"']);
+    expect(await attach(id)).toMatchObject({ status: 200, body: 'yes on attempt 2' });
+    expect(await entries('g')).toEqual(['approval:yes']);
     expect((await causes(id))[1]).toEqual({ kind: 'wake_up', woken_by: { kind: 'signal', signal_name: 'approval' } });
 
     // The same signal, sent by a session object to another invocation.
     const waiting = await send('Ledger/g2/approve');
     expect((await call('Ledger/n/notify', waiting)).body).toBe('notified');
-    expect((await attach(waiting)).body).toMatch(/^"shipped" on attempt \d$/);
+    expect((await attach(waiting)).body).toMatch(/^shipped on attempt \d$/);
     const sent = recorded(await events(await invocationOf('Ledger', 'n', 'notify')), 'SendSignal');
     expect(sent.map((s) => [s.invocation_id, s.signal_name])).toEqual([[waiting, 'approval']]);
   });
 
-  it('a signal that carries a failure fails the read, and the invocation with it', async () => {
+  it('[S-42] a signal that carries a failure fails the read, and the invocation with it', async () => {
     const waiting = await send('Ledger/h/approve');
     expect((await call('Ledger/h2/reject', waiting)).body).toBe('rejected');
     const ended = await attach(waiting);
@@ -381,33 +362,14 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     }
   });
 
-  it('[S-5] a view reads its invocation state; its writes and a signal it sends throw a TerminalError, and nothing is sent', async () => {
+  it('[S-5] a view has no invocation of its own, and a signal it sends throws a TerminalError: nothing is sent', async () => {
     const target = await send('Ledger/v/approve');
     await until('the signal read', async () => (await outcomes(target)).includes('suspended'));
-    expect((await call('Ledger/v/writes', target)).body).toEqual([
-      'ok',
-      'ok',
-      refused('invocationState(ctx).set'),
-      refused('invocationState(ctx).clear'),
-      refused('invocationState(ctx).clearAll'),
-      refused('sendSignal'),
-    ]);
+    expect((await call('Ledger/v/writes', target)).body).toEqual([false, refused]);
     // The signal went nowhere: the reader waits on until one comes from a handler.
     expect(await outcomes(target)).toEqual(['suspended']);
     expect((await call('Ledger/v2/notify', target)).body).toBe('notified');
-    expect((await attach(target)).body).toMatch(/^"shipped" on attempt \d$/);
-  });
-
-  it('invocation state carries progress across attempts, apart from the object', async () => {
-    const answer = await call('Ledger/j/progress');
-    expect(answer.body).toBe('reserved on attempt 2');
-    const id = await invocationOf('Ledger', 'j', 'progress');
-    expect(await outcomes(id)).toEqual(['restarted', 'returned']);
-    // Not the object's: its state has no `step`.
-    const objectState = await query<{ key: string }>(
-      "SELECT key FROM state WHERE service_name = 'Ledger' AND service_key = 'j'",
-    );
-    expect(objectState.some((r) => r.key === 'step')).toBe(false);
+    expect((await attach(target)).body).toMatch(/^shipped on attempt \d$/);
   });
 
   it('[S-18][S-23][A-7][A-8] a cancellation cancels the call under way and fails its await', async () => {
@@ -423,7 +385,7 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     expect((await callees(id))[0]!.completion_failure).toMatch(/409|[Cc]ancel/);
   });
 
-  it('[S-16][S-21][S-24][A-6][A-7] a suspended invocation wakes on its cancellation, and the next attempt knows it from the start', async () => {
+  it('[S-16][S-21][S-24][S-42][A-6][A-7] a suspended invocation wakes on its cancellation, and the next attempt knows it from the start', async () => {
     const id = await send('Ledger/l/approve');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
     await admin(id, 'cancel');

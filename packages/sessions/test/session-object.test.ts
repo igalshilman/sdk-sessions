@@ -86,7 +86,7 @@ test('a send takes its options with the target, and a no-input handler none', as
   ]);
 });
 
-test('[S-5] a context has the key, the request, the database, calls, cancel, working, stoppable, suspendable and span; a view no sends, working or span, and reads only', async () => {
+test('[S-5] a context has the key, the request, the database, calls, cancel, working, stoppable, suspendable, span and invocation; a view no sends, working, span or invocation, and reads only', async () => {
   const map = new Map<string, Uint8Array>();
   assert.deepEqual(await invoke(account, 'contexts', fakeHost({ map, service: 'account' })), [
     'cancel',
@@ -101,7 +101,7 @@ test('[S-5] a context has the key, the request, the database, calls, cancel, wor
     views: { db: async (ctx) => Object.keys(ctx.db).toSorted() },
   });
   assert.deepEqual(await invoke(seen, 'keys', fakeHost({ map, service: 'seen' })), {
-    ctx: ['cancel', 'db', 'key', 'request', 'rpc', 'send', 'span', 'stoppable', 'suspendable', 'working'],
+    ctx: ['cancel', 'db', 'invocation', 'key', 'request', 'rpc', 'send', 'span', 'stoppable', 'suspendable', 'working'],
     db: ['execute', 'get', 'query', 'transaction', 'values'],
   });
   assert.deepEqual(await invoke(seen, 'db', fakeHost({ map, service: 'seen' })), ['get', 'query', 'values']);
@@ -236,6 +236,8 @@ test('types: contexts are inferred, clients typed by the definition', () => {
         void ctx.send;
         // @ts-expect-error nor writes
         void ctx.db.execute;
+        // @ts-expect-error nor an invocation of its own
+        void ctx.invocation;
       },
     },
   });
@@ -262,6 +264,23 @@ test("[S-5] sendSignal from a view's context throws a TerminalError: a view send
     invoke(signalling, 'signal', fakeHost({ map: new Map(), service: 'signalling' })),
     (error: Error) => error instanceof restate.TerminalError && /a view writes and sends nothing/.test(error.message),
   );
+});
+
+test("[S-41][S-42] on an attempt not served by Restate, ctx.invocation's storage and signals throw a TerminalError", async () => {
+  const waiting = restate.sessionObject({
+    name: 'waiting',
+    handlers: {
+      stored: async (ctx) => ctx.invocation.storage.get('next'),
+      signalled: async (ctx) => ctx.invocation.signal('go').readAt(0),
+    },
+  });
+  for (const handler of ['stored', 'signalled']) {
+    await assert.rejects(
+      invoke(waiting, handler, fakeHost({ map: new Map(), service: 'waiting' })),
+      (error: Error) =>
+        error instanceof restate.TerminalError && /needs an attempt served by Restate/.test(error.message),
+    );
+  }
 });
 
 test("calls: a typed one takes its handler's serdes; a literal one JSON, or those it is given", async () => {

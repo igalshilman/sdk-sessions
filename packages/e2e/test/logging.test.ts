@@ -10,7 +10,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
-import { goAway, readSignal } from '@restatedev/sessions/internal';
+import { goAway } from '@restatedev/sessions/internal';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -194,8 +194,8 @@ const logged = restate.sessionObject({
     },
     /** Reads a signal the test sends, with no scope open: suspends, then answers. */
     readsSignal: async (ctx: restate.SessionContext) => {
-      const value = await readSignal(ctx, 'go', 0);
-      return `${new TextDecoder().decode(value)} on attempt ${ctx.request.attempt}`;
+      const value = await ctx.invocation.signal<string>('go').readAt(0);
+      return `${value} on attempt ${ctx.request.attempt}`;
     },
     /** Waits on a gate the test holds on its first attempt, with no scope open; the process goes away meanwhile. */
     waitsForGoAway: async (ctx: restate.SessionContext) => {
@@ -337,7 +337,7 @@ describe.skipIf(skip)('what the package logs of an attempt, against a Restate se
     const id = await send('Logged/g1/readsSignal');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
     await signal(id, 'go', 'went');
-    expect(await attach(id)).toMatchObject({ status: 200, body: '"went" on attempt 2' });
+    expect(await attach(id)).toMatchObject({ status: 200, body: 'went on attempt 2' });
     expect(await outcomes(id)).toEqual(['suspended', 'returned']);
     expect(linesOf(id)).toEqual([]);
   });

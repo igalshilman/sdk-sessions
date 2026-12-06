@@ -19,6 +19,7 @@ them, pi or LangGraph (`@restatedev/agents`). Find the question you have below, 
 | [Retries](sessions/retries.md)                 | write a handler that is safe to run again from its first line                     |
 | [Calls and sends](sessions/calls-and-sends.md) | call other services, send messages, send with a transaction, use idempotency keys |
 | [Long work](sessions/long-work.md)             | keep an attempt alive through slow work, and let it suspend on a call             |
+| [Signals](sessions/signals.md)                 | wait for signals sent to an invocation, and keep its own state across attempts    |
 | [Cancellation](sessions/cancellation.md)       | know what a cancellation does to a handler, its calls and its database            |
 | [Views](sessions/views.md)                     | read a key's database while a handler writes it                                   |
 | [Operations](sessions/operations.md)           | serve, configure the cache and the object store, know the limits                  |
