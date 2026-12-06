@@ -2,8 +2,8 @@
 
 This page shows how to write a tool for an agent on a session object: one
 that calls another service exactly once across retries, one that works for a
-long time, one that waits and lets the invocation suspend, and one that
-stops when the turn is cancelled, in pi.
+long time, one that waits and lets the invocation suspend, one that waits for
+a person's decision, and one that stops when the turn is cancelled, in pi.
 
 ## Calling another service
 
@@ -12,7 +12,8 @@ Give the call an idempotency key built from `ctx.request.id` and the tool
 call's id: the request id is the same on every attempt, and the call id tells
 two calls of one turn apart. A call made again with the same key reaches the
 same invocation and gets its result
-([calls and sends](../sessions/calls-and-sends.md#on-a-retry)).
+([calls and sends](../sessions/calls-and-sends.md#on-a-retry)), but for a
+workflow's `run` ([below](#waiting-for-a-person)).
 
 The callee records the move once per invocation:
 
@@ -108,6 +109,60 @@ waiting), the invocation suspends on the call, holding no process
 A cancellation of a suspended invocation ends the turn, but the call it was
 suspended on is not cancelled and runs to its end ([limits](limits.md)).
 
+## Waiting for a person
+
+A tool that waits for a person's decision is a tool waiting on another
+service: the decision is a workflow's durable promise, which the person
+resolves with `decide`, and the tool awaits a shared handler that waits for
+it. Each approval is one workflow, keyed by the tool call:
+
+<!-- from: packages/examples/docs/tools-approval.ts#approvals -->
+
+```ts
+export const approvals = restate.workflow({
+  name: 'approvals',
+  handlers: {
+    // A workflow declares a `run`; this one is never invoked.
+    run: async () => {},
+    // Waits for the decision. A shared handler: a call made again with the same key gets the same answer.
+    decision: async (ctx: restate.WorkflowSharedContext, _request: { from: number; to: number; amount: number }) =>
+      ctx.promise<string>('decision'),
+    // A person decides: "approved", or "rejected: <why>".
+    decide: async (ctx: restate.WorkflowSharedContext, decision: string) =>
+      ctx.promise<string>('decision').resolve(decision),
+  },
+});
+```
+
+The tool awaits `decision` in `ctx.suspendable`, so the turn suspends until
+the person decides, holding no process; the resumed turn makes the same
+keyed call and gets the decision:
+
+<!-- from: packages/examples/docs/tools-approval.ts#tool -->
+
+```ts
+export const requestApproval = (ctx: restate.SessionContext) =>
+  defineTool({
+    name: 'request_approval',
+    description: 'Ask a supervisor to approve a transfer. Returns "approved" or "rejected: <why>".',
+    parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
+    replay: 'safe',
+    execute: async (request, { callId }) => {
+      // One approval per tool call: the same key on every attempt, as the workflow's key and the call's.
+      const key = `${ctx.request.id}:${callId}`;
+      const decision = await ctx.suspendable(() => ctx.rpc(approvals, key, { idempotencyKey: key }).decision(request));
+      return { output: [{ type: 'text', text: decision }] };
+    },
+  });
+```
+
+Restate's UI shows each approval that waits as an invocation of
+`approvals/<key>/decision`, with the request as its input; the person
+answers with `decide` on that key. Do not await the workflow's `run`
+instead: `run` runs once per key, and the resumed turn's call of it fails
+with "the workflow method was already invoked", which the model then gets
+as the tool's result in place of the decision.
+
 ## Stopping
 
 A cancellation aborts the signal pi hands the tool, `context.abortSignal`,
@@ -143,6 +198,8 @@ In short:
 - [A-47](../semantics.md#pi-earendil-workspi-durable-read-at-170-peerdependencies-allows-170): a tool that throws.
 - [A-32](../semantics.md#authors-and-model-providers): the idempotency key is
   the author's.
+- [A-9](../semantics.md#restate): a workflow's `run` cannot be called again
+  by key.
 - [S-25 to S-28](../semantics.md#suspension),
   [S-29](../semantics.md#calls-and-sends-across-attempts): `ctx.suspendable`
   and keyed calls.
