@@ -560,12 +560,12 @@ call not declared replay-safe ending "interrupted", in one attempt), and its
 `abortLeft`, if it reads the writer row before the first closure's commit
 recorded it, aborts this invocation's own run. Await each closure before
 starting the next. Source: `packages/agents/src/pi/factory.ts` `withPi`. Read:
-`@earendil-works/pi-durable@1.7.0` `dist/harness/submissions.js`
-`admitSubmission`; `@earendil-works/pi-durable@1.7.0`
+`@earendil-works/pi-durable@1.8.0` `dist/harness/submissions.js`
+`admitSubmission`; `@earendil-works/pi-durable@1.8.0`
 `dist/storage/sqlite/commit.js` (the id check of a commit);
-`@earendil-works/pi-durable@1.7.0` `dist/harness/generation.js`
-`endFailedRun`; `@earendil-works/pi-durable@1.7.0` `dist/harness/inbox.js`
-`applyBoundary`; `@earendil-works/pi-durable@1.7.0`
+`@earendil-works/pi-durable@1.8.0` `dist/harness/generation.js`
+`endFailedRun`; `@earendil-works/pi-durable@1.8.0` `dist/harness/inbox.js`
+`applyBoundary`; `@earendil-works/pi-durable@1.8.0`
 `dist/harness/scheduler.js` `open` (running tasks back to pending).
 
 **T-4.** After the closure has settled, `ask`, `messages` and `harness`
@@ -590,8 +590,8 @@ then that transaction records the writer row (T-16), a commit. Read, not
 tested (no database of an older pi version is at hand): on tables an older
 version left, the same opening migrates them. Source:
 `packages/agents/src/pi/factory.ts` `rootMessages`. Read:
-`@earendil-works/pi-durable@1.7.0` `dist/storage/sqlite/storage.js`
-`applySqliteMigrationsForSchema`; `@earendil-works/chord@1.7.0`
+`@earendil-works/pi-durable@1.8.0` `dist/storage/sqlite/storage.js`
+`applySqliteMigrationsForSchema`; `@earendil-works/chord@1.8.0`
 `dist/sqlite/migrations.js` `applySqliteMigrations`.
 
 **T-7.** `withPi` takes a handler's context only. Source:
@@ -672,7 +672,7 @@ call id, when the tool was declared `replay: 'safe'` and still is (A-16, A-32).
 Otherwise pi answers the call with an error result ("interrupted and may have
 partially run") and the run goes on: the model is asked with that result.
 Source: `packages/agents/src/pi/tools.ts` `keptTools`. Read:
-`@earendil-works/pi-durable@1.7.0` `dist/harness/tool.js` `ToolTask`.
+`@earendil-works/pi-durable@1.8.0` `dist/harness/tool.js` `ToolTask`.
 
 **T-15.** A model request that fails is retried by pi inside the attempt if pi
 deems the error retryable, under its retry policy; when the policy gives up,
@@ -719,13 +719,13 @@ aborts the invocation's own runs. A table of yours named
 key), and with it `harness()` and `ask`. Source:
 `packages/agents/src/pi/left.ts` `abortLeft`; `packages/agents/src/pi/storage.ts`
 `recordWriter`, `lastWriter`, `SqlKvDatabase.transaction`. Read:
-`@earendil-works/pi-durable@1.7.0` `dist/storage/sqlite/storage.js`
+`@earendil-works/pi-durable@1.8.0` `dist/storage/sqlite/storage.js`
 `SqliteStorage.open` (migrations), `SqliteStorage.commit` (a transaction);
 `dist/harness/harness.js` `ConversationImpl.abort` (resumes the scheduler,
 then aborts); `dist/harness/scheduler.js` `abortConversation` (the marks'
 commit queued before its first await), `#kick` (dispatch in a microtask);
 `dist/session/session.js` `#enqueue` (commits in the order queued);
-`@earendil-works/chord@1.7.0` `dist/sqlite/migrations.js`
+`@earendil-works/chord@1.8.0` `dist/sqlite/migrations.js`
 `applySqliteMigrations`.
 
 **T-17.** The `tools` option's tools are installed in the closure's registry as
@@ -737,7 +737,7 @@ runs, at `ask`'s submit (A-17). A tool missing then ends the call with "Tool
 <name> was interrupted and may have partially run", and the run goes on.
 Source:
 `packages/agents/src/pi/factory.ts` `withPi`; `packages/agents/src/pi/tools.ts`
-`keptTools`. Read: `@earendil-works/pi-durable@1.7.0`
+`keptTools`. Read: `@earendil-works/pi-durable@1.8.0`
 `dist/harness/registry.js` `install` (an extension of a known name replaces
 it).
 
@@ -1001,13 +1001,13 @@ shut down repeatedly, would back off or pause. Notice: `test/protocol.test.ts`
 timing; growing retry counts. Not observed by a check: that such a restart is
 not counted against the policy (no check exhausts it).
 
-### pi (`@earendil-works/pi-durable`, read at 1.7.0; `peerDependencies` allows `~1.7.0`)
+### pi (`@earendil-works/pi-durable`, read at 1.8.0; `peerDependencies` allows `~1.8.0`)
 
 **A-15.** A submission whose request id the conversation already holds returns
 the stored submission without writing. Breaks: T-12: a retry submits the
 message a second time; T-3: a second `ask` under one id stores its message. Notice: `pi.test.ts` "answers a retried attempt of the
 same request without submitting the message again". Read:
-`@earendil-works/pi-durable@1.7.0` `dist/harness/submissions.js`
+`@earendil-works/pi-durable@1.8.0` `dist/harness/submissions.js`
 `admitSubmission`.
 
 **A-16.** A tool call cut off in its `execute` phase runs again under the same
@@ -1015,7 +1015,7 @@ call id only if the stored and the current tool both say `replay: 'safe'`;
 otherwise it ends with an "interrupted" error result and the run continues.
 Breaks: T-14, U-3. Notice: `pi.test.ts` "runs again a tool call of the `tools`
 option a crash cut off, under the same call id". Read:
-`@earendil-works/pi-durable@1.7.0` `dist/harness/tool.js` `ToolTask`.
+`@earendil-works/pi-durable@1.8.0` `dist/harness/tool.js` `ToolTask`.
 
 **A-17.** `Harness.open` counts a restart of every task it finds running
 (`restartLimit`, default 5, ends a task cut off that often) but runs none: pi's
@@ -1027,16 +1027,16 @@ not reach a left run's next model request before `abortLeft`'s abort is
 committed. `abortLeft`'s abort resumes the scheduler too; it aborts only when
 no live run is this invocation's own (T-16), so no cut-off call of this
 invocation's runs inside `harness()`. Breaks: T-12, T-16, T-17,
-U-3. Notice: `pi-rules.test.ts` T-17 and A-17 tests. Read: `@earendil-works/pi-durable@1.7.0`
-`dist/harness/scheduler.js` `restarts`; `@earendil-works/pi-durable@1.7.0`
+U-3. Notice: `pi-rules.test.ts` T-17 and A-17 tests. Read: `@earendil-works/pi-durable@1.8.0`
+`dist/harness/scheduler.js` `restarts`; `@earendil-works/pi-durable@1.8.0`
 `dist/harness/agent.js` `DEFAULT_RESTART_LIMIT`.
 
 **A-18.** pi charges a model request cut off by a restart as a failed attempt of
 `settings.retry` (default 3 retries from a base delay of 2 s), as it does a
 retryable model error, and ends the run unanswered once the policy gives up.
 Breaks: T-13, T-15. Notice: `pi-rules.test.ts` T-13 tests. Read:
-`@earendil-works/pi-durable@1.7.0` `dist/harness/generation.js` `interrupted`;
-`@earendil-works/pi-durable@1.7.0` `dist/harness/agent.js`
+`@earendil-works/pi-durable@1.8.0` `dist/harness/generation.js` `interrupted`;
+`@earendil-works/pi-durable@1.8.0` `dist/harness/agent.js`
 `DEFAULT_RETRY_POLICY`.
 
 **A-19.** pi stores the input before the run's first model request, stores an
@@ -1056,7 +1056,7 @@ ends the call's task `failed`, and goes on with the run: the next model
 request has that result. Read in pi, not tested: while pi aborts the call's
 task, a throw ends it as aborted instead. Breaks: what a tool's author can expect of a throw
 (a `TerminalError` would end the turn). Notice: `pi.test.ts` "answers a tool
-that throws". Read: `@earendil-works/pi-durable@1.7.0`
+that throws". Read: `@earendil-works/pi-durable@1.8.0`
 `dist/harness/tool.js` `run`.
 
 **A-48.** pi starts a background compaction (a summarization request) in
@@ -1073,8 +1073,8 @@ inside the turn and waits for it before the request. With
 `backgroundTokens: 0` pi starts no background compaction, and compacts only
 so, inside the turn. Breaks: what a turn costs (a cut-off summarization
 request per turn) and when the context shrinks. Notice: `pi.test.ts` A-48 tests. Read:
-`@earendil-works/pi-durable@1.7.0` `dist/harness/generation.js`
-`thresholdCompaction`; `@earendil-works/pi-durable@1.7.0`
+`@earendil-works/pi-durable@1.8.0` `dist/harness/generation.js`
+`thresholdCompaction`; `@earendil-works/pi-durable@1.8.0`
 `dist/harness/compaction.js` `createCompaction`.
 
 **A-46.** `Harness.root(context, { agent })` applies `agent` only in the commit
@@ -1083,8 +1083,8 @@ unchanged. A conversation's agent changes only through pi's own `configure`
 on it (`Conversation.configure`). Breaks: T-11 (a deployment whose factory
 names another model would, or would not, change keys that chatted). Notice:
 `pi.test.ts` "keeps the agent a conversation was created with" and "pi's
-configure on the root". Read: `@earendil-works/pi-durable@1.7.0`
-`dist/harness/harness.js` `#create`; `@earendil-works/pi-durable@1.7.0`
+configure on the root". Read: `@earendil-works/pi-durable@1.8.0`
+`dist/harness/harness.js` `#create`; `@earendil-works/pi-durable@1.8.0`
 `dist/harness/agent.js` `configure`.
 
 ### pi's storage, and model providers
@@ -1173,7 +1173,7 @@ Notice: a client reused for two different calls returning the first's result.
 | T-4             | Use after the closure ended is a plain `Error`, which Restate retries.                                                                                                                                                                                                                                                                      | A `TerminalError`.                                                                                                                              |
 | S-12            | After a handler's end is written, the stop signal and `attemptCompletedSignal` abort with `AttemptShutDown`, which names a shutdown.                                                                                                                                                                                                        | A reason that names the attempt's normal end.                                                                                                   |
 | S-37            | A `ctx.db` call from work started before a transaction, which its body awaits, deadlocks instead of being refused.                                                                                                                                                                                                                          | Track the calls queued before the transaction, and refuse an await of one inside the body.                                                      |
-| A-48            | A background compaction pi starts is aborted when the closure ends unless it finished first: with short turns, each turn past the threshold pays for a cut-off summarization request until pi compacts inside a turn.                                                                                                                       | Wait for pi's background tasks before closing (pi 1.7.0's `waitForIdle` does not cover them); today, `settings.compaction.backgroundTokens: 0`. |
+| A-48            | A background compaction pi starts is aborted when the closure ends unless it finished first: with short turns, each turn past the threshold pays for a cut-off summarization request until pi compacts inside a turn.                                                                                                                       | Wait for pi's background tasks before closing (pi 1.8.0's `waitForIdle` does not cover them); today, `settings.compaction.backgroundTokens: 0`. |
 | A-13, C-8       | A cancellation of an invocation that waits for its retry takes effect only when the retry is due.                                                                                                                                                                                                                                           | Restate's to change; keep retry delays short.                                                                                                   |
 | T-3, T-16       | An explicit request id whose run its invocation left in flight (cancelled, killed) is aborted by the next invocation, so a later `ask` under that id rejects with `unanswered: aborted`; pi on another host would resume the run and answer it.                                                                                             | Keep the run of a live input whose id the new `ask` names: decided at `ask`, after `harness()` has aborted.                                     |
 | T-3             | Two closures at once on a key's storage are not supported. When both open before either writes, pi refuses the second's first commit with a plain `Error`, and Restate retries the invocation; a closure opened while the other's run is in flight may run that run's tasks again, or abort it (read in pi, not observed).                  | Share one writing Harness per attempt across closures.                                                                                          |

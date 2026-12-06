@@ -10,8 +10,8 @@ its own history.
 The guide to the integration, page by page, starts at [`docs/README.md`](../../docs/README.md).
 
 The entry is `@restatedev/agents/pi`. pi's packages are peer dependencies:
-install `@earendil-works/pi-durable` `~1.7.0`, `@earendil-works/pi-ai`
-`~1.7.0` and `@earendil-works/chord` `~1.7.0` beside `@restatedev/sessions`,
+install `@earendil-works/pi-durable` `~1.8.0`, `@earendil-works/pi-ai`
+`~1.8.0` and `@earendil-works/chord` `~1.8.0` beside `@restatedev/sessions`,
 so that your code and the integration share them.
 
 pi's providers read the model's key from the environment of the process that

@@ -195,7 +195,7 @@ In short:
 - [C-4, C-6, C-7](../semantics.md#4-cancellation-of-a-turn): a tool
   cancelled.
 - [T-14, T-17](../semantics.md#pi): a tool call cut off by a crash.
-- [A-47](../semantics.md#pi-earendil-workspi-durable-read-at-170-peerdependencies-allows-170): a tool that throws.
+- [A-47](../semantics.md#pi-earendil-workspi-durable-read-at-180-peerdependencies-allows-180): a tool that throws.
 - [A-32](../semantics.md#authors-and-model-providers): the idempotency key is
   the author's.
 - [A-9](../semantics.md#restate): a workflow's `run` cannot be called again

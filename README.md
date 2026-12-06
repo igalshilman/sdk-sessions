@@ -97,7 +97,7 @@ The same invocation as a waterfall, with the backoff between the attempts:
 Install `@restatedev/agents` with `@restatedev/sessions` and pi's packages ([`withPi`](docs/agents/pi.md#install)):
 
 ```sh
-npm install @restatedev/agents @restatedev/sessions @earendil-works/pi-durable@~1.7.0 @earendil-works/pi-ai@~1.7.0 @earendil-works/chord@~1.7.0
+npm install @restatedev/agents @restatedev/sessions @earendil-works/pi-durable@~1.8.0 @earendil-works/pi-ai@~1.8.0 @earendil-works/chord@~1.8.0
 ```
 
 `withPi` of `@restatedev/agents/pi` is configured once, with pi's models, the agent and its tools; a handler of yours

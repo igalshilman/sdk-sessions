@@ -1828,7 +1828,7 @@ describe("pi-ai's Models, as keptModels wraps them", () => {
     'classify',
   ];
 
-  /** The methods of pi-ai's `Models` as read at 1.7.0 that make no model request. */
+  /** The methods of pi-ai's `Models` as read at 1.8.0 that make no model request. */
   const OTHERS = [
     'constructor',
     'setProvider',

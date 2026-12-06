@@ -18,12 +18,12 @@ curl localhost:8080/books/main/moves    # the transfer, recorded once
 In your project, install `@restatedev/agents` with `@restatedev/sessions` and pi's packages:
 
 ```sh
-npm install @restatedev/agents @restatedev/sessions @earendil-works/pi-durable@~1.7.0 @earendil-works/pi-ai@~1.7.0 @earendil-works/chord@~1.7.0
+npm install @restatedev/agents @restatedev/sessions @earendil-works/pi-durable@~1.8.0 @earendil-works/pi-ai@~1.8.0 @earendil-works/chord@~1.8.0
 ```
 
 The tool below builds its parameters with `@earendil-works/pi-schema`;
 install it too if you import it, at the same version:
-`npm install @earendil-works/pi-schema@~1.7.0`.
+`npm install @earendil-works/pi-schema@~1.8.0`.
 
 Restate runs from its image, and the service is registered as in getting started
 ([run it](../getting-started.md#run-it)).
