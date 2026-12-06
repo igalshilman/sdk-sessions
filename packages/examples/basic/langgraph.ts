@@ -12,6 +12,7 @@
  *   curl localhost:8080/books/main/moves                  # the transfer, recorded once however often the turn was retried
  */
 import * as restate from '@restatedev/sessions';
+import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
@@ -83,7 +84,17 @@ const teller = restate.sessionObject({
   },
   views: {
     history: (ctx) =>
-      langgraph(ctx, async ({ messages }) => (await messages()).map((m) => ({ role: m.getType(), text: m.text }))),
+      langgraph(ctx, async ({ messages }) =>
+        (await messages()).flatMap((m) => {
+          if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
+          // The tools' results are left out.
+          if (!AIMessage.isInstance(m)) return [];
+          const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
+          // One that only calls tools often has no text: its calls are its rows.
+          if (m.text !== '') rows.unshift({ role: 'assistant', text: m.text });
+          return rows;
+        }),
+      ),
   },
 });
 

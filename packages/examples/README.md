@@ -8,6 +8,7 @@ Each one is a file you run with Node (24 or later), from here, after
 | File                                 | What                                                                                              |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------- |
 | [`notes.ts`](basic/notes.ts)         | SQL in a session object, with `ctx.db`                                                            |
+| [`orders.ts`](basic/orders.ts)       | Orders with spans, calls and a send: the program of the README's pictures of Restate's UI         |
 | [`pi.ts`](basic/pi.ts)               | pi-durable on a session object, with a tool that moves money in another object (`OPENAI_API_KEY`) |
 | [`langgraph.ts`](basic/langgraph.ts) | The same on LangGraph, its checkpoints in the key's database (`OPENAI_API_KEY`)                   |
 
@@ -18,7 +19,7 @@ answers a message once per invocation, and a `history` that reads the
 framework's own history back: pi's a handler, which gives the user's and the
 assistant's messages with their text, and each tool the assistant called
 (pi's system prompt and the tools' results are left out); LangGraph's a
-view, which gives each message of the thread with its type and text, and
+view, which gives the same rows (the tools' results are left out), and
 does not wait for a running turn. The tool moves money through another
 session object, `books`, whose view `moves` lists the moves it recorded, one
 per transfer however often the turn was retried. A model request or a tool,

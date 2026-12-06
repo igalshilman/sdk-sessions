@@ -86,7 +86,8 @@ The template is [a tutorial](packages/template/README.md): each lesson adds one 
 ## In Restate's UI
 
 Restate's UI at <http://localhost:9070> shows each invocation and its attempts, including the handler's spans
-(`ctx.span`), commits, calls, and sends. In this example, a handler on an `orders` object records an order, reserves
+(`ctx.span`), commits, calls, and sends. In this example
+([`basic/orders.ts`](packages/examples/basic/orders.ts)), a handler on an `orders` object records an order, reserves
 stock by calling another session object, charges a card in `ctx.working`, books a courier by calling a service that
 waits on a durable timer, and commits the payment along with a send that ships the order later:
 
@@ -96,7 +97,7 @@ When an attempt fails, Restate runs the handler again from its first line agains
 this invocation of the same handler, the payment provider fails the first attempt after the handler commits the order,
 and the process is killed during the charge on the second attempt. Both retries find the order already recorded, and
 because the reserve call has an idempotency key, it matches the first call and gets its result. The third attempt
-returns:
+returns. The example's top comment shows how to make its attempts fail this way (`FLAKY`):
 
 ![The Attempts tab for an invocation of orders/place: attempt 1 failed with "payment provider unavailable" after committing the order, attempt 2 failed when its process was killed during the charge, and attempt 3 ran every span, committed, sent orders/ship, and returned](docs/images/ui-retries-attempts.png)
 
@@ -124,6 +125,12 @@ const pi = withPi({
 
 chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
 ```
+
+In Restate's UI, each model request and tool call of a turn is a span of its own, beside pi's commits. Here a turn of
+an agent with a scripted model makes a model request, runs a tool that calls another session object, makes a second
+request, runs two tools at once, and makes a last request:
+
+![Waterfall for an invocation of planner/alice/chat with one attempt: the spans model scripted/planner, tool check_stock with its call to stock/count, model scripted/planner, tool quote and tool reserve side by side, and model scripted/planner again, among pi's commits](docs/images/ui-pi-turn-waterfall.png)
 
 ## LangGraph on a session object
 
@@ -154,8 +161,23 @@ const langgraph = withLangGraph({
 
 chat: (ctx, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
 history: (ctx) =>
-  langgraph(ctx, async ({ messages }) => (await messages()).map((m) => ({ role: m.getType(), text: m.text }))),
+  langgraph(ctx, async ({ messages }) =>
+    (await messages()).flatMap((m) => {
+      if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
+      // The tools' results are left out.
+      if (!AIMessage.isInstance(m)) return [];
+      const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
+      // One that only calls tools often has no text: its calls are its rows.
+      if (m.text !== '') rows.unshift({ role: 'assistant', text: m.text });
+      return rows;
+    }),
+  ),
 ```
+
+In Restate's UI, each node's run, model request, and tool call of a turn is a span of its own, beside LangGraph's
+commits of each step. Here the same turn as above, on LangGraph:
+
+![Waterfall for an invocation of planner/alice/chat with one attempt: the spans node model and model scripted/planner, node tools and tool check_stock with its call to stock/count, node model again, node tools with tool quote and tool reserve side by side, and a last node model, with a commit after each step](docs/images/ui-langgraph-turn-waterfall.png)
 
 ## Documentation
 
