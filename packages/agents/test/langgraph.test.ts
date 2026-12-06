@@ -9,6 +9,7 @@
 // own repeatable errors terminal, and reads the thread without running it.
 import { describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
+import { ContextOverflowError } from '@langchain/core/errors';
 import { AIMessage, type BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import type { ChatResult } from '@langchain/core/outputs';
 import { tool } from '@langchain/core/tools';
@@ -76,6 +77,9 @@ const unanswered = (request: Noted[]) => {
   const answered = new Set(request.flatMap((m) => (m.answers === undefined ? [] : [m.answers])));
   return request.flatMap((m) => m.calls).filter((id) => !answered.has(id));
 };
+
+/** An error of the shape a provider's SDK throws, as LangChain's `ChatOpenAI` passes it on: `message`, and `fields`. */
+const shaped = (message: string, fields: Record<string, unknown>) => Object.assign(new Error(message), fields);
 
 /** The teller's tool: moves money through `books`, under the example's idempotency key. */
 const transfer = (ctx: Pick<restate.SessionContext, 'rpc' | 'request'>) =>
@@ -482,6 +486,107 @@ describe('withLangGraph', () => {
       );
       await expect(failed).rejects.toThrow('the tool failed');
       await expect(failed).rejects.not.toBeInstanceOf(restate.TerminalError);
+    });
+  });
+
+  describe('ends a turn whose model request the provider refused, as it would refuse it again, with a TerminalError; a refusal that says try again later stays retryable', () => {
+    /** A teller whose first request fails with `error`; the next ones answer. */
+    class Refused extends RecordingTeller {
+      readonly error: unknown;
+      constructor(error: unknown) {
+        super({});
+        this.error = error;
+      }
+      override async _generate(messages: BaseMessage[]): Promise<ChatResult> {
+        const first = this.requests.length === 0;
+        const message = this.reply(messages);
+        if (first) throw this.error;
+        return { generations: [{ text: message.text, message }] };
+      }
+    }
+    /** The first turn, failing with `refusal`: how it ended, the model's requests, the thread, and the next turn. */
+    const turns = async (refusal: unknown) => {
+      const model = new Refused(refusal);
+      const object = objectOf(bank, async () => 'moved 5');
+      const teller = tellerOf(model);
+      const failed = (await object
+        .run('inv1', (ctx) => teller(ctx, ({ ask }) => ask('Hello')))
+        .result.catch((e: unknown) => e)) as Error;
+      const thread = await object.read(historyOf(teller));
+      const requests = model.requests.length;
+      const next = await object.run('inv2', (ctx) => teller(ctx, ({ ask }) => ask('Hello again'))).result;
+      const humans = model.requests
+        .at(-1)!
+        .filter((m) => m.type === 'human')
+        .map((m) => m.text);
+      return { failed, requests, thread, next, humans };
+    };
+
+    it.each([
+      ['400', shaped("400 Invalid value: 'foo'.", { status: 400, code: 'invalid_request_error' })],
+      [
+        '401, a wrong key',
+        shaped('401 Incorrect API key provided.', { status: 401, lc_error_code: 'MODEL_AUTHENTICATION' }),
+      ],
+      ['403', shaped('403 Country, region, or territory not supported', { status: 403 })],
+      [
+        '404, a model that does not exist',
+        shaped('404 The model `gpt-nope` does not exist.', { status: 404, lc_error_code: 'MODEL_NOT_FOUND' }),
+      ],
+      ['422', shaped('422 Unprocessable entity', { status: 422 })],
+      ['413, another 4xx', shaped('413 Request too large', { status: 413 })],
+      ['400 as `response.status`', shaped('Bad Request', { response: { status: 400 } })],
+      ['400 as `statusCode`', shaped('Bad Request', { statusCode: 400 })],
+      [
+        "400 for a context window too small (LangChain's ContextOverflowError, the status on its cause)",
+        ContextOverflowError.fromError(
+          shaped("400 This model's maximum context length is 8192 tokens.", { status: 400 }),
+        ),
+      ],
+    ])(
+      '[T-24] %s: the turn ends with a TerminalError carrying the provider’s message, after one request; the thread holds the message with no reply, and the next turn’s request holds both',
+      async (_what, error) => {
+        const { failed, requests, thread, next, humans } = await turns(error);
+        expect(failed).toBeInstanceOf(restate.TerminalError);
+        expect(failed.message).toContain((error as Error).message.split('\n')[0]);
+        expect(requests).toBe(1);
+        expect(thread).toEqual(['human: Hello']);
+        expect(next).toMatch(/^Ask me/);
+        expect(humans).toEqual(['Hello', 'Hello again']);
+      },
+    );
+
+    it('[T-24] the provider’s message, bounded to 1000 characters', async () => {
+      const long = `400 ${'x'.repeat(5000)}`;
+      const { failed } = await turns(shaped(long, { status: 400 }));
+      expect(failed).toBeInstanceOf(restate.TerminalError);
+      expect(failed.message).toContain(`${long.slice(0, 1000)}…`);
+      expect(failed.message).not.toContain(long.slice(0, 1001));
+    });
+
+    it.each([
+      ['408', shaped('408 Request timed out', { status: 408 })],
+      ['409', shaped('409 Conflict', { status: 409 })],
+      ['425', shaped('425 Too early', { status: 425 })],
+      ['429', shaped('429 Rate limit reached for requests', { status: 429, lc_error_code: 'MODEL_RATE_LIMIT' })],
+      [
+        '429 for a quota used up',
+        shaped('429 You exceeded your current quota.', { status: 429, code: 'insufficient_quota' }),
+      ],
+      ['500', shaped('500 The server had an error', { status: 500 })],
+      ['503', shaped('503 The engine is currently overloaded.', { status: 503 })],
+      ['a connection error (no status)', shaped('Connection error.', {})],
+      ['a timeout (no status)', shaped('Request timed out.', { name: 'TimeoutError' })],
+      ['a status only in its message', new Error('the scripted model rejects this request (400 Bad Request)')],
+    ])('[T-24] %s: stays retryable, and the retry asks again and answers', async (_what, error) => {
+      const model = new Refused(error);
+      const object = objectOf(bank, async () => 'moved 5');
+      const chat = (ctx: restate.SessionContext) => tellerOf(model)(ctx, ({ ask }) => ask('Hello'));
+      const failed = await object.run('inv1', chat).result.catch((e: unknown) => e);
+      expect(failed).toBe(error);
+      expect(failed).not.toBeInstanceOf(restate.TerminalError);
+      expect(await object.run('inv1', chat).result).toMatch(/^Ask me/);
+      expect(model.requests).toHaveLength(2);
     });
   });
 
