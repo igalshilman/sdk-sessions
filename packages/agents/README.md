@@ -193,7 +193,7 @@ The pieces, for a need the factory does not cover: `openSqlKvStorage`,
 
 Example: [`basic/langgraph.ts`](../examples/basic/langgraph.ts).
 
-`@restatedev/agents/langgraph` exports four things: `SqlCheckpointSaver`, `ask`, `messages`, and `spans` (plus types `AskOptions` and `MessagesApp`).
+`@restatedev/agents/langgraph` exports four things: `SqlCheckpointSaver`, `ask`, `messages`, and `spans` (plus the `AskOptions` type).
 
 ```ts
 const app = (ctx: restate.SessionContext) => graph(ctx).compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });

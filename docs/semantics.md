@@ -589,7 +589,7 @@ the same run instead of storing it again (T-11, T-12, T-21). pi refuses an id
 that is empty or holds a lone surrogate or NUL: `ask` rejects with pi's
 `StorageRequestError`, a plain `Error`, without storing its message, and a
 later `ask` in the closure is answered. Source:
-`packages/agents/src/pi/factory.ts` `withPi`; `packages/agents/src/langgraph/ask.ts` `ask`. Read:
+`packages/agents/src/pi/factory.ts` `withPi`; `packages/agents/src/langgraph/index.ts` `ask`. Read:
 `@earendil-works/pi-durable@1.8.0` `dist/session/session.js`
 `checkReadIdentity`; `@earendil-works/pi-durable@1.8.0` `dist/ids.js`
 `identityProblem`.
@@ -675,7 +675,7 @@ once on one thread (`Promise.all`) are two runs from the same checkpoint, as
 two `invoke`s of a thread are on any host: each returns its own run's answer,
 and the thread keeps the run whose steps were stored last; the other's message
 and answer are not in its history. Source:
-`packages/agents/src/langgraph/ask.ts` `ask`, `answerAt`.
+`packages/agents/src/langgraph/index.ts` `ask`.
 
 **T-4.** After a `withPi` closure has settled, `ask`, `messages` and `harness`
 reject with a plain `Error`. pi's `registry` stays writable, with no effect.
@@ -699,7 +699,7 @@ through `SqlCheckpointSaver` and writes nothing in either a handler or a view,
 returning `[]` when the tables do not exist yet.
 Read, not tested (no database of an older pi version is at hand): on tables
 an older version left, the same opening migrates them. Source:
-`packages/agents/src/pi/factory.ts` `rootMessages`; `packages/agents/src/langgraph/ask.ts` `messages`;
+`packages/agents/src/pi/factory.ts` `rootMessages`; `packages/agents/src/langgraph/index.ts` `messages`;
 `packages/agents/src/langgraph/checkpointer.ts` `SqlCheckpointSaver`. Read:
 `@earendil-works/pi-durable@1.8.0` `dist/storage/sqlite/storage.js`
 `applySqliteMigrationsForSchema`; `@earendil-works/chord@1.8.0`
@@ -708,7 +708,7 @@ an older version left, the same opening migrates them. Source:
 **T-7.** `withPi` takes a handler's context only; LangGraph's `ask` takes a
 handler's context only, while `messages` takes a handler's or a view's
 database (`ctx.db`). Source: `packages/agents/src/pi/factory.ts` `withPi`;
-`packages/agents/src/langgraph/ask.ts` `ask`, `messages`.
+`packages/agents/src/langgraph/index.ts` `ask`, `messages`.
 
 **T-8.** Turns of different invocations on one key run one after another, in
 the order Restate runs the invocations (S-4, A-1). What a turn finds of an
@@ -726,7 +726,7 @@ message id `HumanMessage.id` = `options.requestId`, by default
 `langgraph_writes`. Source: `packages/agents/src/pi/factory.ts` `TOOLS`;
 `packages/agents/src/pi/storage.ts` `PREFIX`, `WRITER`;
 `packages/agents/src/langgraph/checkpointer.ts` `CREATE_CHECKPOINTS`, `CREATE_WRITES`;
-`packages/agents/src/langgraph/ask.ts` `ask`.
+`packages/agents/src/langgraph/index.ts` `ask`.
 
 ### pi
 
@@ -916,16 +916,16 @@ state and looks for the human message whose id is the request id (T-2); a
 message of another kind with that id is not it. If it is the thread's last
 human message and tasks are pending, it resumes the run with `invoke(null,
 config)`. If it is found otherwise (its run ended, or another human message
-followed it), it returns, without running, the text of its run's last message
-(`answerAt`), leaving out the cut-off answers T-26 put ahead of the next human
-message. If none has the id, it invokes with the answers of T-26 followed by
-`HumanMessage({ id: requestId, content: message })`. It returns the text of the
-run's last message. Source: `packages/agents/src/langgraph/ask.ts` `ask`, `answerAt`.
+followed it), it returns, without running, the text of the message before the
+next human message (or the thread's last). If none has the id, it invokes with
+the answers of T-26 followed by `HumanMessage({ id: requestId, content: message
+})`. It returns the text of the run's last message. Source:
+`packages/agents/src/langgraph/index.ts` `ask`.
 
 **T-22.** A retry resumes the run from its last stored step (A-21, A-22): a
 model reply stored is not requested again; a model request cut off is made
 again, with no limit in this repository. Source:
-`packages/agents/src/langgraph/ask.ts` `ask`.
+`packages/agents/src/langgraph/index.ts` `ask`.
 
 **T-23.** A tool call cut off by the attempt's end runs again on the retry
 under the same tool call id, unless its task's writes were stored (A-22).
@@ -946,12 +946,12 @@ name or the status (`request refused (<status>)`), nothing of a provider's
 text. Every other error (408, 409, 425, 429, 5xx, or an error without a status)
 stays retryable and Restate's retry resumes the run (T-22). An existing
 `TerminalError` passes through unchanged. Source:
-`packages/agents/src/langgraph/ask.ts` `terminalOf`, `statusOf`, `ask`.
+`packages/agents/src/langgraph/index.ts` `terminalOf`, `ask`.
 
 **T-25.** `messages(db, thread?)` reads the thread's latest checkpoint via
 `SqlCheckpointSaver` and returns its `messages` channel, `[]` when the thread
 or its tables do not exist, creating nothing in a handler or a view. Source:
-`packages/agents/src/langgraph/ask.ts` `messages`;
+`packages/agents/src/langgraph/index.ts` `messages`;
 `packages/agents/src/langgraph/checkpointer.ts` `SqlCheckpointSaver.getTuple`.
 
 **T-26.** For a new message, `ask` puts ahead of it one
@@ -959,7 +959,7 @@ or its tables do not exist, creating nothing in a handler or a view. Source:
 for each tool call of any AI message in the thread that no `ToolMessage`
 answers, in thread order. A retry of the same request adds none. LangGraph's
 `ToolNode` then runs no later tool call whose id one of these answers (A-49).
-Source: `packages/agents/src/langgraph/ask.ts` `answersToOpenCalls`, `CUT_OFF`. Stated inexactly: see [section 7](#rules-this-document-states-inexactly).
+Source: `packages/agents/src/langgraph/index.ts` `answersToOpenCalls`, `CUT_OFF`. Stated inexactly: see [section 7](#rules-this-document-states-inexactly).
 
 **T-40.** Each node's run, each model request and each tool call of a
 LangGraph turn run with `spans(ctx, signal?)` in its callbacks (which `ask`
@@ -976,8 +976,7 @@ commits appear beside them. `ask` closes any still-open spans in its `finally`
 block. With the handler, LangGraph makes the same requests, calls, scopes and
 commits as without it. A span open when the attempt ends (a suspension or
 crash) has no end in that attempt's record. Source:
-`packages/agents/src/langgraph/spans.ts` `spans`, `SpanHandler`, `modelSpan`,
-`ABORTED`, `bounded`.
+`packages/agents/src/langgraph/index.ts` `spans`, `SpanHandler`, `ABORTED`.
 
 ## 4. Cancellation of a turn
 
@@ -996,7 +995,7 @@ holds the message with no reply (A-19). Source: `packages/agents/src/pi/keepaliv
 **C-2.** During a model request, LangGraph: `ask`'s `ctx.stoppable` signal
 aborts in the same tick, the run rejects at once (A-23), and the invocation
 ends with `CancelledError`. The step is not stored, so the thread holds the
-message with no reply. Source: `packages/agents/src/langgraph/ask.ts` `ask`.
+message with no reply. Source: `packages/agents/src/langgraph/index.ts` `ask`.
 
 **C-4.** During a tool's own work, pi: the tool's scope delivers the
 cancellation and the tool gets the aborted signal as its context's
@@ -1010,7 +1009,7 @@ alive (A-20). Source: `packages/agents/src/pi/tools.ts` `keptTools`;
 **C-5.** During a tool's own work, LangGraph: the run rejects at once and the
 invocation ends with `CancelledError`, whether or not the tool honours its
 `config.signal`. A tool that ignores the signal runs on in the process after
-the invocation ended. Source: `packages/agents/src/langgraph/ask.ts` `ask`.
+the invocation ended. Source: `packages/agents/src/langgraph/index.ts` `ask`.
 
 **C-6.** During a tool's call to another service made in this attempt, in pi
 or LangGraph: the call's result rejects with `CancelledError`, and the
@@ -1047,7 +1046,7 @@ invocation answers, unless the closure's own next call takes it. Source: `packag
 the cancelled message as a user message before the new one (A-19, A-22): pi's
 `abortLeft` settles the left input unanswered but keeps its message, and
 LangGraph's `ask` appends to the thread. Source:
-`packages/agents/src/pi/left.ts` `abortLeft`; `packages/agents/src/langgraph/ask.ts` `ask`.
+`packages/agents/src/pi/left.ts` `abortLeft`; `packages/agents/src/langgraph/index.ts` `ask`.
 
 **C-11.** During a turn while no scope is open (pi or LangGraph between a
 model request and a tool, or while the framework stores a step), the
@@ -1095,7 +1094,7 @@ the async context, so a `ctx.suspendable` in a tool pauses that scope (for
 `ask`, and for an author's own `ctx.stoppable` wrapping `invoke` or `stream`).
 While one tool waits in `ctx.suspendable`, another tool running concurrently is
 not kept alive by the paused run scope; wrap its own long work in
-`ctx.working`. Source: `packages/agents/src/langgraph/ask.ts` `ask`.
+`ctx.working`. Source: `packages/agents/src/langgraph/index.ts` `ask`.
 
 **U-5.** LangGraph, when the call answers: the next attempt's `ask` resumes the
 run (T-21), the tools step runs again with the same tool call ids, the keyed
@@ -1105,14 +1104,14 @@ by an `ask` under its request id (T-3), so a LangGraph tool's key is built
 from the session's key and the tool call's id (`${ctx.key}:${toolCall.id}`),
 never from the invocation id: the call id is the stored AI message's, the
 same in every run of the call, and unique in the thread as long as the model
-gives each call an id of its own (A-49). Source: `packages/agents/src/langgraph/ask.ts`
+gives each call an id of its own (A-49). Source: `packages/agents/src/langgraph/index.ts`
 `ask`.
 
 **U-7.** Waits that keep a turn's invocation running: every model request, a
 tool's own work, a tool's call awaited outside `ctx.suspendable`, and the
 database's calls. Source: `packages/agents/src/pi/keepalive.ts` `keptModels`;
 `packages/agents/src/pi/tools.ts` `keptTools`;
-`packages/agents/src/langgraph/ask.ts` `ask`.
+`packages/agents/src/langgraph/index.ts` `ask`.
 
 **U-8.** pi: a tool whose `execute` returns a park closes its scope as it
 returns. pi commits the park after that, a database call that keeps the

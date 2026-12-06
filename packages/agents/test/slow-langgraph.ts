@@ -162,7 +162,7 @@ export async function answer(
   const reply = await ask(ctx, app, message, { requestId });
   if (holds) await holdAfterAsk(ctx);
   if (again === undefined) return reply;
-  return ask(ctx, appOf(model, ctx, toolSeconds, workSeconds, heeds, how), again, { requestId: againId });
+  return ask(ctx, app, again, { requestId: againId });
 }
 
 const roles: Record<string, string> = { human: 'user', ai: 'assistant', tool: 'tool' };

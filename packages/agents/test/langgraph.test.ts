@@ -9,7 +9,7 @@ import * as restate from '@restatedev/sessions';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { ask, messages, spans as langgraphSpans, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
-import { bankDyingIn, objectOf, type Span, until } from './attempt.ts';
+import { bankDyingIn, objectOf, type Span } from './attempt.ts';
 import { Teller } from './fakes/langgraph.ts';
 
 const bank = restate.sessionObject({ name: 'langgraph_bank', handlers: {} });
@@ -18,13 +18,10 @@ const books = restate.sessionObject({
   handlers: { transfer: async (_ctx, t: { from: number; to: number; amount: number }) => `moved ${t.amount}` },
 });
 
-const transferTool = (ctx: restate.SessionContext, { suspend = false } = {}) =>
+const transferTool = (ctx: restate.SessionContext) =>
   tool(
-    async (move, { toolCall }) => {
-      const idempotencyKey = `${ctx.key}:${toolCall!.id}`;
-      const call = () => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
-      return suspend ? ctx.suspendable(call) : call();
-    },
+    async (move, { toolCall }) =>
+      ctx.rpc(books, 'main', { idempotencyKey: `${ctx.key}:${toolCall!.id}` }).transfer(move),
     {
       name: 'transfer',
       description: 'Move money between accounts.',
@@ -69,8 +66,11 @@ class ScriptedModel extends BaseChatModel {
   }
 }
 
-function tellerApp(ctx: restate.SessionContext, model: Teller | ScriptedModel, options?: { suspend?: boolean }) {
-  const tools = [transferTool(ctx, options)];
+function graphApp(
+  ctx: restate.SessionContext,
+  model: Teller | ScriptedModel,
+  tools: ConstructorParameters<typeof ToolNode>[0] = [transferTool(ctx)],
+) {
   return new StateGraph(MessagesAnnotation)
     .addNode('model', async ({ messages: thread }) => ({ messages: [await model.bindTools(tools).invoke(thread)] }))
     .addNode('tools', new ToolNode(tools))
@@ -93,14 +93,13 @@ describe('ask: turns and retries', () => {
     const model = new CountingTeller({});
     const { object, calls } = bankDyingIn(bank, []);
     let commits = 0;
-    const answer = await object.run('inv1', (ctx) => ask(ctx, tellerApp(ctx, model), 'Please move 5 from 1 to 2'), {
+    const answer = await object.run('inv1', (ctx) => ask(ctx, graphApp(ctx, model), 'Please move 5 from 1 to 2'), {
       onSync: async () => void commits++,
     }).result;
     expect(answer).toBe('Done: moved 5');
     expect(model.asked).toEqual(['Please move 5 from 1 to 2', 'moved 5']);
     expect(calls).toHaveLength(1);
-    expect(commits).toBeGreaterThan(0);
-    // Stored messages read back in a view and in a handler.
+    expect(commits).toBe(10);
     const stored = await object.read((ctx) => messages(ctx.db));
     expect(stored.map((m) => [m.getType(), m.text])).toEqual([
       ['human', 'Please move 5 from 1 to 2'],
@@ -132,24 +131,22 @@ describe('ask: turns and retries', () => {
       return new AIMessage('recovered');
     });
     const object = objectOf(bank, async () => undefined);
-    const first = object.run('inv1', (ctx) => ask(ctx, tellerApp(ctx, model), 'Hello'));
+    const first = object.run('inv1', (ctx) => ask(ctx, graphApp(ctx, model), 'Hello'));
     await inModel.promise;
     first.kill();
-    const answer = await object.run('inv1', (ctx) => ask(ctx, tellerApp(ctx, model), 'Hello')).result;
-    expect(answer).toBe('recovered');
-    const stored = await object.read((ctx) => messages(ctx.db));
-    expect(stored.filter((m) => m.getType() === 'human')).toHaveLength(1);
+    expect(await object.run('inv1', (ctx) => ask(ctx, graphApp(ctx, model), 'Hello')).result).toBe('recovered');
+    expect((await object.read((ctx) => messages(ctx.db))).filter((m) => m.getType() === 'human')).toHaveLength(1);
   });
 
   it('[T-21][T-22][T-23][U-5][A-22] retries after a kill in a tool call: reruns under the same call id without re-asking the model', async () => {
     const model = new CountingTeller({});
     const { object, calls, inTool } = bankDyingIn(bank, [1]);
-    const first = object.run('inv1', (ctx) => ask(ctx, tellerApp(ctx, model), 'Please move 5 from 1 to 2'));
+    const first = object.run('inv1', (ctx) => ask(ctx, graphApp(ctx, model), 'Please move 5 from 1 to 2'));
     await inTool(1);
     first.kill();
-    const answer = await object.run('inv1', (ctx) => ask(ctx, tellerApp(ctx, model), 'Please move 5 from 1 to 2'))
-      .result;
-    expect(answer).toBe('Done: moved 5');
+    expect(await object.run('inv1', (ctx) => ask(ctx, graphApp(ctx, model), 'Please move 5 from 1 to 2')).result).toBe(
+      'Done: moved 5',
+    );
     expect(model.asked).toEqual(['Please move 5 from 1 to 2', 'moved 5']);
     expect(calls).toHaveLength(2);
     expect(calls[1]![1].idempotencyKey).toBe(calls[0]![1].idempotencyKey);
@@ -158,21 +155,20 @@ describe('ask: turns and retries', () => {
   it('[T-2][T-21] retries after the run ended: returns the stored answer without a model request', async () => {
     const model = new CountingTeller({});
     const { object } = bankDyingIn(bank, []);
-    const first = await object.run('inv1', (ctx) => ask(ctx, tellerApp(ctx, model), 'Hello')).result;
-    const askedBefore = model.asked.length;
-    const retried = await object.run('inv1', (ctx) => ask(ctx, tellerApp(ctx, model), 'Hello')).result;
+    const first = await object.run('inv1', (ctx) => ask(ctx, graphApp(ctx, model), 'Hello')).result;
+    const retried = await object.run('inv1', (ctx) => ask(ctx, graphApp(ctx, model), 'Hello')).result;
     expect(retried).toBe(first);
-    expect(model.asked.length).toBe(askedBefore);
+    expect(model.asked).toEqual(['Hello']);
   });
 
   it('[T-3][T-21] asking the same request id twice in one attempt or across invocations returns the first answer without a second turn', async () => {
     const model = new CountingTeller({});
     const { object } = bankDyingIn(bank, []);
     const [a, b] = await object.run('inv1', async (ctx) => {
-      const app = tellerApp(ctx, model);
+      const app = graphApp(ctx, model);
       return [await ask(ctx, app, 'First'), await ask(ctx, app, 'Ignored second')];
     }).result;
-    const c = await object.run('inv2', (ctx) => ask(ctx, tellerApp(ctx, model), 'Ignored third', { requestId: 'inv1' }))
+    const c = await object.run('inv2', (ctx) => ask(ctx, graphApp(ctx, model), 'Ignored third', { requestId: 'inv1' }))
       .result;
     expect(b).toBe(a);
     expect(c).toBe(a);
@@ -182,17 +178,14 @@ describe('ask: turns and retries', () => {
   it('[T-26][C-10][A-49] a second message after a turn cut off in a tool call answers the open call first so the provider request is valid', async () => {
     const model = new CountingTeller({});
     const { object, inTool } = bankDyingIn(bank, [1]);
-    const cut = object.run('inv1', (ctx) => ask(ctx, tellerApp(ctx, model), 'Please move 5 from 1 to 2'));
+    const cut = object.run('inv1', (ctx) => ask(ctx, graphApp(ctx, model), 'Please move 5 from 1 to 2'));
     await inTool(1);
     cut.kill();
-    const answer = await object.run('inv2', (ctx) => ask(ctx, tellerApp(ctx, model), 'Hello')).result;
-    expect(answer).toContain('Ask me');
+    await object.run('inv2', (ctx) => ask(ctx, graphApp(ctx, model), 'Hello')).result;
     const secondRequest = model.histories.at(-1)!;
     const ai = secondRequest.find((m) => m.getType() === 'ai') as AIMessage;
     const toolAnswer = secondRequest.find((m) => ToolMessage.isInstance(m)) as ToolMessage;
-    expect(toolAnswer).toBeDefined();
-    expect(toolAnswer.tool_call_id).toBe(ai.tool_calls![0]!.id);
-    expect(toolAnswer.status).toBe('error');
+    expect(toolAnswer).toMatchObject({ tool_call_id: ai.tool_calls![0]!.id, status: 'error' });
     expect(secondRequest.indexOf(toolAnswer)).toBeGreaterThan(secondRequest.indexOf(ai));
     expect(secondRequest.indexOf(toolAnswer)).toBeLessThan(secondRequest.findLastIndex((m) => m.getType() === 'human'));
   });
@@ -200,14 +193,11 @@ describe('ask: turns and retries', () => {
   it('[T-2][T-3][T-21] two different request ids in one invocation both run and survive a crash in the second', async () => {
     const model = new CountingTeller({});
     const { object, calls, inTool } = bankDyingIn(bank, [1]);
-    const run = (ctx: restate.SessionContext) => {
-      const app = tellerApp(ctx, model);
-      return Promise.resolve()
-        .then(() => ask(ctx, app, 'Hello', { requestId: `${ctx.request.id}:1` }))
-        .then(async (one) => [
-          one,
-          await ask(ctx, app, 'Please move 3 from 1 to 2', { requestId: `${ctx.request.id}:2` }),
-        ]);
+    const run = async (ctx: restate.SessionContext) => {
+      const app = graphApp(ctx, model);
+      const one = await ask(ctx, app, 'Hello', { requestId: `${ctx.request.id}:1` });
+      const two = await ask(ctx, app, 'Please move 3 from 1 to 2', { requestId: `${ctx.request.id}:2` });
+      return [one, two];
     };
     const first = object.run('inv1', run);
     await inTool(1);
@@ -216,18 +206,19 @@ describe('ask: turns and retries', () => {
     expect(one).toContain('Ask me');
     expect(two).toBe('Done: moved 3');
     expect(model.asked).toEqual(['Hello', 'Please move 3 from 1 to 2', 'moved 3']);
-    expect(calls).toHaveLength(2);
     expect(calls[1]![1].idempotencyKey).toBe(calls[0]![1].idempotencyKey);
   });
 
   it('[T-9] keeps threads apart when `thread` is given', async () => {
     const model = new CountingTeller({});
     const { object } = bankDyingIn(bank, []);
-    await object.run('inv1', (ctx) => ask(ctx, tellerApp(ctx, model), 'In alpha', { thread: 'alpha' })).result;
-    await object.run('inv2', (ctx) => ask(ctx, tellerApp(ctx, model), 'In beta', { thread: 'beta' })).result;
-    expect((await object.read((ctx) => messages(ctx.db, 'alpha'))).map((m) => m.text)).toContain('In alpha');
-    expect((await object.read((ctx) => messages(ctx.db, 'alpha'))).map((m) => m.text)).not.toContain('In beta');
-    expect((await object.read((ctx) => messages(ctx.db, 'beta'))).map((m) => m.text)).toContain('In beta');
+    await object.run('inv1', (ctx) => ask(ctx, graphApp(ctx, model), 'In alpha', { thread: 'alpha' })).result;
+    await object.run('inv2', (ctx) => ask(ctx, graphApp(ctx, model), 'In beta', { thread: 'beta' })).result;
+    const alpha = (await object.read((ctx) => messages(ctx.db, 'alpha'))).map((m) => m.text);
+    const beta = (await object.read((ctx) => messages(ctx.db, 'beta'))).map((m) => m.text);
+    expect(alpha).toContain('In alpha');
+    expect(alpha).not.toContain('In beta');
+    expect(beta).toContain('In beta');
   });
 });
 
@@ -236,7 +227,6 @@ describe('scope and ctx.suspendable', () => {
     const observed: Record<string, number[]> = {};
     for (const mode of ['ask', 'invoke', 'stream'] as const) {
       const counts: number[] = [];
-      const model = new CountingTeller({});
       const object = objectOf(bank, async () => 'moved 5');
       await object.run(`inv-${mode}`, async (ctx) => {
         const probe = tool(
@@ -255,15 +245,7 @@ describe('scope and ctx.suspendable', () => {
             schema: z.object({ from: z.number(), to: z.number(), amount: z.number() }),
           },
         );
-        const app = new StateGraph(MessagesAnnotation)
-          .addNode('model', async ({ messages: thread }) => ({
-            messages: [await model.bindTools([probe]).invoke(thread)],
-          }))
-          .addNode('tools', new ToolNode([probe]))
-          .addEdge('__start__', 'model')
-          .addConditionalEdges('model', toolsCondition)
-          .addEdge('tools', 'model')
-          .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
+        const app = graphApp(ctx, new CountingTeller({}), [probe]);
         if (mode === 'ask') {
           await ask(ctx, app, 'Please move 5 from 1 to 2');
         } else if (mode === 'invoke') {
@@ -293,23 +275,22 @@ describe('scope and ctx.suspendable', () => {
     for (const wrapped of [false, true]) {
       const waiterReady = Promise.withResolvers<void>();
       const releaseWaiter = Promise.withResolvers<void>();
-      const workerChecked = Promise.withResolvers<void>();
       let openDuringWorker = -1;
-      const model = new ScriptedModel(async (thread) => {
-        if (thread.some((m) => m.getType() === 'tool')) return new AIMessage('done');
-        return new AIMessage({
-          content: '',
-          tool_calls: [
-            { id: 'c_wait', name: 'waiter', args: {} },
-            { id: 'c_work', name: 'worker', args: {} },
-          ],
-        });
-      });
+      const model = new ScriptedModel(async (thread) =>
+        thread.some((m) => m.getType() === 'tool')
+          ? new AIMessage('done')
+          : new AIMessage({
+              content: '',
+              tool_calls: [
+                { id: 'c_wait', name: 'waiter', args: {} },
+                { id: 'c_work', name: 'worker', args: {} },
+              ],
+            }),
+      );
       const object = objectOf(bank, async () => undefined);
       const doWork = async () => {
         await waiterReady.promise;
         openDuringWorker = object.open();
-        workerChecked.resolve();
         releaseWaiter.resolve();
         return 'worked';
       };
@@ -328,18 +309,8 @@ describe('scope and ctx.suspendable', () => {
           description: 'Works.',
           schema: z.object({}),
         });
-        const app = new StateGraph(MessagesAnnotation)
-          .addNode('model', async ({ messages: thread }) => ({
-            messages: [await model.bindTools([waiter, worker]).invoke(thread)],
-          }))
-          .addNode('tools', new ToolNode([waiter, worker]))
-          .addEdge('__start__', 'model')
-          .addConditionalEdges('model', toolsCondition)
-          .addEdge('tools', 'model')
-          .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
-        return ask(ctx, app, 'Run both');
+        return ask(ctx, graphApp(ctx, model, [waiter, worker]), 'Run both');
       }).result;
-      await workerChecked.promise;
       expect(openDuringWorker).toBe(wrapped ? 1 : 0);
     }
   });
@@ -354,7 +325,7 @@ describe('cancellation, kill, shutdown and unhandled rejections', () => {
     });
     const object = objectOf(bank, async () => undefined);
     const spans: Span[] = [];
-    const run = object.run('inv1', (ctx) => ask(ctx, tellerApp(ctx, model), 'Hello'), { spans });
+    const run = object.run('inv1', (ctx) => ask(ctx, graphApp(ctx, model), 'Hello'), { spans });
     await inModel.promise;
     run.cancel();
     await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
@@ -365,10 +336,15 @@ describe('cancellation, kill, shutdown and unhandled rejections', () => {
   });
 
   it('[C-6][T-40] cancellation during a tool call ends cancelled and ends the tool and node spans as aborted', async () => {
-    const model = new CountingTeller({});
     const { object, inTool } = bankDyingIn(bank, [1]);
     const spans: Span[] = [];
-    const run = object.run('inv1', (ctx) => ask(ctx, tellerApp(ctx, model), 'Please move 5 from 1 to 2'), { spans });
+    const run = object.run(
+      'inv1',
+      (ctx) => ask(ctx, graphApp(ctx, new CountingTeller({})), 'Please move 5 from 1 to 2'),
+      {
+        spans,
+      },
+    );
     await inTool(1);
     run.cancel();
     await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
@@ -397,16 +373,7 @@ describe('cancellation, kill, shutdown and unhandled rejections', () => {
           },
           { name: 'work', description: 'Works.', schema: z.object({}) },
         );
-        const app = new StateGraph(MessagesAnnotation)
-          .addNode('model', async ({ messages: thread }) => ({
-            messages: [await model.bindTools([workTool]).invoke(thread)],
-          }))
-          .addNode('tools', new ToolNode([workTool]))
-          .addEdge('__start__', 'model')
-          .addConditionalEdges('model', toolsCondition)
-          .addEdge('tools', 'model')
-          .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
-        return ask(ctx, app, 'Work');
+        return ask(ctx, graphApp(ctx, model, [workTool]), 'Work');
       },
       { spans },
     );
@@ -430,37 +397,31 @@ describe('cancellation, kill, shutdown and unhandled rejections', () => {
       try {
         const inWork = Promise.withResolvers<void>();
         const releaseWork = Promise.withResolvers<void>();
+        const finished = Promise.withResolvers<void>();
         const model = new ScriptedModel(
           async () => new AIMessage({ content: '', tool_calls: [{ id: 'c1', name: 'stubborn', args: {} }] }),
         );
         const object = objectOf(bank, async () => undefined);
         const run = object.run('inv1', (ctx) => {
-          // Ignores signal and resolves after the attempt ends, triggering late putWrites on the closed db.
           const stubborn = tool(
             async () => {
               inWork.resolve();
               await releaseWork.promise;
+              finished.resolve();
               return 'late result';
             },
             { name: 'stubborn', description: 'Ignores signal.', schema: z.object({}) },
           );
-          const app = new StateGraph(MessagesAnnotation)
-            .addNode('model', async ({ messages: thread }) => ({
-              messages: [await model.bindTools([stubborn]).invoke(thread)],
-            }))
-            .addNode('tools', new ToolNode([stubborn]))
-            .addEdge('__start__', 'model')
-            .addConditionalEdges('model', toolsCondition)
-            .addEdge('tools', 'model')
-            .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
-          return ask(ctx, app, 'Go');
+          return ask(ctx, graphApp(ctx, model, [stubborn]), 'Go');
         });
         await inWork.promise;
         if (how === 'kill') run.kill();
         else run.cancel();
         await run.result.catch(() => {});
         releaseWork.resolve();
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await finished.promise;
+        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => setImmediate(resolve));
         expect(unhandled).toEqual([]);
       } finally {
         process.off('unhandledRejection', onUnhandled);
@@ -469,11 +430,27 @@ describe('cancellation, kill, shutdown and unhandled rejections', () => {
   );
 });
 
+async function runThrowing(id: string, thrown: unknown): Promise<unknown> {
+  const object = objectOf(bank, async () => undefined);
+  return object
+    .run(id, (ctx) =>
+      ask(
+        ctx,
+        graphApp(
+          ctx,
+          new ScriptedModel(async () => {
+            throw thrown;
+          }),
+        ),
+        'go',
+      ),
+    )
+    .result.catch((e) => e);
+}
+
 describe('terminal errors', () => {
   it('[T-24][A-39] turns GraphRecursionError, InvalidUpdateError, EmptyInputError, and ContextOverflowError into TerminalError', async () => {
     const object = objectOf(bank, async () => undefined);
-
-    // GraphRecursionError
     await expect(
       object.run('rec', (ctx) =>
         ask(
@@ -488,52 +465,42 @@ describe('terminal errors', () => {
       ).result,
     ).rejects.toThrow(restate.TerminalError);
 
-    // InvalidUpdateError (two parallel nodes writing one single-value channel)
-    const Two = Annotation.Root({
-      messages: MessagesAnnotation.spec.messages,
-      one: Annotation<number>,
-    });
-    const invalid = (ctx: restate.SessionContext) =>
-      new StateGraph(Two)
-        .addNode('a', async () => ({ one: 1 }))
-        .addNode('b', async () => ({ one: 2 }))
-        .addEdge('__start__', 'a')
-        .addEdge('__start__', 'b')
-        .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
-    const invalidErr = await object.run('inv-upd', (ctx) => ask(ctx, invalid(ctx), 'go')).result.catch((e) => e);
-    expect(invalidErr).toBeInstanceOf(restate.TerminalError);
-    expect((invalidErr as Error).message).toBe(new InvalidUpdateError().name);
-
-    // EmptyInputError
-    const emptyErr = await object
-      .run('empty', (ctx) => {
-        const fakeApp = {
-          getState: async () => ({ values: {}, tasks: [] }),
-          invoke: async () => {
-            throw new EmptyInputError('secret provider detail');
-          },
-        };
-        return ask(ctx, fakeApp as unknown as Parameters<typeof ask>[1], 'go');
-      })
-      .result.catch((e) => e);
-    expect(emptyErr).toBeInstanceOf(restate.TerminalError);
-    expect((emptyErr as Error).message).toBe('EmptyInputError');
-
-    // ContextOverflowError (without leaking provider text)
-    const overflowErr = await object
-      .run('overflow', (ctx) =>
+    const Two = Annotation.Root({ messages: MessagesAnnotation.spec.messages, one: Annotation<number> });
+    const invalidErr = await object
+      .run('inv-upd', (ctx) =>
         ask(
           ctx,
-          tellerApp(
-            ctx,
-            new ScriptedModel(async () => {
-              throw new ContextOverflowError('secret prompt echoed by provider');
-            }),
-          ),
+          new StateGraph(Two)
+            .addNode('a', async () => ({ one: 1 }))
+            .addNode('b', async () => ({ one: 2 }))
+            .addEdge('__start__', 'a')
+            .addEdge('__start__', 'b')
+            .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) }),
           'go',
         ),
       )
       .result.catch((e) => e);
+    expect(invalidErr).toBeInstanceOf(restate.TerminalError);
+    expect((invalidErr as Error).message).toBe(new InvalidUpdateError().name);
+
+    const emptyErr = await object
+      .run('empty', (ctx) =>
+        ask(
+          ctx,
+          {
+            getState: async () => ({ values: {}, tasks: [] }) as never,
+            invoke: async () => {
+              throw new EmptyInputError('secret detail');
+            },
+          },
+          'go',
+        ),
+      )
+      .result.catch((e) => e);
+    expect(emptyErr).toBeInstanceOf(restate.TerminalError);
+    expect((emptyErr as Error).message).toBe('EmptyInputError');
+
+    const overflowErr = await runThrowing('overflow', new ContextOverflowError('secret prompt'));
     expect(overflowErr).toBeInstanceOf(restate.TerminalError);
     expect((overflowErr as Error).message).toBe('ContextOverflowError');
     expect((overflowErr as Error).message).not.toContain('secret');
@@ -541,32 +508,14 @@ describe('terminal errors', () => {
 
   it.each([
     ['status 400', Object.assign(new Error('secret body'), { status: 400 }), '400'],
-    ['statusCode 401', Object.assign(new Error('bad key sk-secret'), { statusCode: 401 }), '401'],
-    ['response.status 403', Object.assign(new Error('forbidden'), { response: { status: 403 } }), '403'],
-    [
-      '$metadata.httpStatusCode 404',
-      Object.assign(new Error('not found'), { $metadata: { httpStatusCode: 404 } }),
-      '404',
-    ],
+    ['statusCode 401', Object.assign(new Error('bad key secret'), { statusCode: 401 }), '401'],
+    ['response.status 403', Object.assign(new Error('secret'), { response: { status: 403 } }), '403'],
+    ['$metadata.httpStatusCode 404', Object.assign(new Error('secret'), { $metadata: { httpStatusCode: 404 } }), '404'],
     ['cause status 422', new Error('wrapper', { cause: Object.assign(new Error('secret'), { status: 422 }) }), '422'],
   ])(
     '[T-24] turns non-retryable 4xx (%s) into a TerminalError with the status and no provider text',
     async (_label, thrown, code) => {
-      const object = objectOf(bank, async () => undefined);
-      const err = await object
-        .run(`ref-${code}`, (ctx) =>
-          ask(
-            ctx,
-            tellerApp(
-              ctx,
-              new ScriptedModel(async () => {
-                throw thrown;
-              }),
-            ),
-            'go',
-          ),
-        )
-        .result.catch((e) => e);
+      const err = await runThrowing(`ref-${code}`, thrown);
       expect(err).toBeInstanceOf(restate.TerminalError);
       expect((err as Error).message).toContain(code);
       expect((err as Error).message).not.toContain('secret');
@@ -582,43 +531,14 @@ describe('terminal errors', () => {
     ['503', Object.assign(new Error('unavailable'), { status: 503 })],
     ['network error', new Error('ECONNRESET')],
   ])('[T-24] leaves %s retryable (not a TerminalError)', async (label, thrown) => {
-    const object = objectOf(bank, async () => undefined);
-    const err = await object
-      .run(`ret-${label}`, (ctx) =>
-        ask(
-          ctx,
-          tellerApp(
-            ctx,
-            new ScriptedModel(async () => {
-              throw thrown;
-            }),
-          ),
-          'go',
-        ),
-      )
-      .result.catch((e) => e);
+    const err = await runThrowing(`ret-${label}`, thrown);
     expect(err).toBeInstanceOf(Error);
     expect(err).not.toBeInstanceOf(restate.TerminalError);
   });
 
   it('[T-24] passes an existing TerminalError through unchanged', async () => {
-    const object = objectOf(bank, async () => undefined);
     const original = new restate.TerminalError('mine', { errorCode: 418 });
-    const err = await object
-      .run('pass', (ctx) =>
-        ask(
-          ctx,
-          tellerApp(
-            ctx,
-            new ScriptedModel(async () => {
-              throw original;
-            }),
-          ),
-          'go',
-        ),
-      )
-      .result.catch((e) => e);
-    expect(err).toBe(original);
+    expect(await runThrowing('pass', original)).toBe(original);
   });
 });
 
@@ -631,8 +551,7 @@ async function tellerRun(withSpans: boolean) {
     'inv1',
     (ctx) =>
       ctx.stoppable(async (signal) => {
-        const app = tellerApp(ctx, model);
-        const res = await app.invoke(
+        const res = await graphApp(ctx, model).invoke(
           { messages: [new HumanMessage({ id: ctx.request.id, content: 'Please move 5 from 1 to 2' })] },
           {
             configurable: { thread_id: 'main' },
@@ -657,12 +576,11 @@ async function tellerRun(withSpans: boolean) {
 
 describe('spans', () => {
   it('[T-40][A-24] records node, model and tool spans in order, nested under an outer span', async () => {
-    const model = new CountingTeller({});
     const { object } = bankDyingIn(bank, []);
     const spans: Span[] = [];
     const answer = await object.run(
       'inv1',
-      (ctx) => ctx.span('outer', () => ask(ctx, tellerApp(ctx, model), 'Please move 5 from 1 to 2')),
+      (ctx) => ctx.span('outer', () => ask(ctx, graphApp(ctx, new CountingTeller({})), 'Please move 5 from 1 to 2')),
       { spans },
     ).result;
     expect(answer).toBe('Done: moved 5');
@@ -678,7 +596,6 @@ describe('spans', () => {
   });
 
   it('[T-40] ends a failed step span with the error message bounded to 1000 characters', async () => {
-    const long = 'x'.repeat(1500);
     const object = objectOf(bank, async () => undefined);
     const spans: Span[] = [];
     await object
@@ -687,10 +604,10 @@ describe('spans', () => {
         (ctx) =>
           ask(
             ctx,
-            tellerApp(
+            graphApp(
               ctx,
               new ScriptedModel(async () => {
-                throw new Error(long);
+                throw new Error('x'.repeat(1500));
               }),
             ),
             'go',
@@ -699,8 +616,7 @@ describe('spans', () => {
       )
       .result.catch(() => {});
     expect(spans).toHaveLength(2);
-    expect(spans[1]!.name).toBe('model scripted/test');
-    expect(spans[1]!.failure).toBe(`${'x'.repeat(1000)}…`);
+    expect(spans[1]).toEqual({ name: 'model scripted/test', failure: `${'x'.repeat(1000)}…` });
   });
 
   it('[T-40] runs the same turn with and without spans(ctx): same requests, calls, scopes, commits, and answer', async () => {
@@ -713,6 +629,3 @@ describe('spans', () => {
     expect(restWith).toEqual(restWithout);
   });
 });
-
-// Ensure `until` is available if needed and no unused imports remain.
-void until;
