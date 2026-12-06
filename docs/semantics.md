@@ -880,21 +880,19 @@ crash) has no end in that attempt's record. Source:
 ### OpenCode
 
 **T-41.** `ask(ctx, options, message, { requestId? }?)` runs inside one
-`ctx.stoppable((signal) => …)` scope. If `signal` is already aborted with
-`CancelledError`, it boots OpenCode without user plugins or
-`SessionRestart.sweep()`, ends any claimed turn as interrupted while releasing
-its claim (`interruptClaimed`, C-7), and throws `signal.reason` without asking
-the model; if `signal` is already aborted for any other reason, it throws
-`signal.reason` at once without booting OpenCode. Otherwise it boots a fresh
-embedded OpenCode host over `database(ctx.db, 'opencode')` (session `ses_main`),
-runs `SessionRestart.sweep()` (with `maxAttempts: Infinity`), and checks the
-session's stored messages for `msg_${requestId}` (`requestId` defaults to
-`ctx.request.id`). If that id already has a positional answer (T-42), it returns
-it without submitting again. If the session is active or has not finished that
-message, it waits via OpenCode's `Bus` (`Execution.Succeeded`, `Failed`,
-`Interrupted`) and `Queue` until settled, submits `msg_${requestId}` if absent,
-and closes the host before returning. Source: `packages/agents/src/opencode/index.ts`
-`ask`, `awaitTurn`, `interruptClaimed`; `packages/agents/src/opencode/host.ts` `bootOpenCode`.
+`ctx.stoppable((signal) => …)` scope. It boots a fresh embedded OpenCode host
+over `database(ctx.db, 'opencode')` (session `ses_main`). If `signal` is already
+aborted with `CancelledError`, it ends any claimed turn as interrupted while
+releasing its claim (`interruptClaimed`, C-7) without running
+`SessionRestart.sweep()` or asking the model, and throws `signal.reason`; if
+`signal` is aborted for any other reason, it closes without storing and throws
+`signal.reason`. Otherwise it runs `turn`: `SessionRestart.sweep()` (with
+`maxAttempts: Infinity`), checks the session's stored messages for
+`msg_${requestId}` (`requestId` defaults to `ctx.request.id`), submits
+`msg_${requestId}` if absent, waits via OpenCode's `Bus` (`Execution.Succeeded`,
+`Failed`, `Interrupted`) and `Queue` until settled (T-42), and closes the host
+before returning. Source: `packages/agents/src/opencode/index.ts` `ask`, `turn`,
+`interruptClaimed`; `packages/agents/src/opencode/host.ts` `bootOpenCode`.
 
 **T-42.** `ask` extracts the answer of `msg_${requestId}` positionally: from
 that user message up to the next `user` or `idle` message (keeping synthetic
@@ -1014,7 +1012,7 @@ does not resume the run later, and rejects with `CancelledError`; if an earlier
 finishes that run before its own (T-12). In LangGraph, the state read rejects
 with it, `ask` rejects, and open tool calls are answered by the next `ask`
 (T-26). In OpenCode, when `ask` is what takes the owed cancellation, it boots
-OpenCode without user plugins or `SessionRestart.sweep()`, cancels any
+OpenCode without running `SessionRestart.sweep()`, cancels any
 undelivered inbox item for its request id, publishes `Tool.Failed` for any
 running or streaming tool part, `Step.Failed` for each incomplete assistant
 step, and `Execution.Interrupted` (`reason: 'user'`) atomically while releasing

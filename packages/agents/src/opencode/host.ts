@@ -83,15 +83,14 @@ export interface BootedHost {
   session: Session.Interface;
   store: SessionStore.Interface;
   bus: Bus.Interface;
-  sweep: () => Promise<void>;
+  sweep: Effect.Effect<void, unknown>;
   run: <A, E>(effect: Effect.Effect<A, E>, options?: { signal?: AbortSignal }) => Promise<A>;
   close: () => Promise<void>;
 }
 
 /**
- * Registered after all user plugins so every tool in the catalog is guarded against two cancellation races:
- * 1) cancellation arriving after `execute.before` and before `execute` (do not start the tool or call `ctx.rpc`);
- * 2) cancellation rejecting a tool's `ctx.rpc` before `Session.interrupt` lands (do not surface `Tool.Error` to the model).
+ * Registered last so every plugin tool respects the stop signal: never start `execute` once stopped (no post-cancel
+ * `ctx.rpc`), and if `execute` settles after stop wait for OpenCode's cancel so it interrupts instead of asking the model.
  */
 function toolGuardPlugin(signal: AbortSignal): EffectPlugin.Plugin {
   return EffectPlugin.define({
@@ -191,7 +190,7 @@ export async function bootOpenCode(
       session: Context.get(services, Session.Service),
       store,
       bus: Context.get(services, Bus.Service),
-      sweep: () => runEffect(restart.resumeSuspendedSessions),
+      sweep: restart.resumeSuspendedSessions,
       run: runEffect,
       close,
     };
