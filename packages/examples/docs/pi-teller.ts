@@ -66,7 +66,7 @@ const teller = restate.sessionObject({
     // #endregion
     // #region request-id
     // The caller's own id (an order number): asked again under it, by a retry or by another invocation, the message
-    // gets the answer of its first submission, and makes no second turn.
+    // gets the answer of its first submission, once that was answered, and makes no second turn.
     chatWithId: (ctx, { id, message }: { id: string; message: string }) =>
       pi(ctx, ({ ask }) => ask(message, { requestId: id })),
     // #endregion
