@@ -87,9 +87,8 @@ const inventory = restate.sessionObject({
 - Each commit waits for Restate to acknowledge its write: one round trip. A transaction makes a group of writes one
   commit.
 - In Restate's UI each commit is an action `commit` of its attempt. An attempt that applies schema steps (on a key's
-  first invocation, or after a step was added) shows one commit more: the steps', made as it opens the database. A
-  transaction's commit is nested under the `ctx.span` it runs in; a statement's outside a transaction, and the schema's,
-  are under no span, so a statement's is shown beside the span it ran in.
+  first invocation, or after a step was added) shows one commit more: the steps', made as it opens the database, under
+  no span. A statement's commit, and a transaction's, is nested under the `ctx.span` it was called in, if any.
 - A crash between two commits keeps the first. Statements that must succeed or fail together belong in one
   transaction.
 - An error does not undo a commit, whether or not Restate retries it. The next attempt runs the handler from its first

@@ -49,6 +49,10 @@ line starting with `@restatedev/sessions:`:
 - a warning for an attempt that failed and is retried, with its invocation id and the error's name and message (a
   database open that fails on a bad variable is one). An attempt that Restate ended first (a suspension, a shutdown)
   logs nothing, whatever the handler throws afterwards;
+- a warning for a handler's attempt that Restate ended after hearing nothing from it for its inactivity timeout, with
+  nothing keeping it alive and nothing of Restate's to wait for: Restate runs the handler again at once, and would
+  without end ([long work](long-work.md#what-keeps-an-attempt-alive)). A suspension, a SIGTERM, a cancellation, a kill
+  or a pause logs no such line;
 - a warning for an attempt the VM failed (a protocol failure), with its message;
 - a warning for a request refused with 401 (its signature does not verify; the line names the path) or 415;
 - an error for an invocation that could not be served at all, which is answered 500 with a fixed text: the line has
