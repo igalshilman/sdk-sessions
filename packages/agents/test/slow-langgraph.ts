@@ -138,7 +138,7 @@ function graphOf(
     async (_input, { toolCall, signal }) => {
       if (workSeconds !== undefined) return work(workSeconds, heeds ? signal : undefined, ctx.key);
       if (!toolCall?.id) throw new Error('a tool call without an id');
-      const idempotencyKey = `${ctx.request.id}:${toolCall.id}`;
+      const idempotencyKey = `${ctx.key}:${toolCall.id}`;
       return napping(ctx, () => ctx.rpc(slowLangGraphTool, ctx.key, { idempotencyKey }).nap(toolSeconds), how, signal);
     },
     { name: 'nap', description: NAP, schema: z.object({}) },

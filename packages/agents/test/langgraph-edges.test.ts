@@ -17,7 +17,7 @@ import { bankDyingIn, endOf, objectOf, type Span } from './attempt.ts';
 
 const bank = restate.sessionObject({ name: 'langgraph_edges', handlers: {} });
 
-/** The teller's tool: moves money through the bank, under the example's idempotency key. */
+/** The teller's tool: moves money through the bank, under the examples' key: the session's key and the call id. */
 const transfer = (ctx: restate.SessionContext) =>
   tool(
     async (args, { toolCall }) =>
@@ -26,7 +26,7 @@ const transfer = (ctx: restate.SessionContext) =>
         key: 'main',
         handler: 'transfer',
         input: args,
-        idempotencyKey: `${ctx.request.id}:${toolCall!.id}`,
+        idempotencyKey: `${ctx.key}:${toolCall!.id}`,
       }),
     {
       name: 'transfer',
@@ -52,6 +52,22 @@ function graphOf(
 }
 
 const HELLO = 'Ask me to "move 5 from 1 to 2", or to "audit" the books.';
+
+describe("withLangGraph: the examples' tool key", () => {
+  it("[U-5][T-3] a run another invocation left in the tool's call, resumed by the next under the same request id: the call is made again under the same key, and reaches one callee invocation", async () => {
+    const model = new Teller({});
+    const { object, calls, inTool } = bankDyingIn(bank, [1]);
+    const langgraph = withLangGraph({ app: (ctx, checkpointer) => graphOf(model, [transfer(ctx)], checkpointer) });
+    const chat = (ctx: restate.SessionContext) =>
+      langgraph(ctx, ({ ask }) => ask('Please move 5 from 1 to 2', { requestId: 'order-7' }));
+    const left = object.run('inv1', chat);
+    await inTool(1);
+    left.kill();
+    expect(await object.run('inv2', chat).result).toBe('Done: moved 5');
+    expect(calls).toHaveLength(2);
+    expect(new Set(calls.map(([, call]) => call.idempotencyKey)).size).toBe(1);
+  });
+});
 
 describe('withLangGraph: ask, on a thread with more than its own turns', () => {
   it("[T-21] finds the answer of a turn the author's own invoke ran, though a later ask answered an older turn's open call ahead of its message", async () => {

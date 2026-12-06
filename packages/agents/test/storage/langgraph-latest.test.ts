@@ -1,7 +1,15 @@
 // `history: 'latest'` on checkpointer.ts: what it keeps, and graphs too large
 // for an `OR` of their channels. `pnpm --filter @restatedev/agents test langgraph`.
 import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
-import { Annotation, END, MessagesDeltaValue, START, StateGraph, StateSchema } from '@langchain/langgraph';
+import {
+  Annotation,
+  END,
+  MessagesAnnotation,
+  MessagesDeltaValue,
+  START,
+  StateGraph,
+  StateSchema,
+} from '@langchain/langgraph';
 import type { DatabaseWriter, SqlValue } from '@restatedev/sessions';
 import { asDatabase, open } from '@restatedev/sessions/internal';
 import { describe, expect, it } from 'vitest';
@@ -25,6 +33,23 @@ const graphOn = (saver: SqlCheckpointSaver) =>
     .addEdge(START, 'reply')
     .addEdge('reply', END)
     .compile({ checkpointer: saver });
+
+/** The bytes a thread of `turns` echoed messages stores, its checkpoints in a saver keeping `history`. */
+async function bytes(history: 'all' | 'latest', turns: number) {
+  const { connection, db } = await database();
+  const graph = new StateGraph(MessagesAnnotation)
+    .addNode('reply', ({ messages }) => ({ messages: [new AIMessage(`echo ${messages.at(-1)?.text}`)] }))
+    .addEdge(START, 'reply')
+    .addEdge('reply', END)
+    .compile({ checkpointer: new SqlCheckpointSaver(db, { history }) });
+  const thread = { configurable: { thread_id: 't' }, durability: 'sync' as const };
+  for (let i = 0; i < turns; i++) await graph.invoke({ messages: [new HumanMessage(`message ${i}`)] }, thread);
+  const [[stored]] = (await db.values(
+    'SELECT (SELECT COALESCE(SUM(length(value)), 0) FROM restate_langgraph_channel_values) + (SELECT COALESCE(SUM(length(checkpoint)), 0) FROM restate_langgraph_checkpoints)',
+  )) as [[number]];
+  await connection.close();
+  return stored;
+}
 
 describe("history: 'latest'", () => {
   it('keeps what a delta channel is rebuilt from, across runs', async () => {
@@ -142,5 +167,15 @@ describe('a graph of more channels than an expression can be deep', () => {
     expect(stored).toBeGreaterThan(channels.length);
     expect(await count(db, 'restate_langgraph_channel_values')).toBe(stored);
     await connection.close();
+  });
+
+  it("[T-19] stores a thread of MessagesAnnotation in about its own size, where 'all' grows with the square of its length", async () => {
+    const all = [await bytes('all', 20), await bytes('all', 40)];
+    const latest = [await bytes('latest', 20), await bytes('latest', 40)];
+    console.log(`stored bytes after 20 and 40 turns: all ${all.join(', ')}; latest ${latest.join(', ')}`);
+    // Twice the turns: four times the bytes, or near it, with every checkpoint kept; twice, or near it, with the latest.
+    expect(all[1]! / all[0]!).toBeGreaterThan(3);
+    expect(latest[1]! / latest[0]!).toBeLessThan(2.5);
+    expect(latest[1]!).toBeLessThan(all[1]! / 10);
   });
 });

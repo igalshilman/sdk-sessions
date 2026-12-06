@@ -323,7 +323,8 @@ describe('withLangGraph', () => {
     await inTool(1);
     left.kill();
     expect(await object.run('inv2', chat).result).toBe('Done: moved 5');
-    // The cut-off call runs again under its call id, whose key names the invocation that made it.
+    // The cut-off call runs again under its call id; a key built from the invocation id, as this file's tool's is,
+    // differs between the two invocations (the examples build theirs from the session's key: langgraph-edges).
     expect(calls.map(([, c]) => c.idempotencyKey!.split(':')[0])).toEqual(['inv1', 'inv2']);
     expect(model.asked).toEqual(['Please move 5 from 1 to 2', 'moved 5']);
   });
