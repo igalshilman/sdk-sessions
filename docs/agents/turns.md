@@ -3,7 +3,7 @@
 This page says what a turn of an agent on a session object is, and how it
 ends: answered, cut off by the attempt's end, cancelled, or failed by the
 model. It says what the caller gets and what the history holds in each case,
-and where pi and LangGraph differ.
+and where pi, LangGraph and OpenCode differ.
 
 ## What a turn is
 
@@ -15,29 +15,33 @@ answers it, then returns the answer's text.
   same on every attempt of the invocation. A retried attempt finds the message
   and waits for its run instead of storing it again; that is why a turn needs
   an id at all. pi submits the message under that id; LangGraph gives it to the
-  `HumanMessage` as its id.
+  `HumanMessage` as its id; OpenCode stores it as `msg_${requestId}`.
 - **One id, one turn.** In one attempt, a second `ask` under the same id gets
   the first's answer and its message is not stored: to ask again in one
   invocation, pass another `requestId`. Across attempts the same id is the
   retry. Across invocations an id the conversation holds returns that turn's
   answer, so an id of the caller's own makes a message idempotent
-  ([pi](pi.md#the-request-id) and [LangGraph](langgraph.md#the-request-id)
-  have the three scopes and an example with two turns). The id must be the same
+  ([pi](pi.md#the-request-id), [LangGraph](langgraph.md#the-request-id) and
+  [OpenCode](opencode.md#the-request-id) have the three scopes and an example
+  with two turns). The id must be the same
   on every attempt: one made at random in the handler makes the retry a second
   turn of the same message.
 - **One at a time per key.** Restate runs one handler invocation per key at a
   time, so a second message waits until the first turn has ended, its retries
   included. A view runs beside it. Inside an invocation, await each `ask`
   before the next: pi does not support two writing Harnesses on one storage at
-  once ([pi](pi.md#the-request-id)), and LangGraph runs two asks made at once
-  on one thread as two runs at once ([LangGraph](langgraph.md#the-request-id)).
+  once ([pi](pi.md#the-request-id)), LangGraph runs two asks made at once
+  on one thread as two runs at once ([LangGraph](langgraph.md#the-request-id)),
+  and OpenCode boots two hosts against one database
+  ([OpenCode](opencode.md#the-request-id)).
 - **One conversation per key.** pi's root conversation, LangGraph's thread
-  (`thread`, default `main`). A turn finds earlier turns as the framework
+  (`thread`, default `main`), OpenCode's session (`ses_main` in the key's
+  `opencode` database). A turn finds earlier turns as the framework
   stored them; in pi also the agent the conversation was created with
   ([pi](pi.md#the-agent-of-a-conversation)). For two conversations, use two
   keys.
 
-A handler that reads the key, pi's `history` included, waits while a turn
+A handler that reads the key, pi's and OpenCode's `history` included, waits while a turn
 runs or is suspended. A view does not; LangGraph's `history` can be one. A turn
 that records itself in a table of its own, and two views: one that lists the
 turns while one runs, and one that cancels a turn:
@@ -91,11 +95,12 @@ down). Restate retries the invocation; the retry finds the message and
 resumes the run from what was stored. A model reply that was stored is not
 requested again. The caller waits and gets the answer of the same turn. A
 model request that was cut off is requested again: pi counts it with its
-model errors, and the fourth failure ends the turn unanswered; LangGraph
-requests it again with no limit. A tool call that was running runs again
+model errors, and the fourth failure ends the turn unanswered; LangGraph and
+OpenCode request it again with no limit. A tool call that was running runs again
 under the same call id: in pi if its tool is declared `replay: 'safe'`, and
 is otherwise answered "interrupted"; in LangGraph always, unless its result
-was stored (table below).
+was stored; in OpenCode, `SessionRestart` marks the cut-off call as interrupted,
+appends a synthetic restart notice, and asks the model again (table below).
 
 **Cancelled.** The model request or tool in flight is stopped, and the
 invocation ends with `CancelledError`: the caller gets `[409] Cancelled`.
@@ -106,8 +111,9 @@ request holds the cancelled message before the new one. Exceptions:
   next `ctx.db` call or `ctx.rpc`, which fails with it. A handler that makes
   none (or catches that failure) returns, and the caller gets the answer.
 - A tool that ignores the framework's abort signal runs to its end; in pi the
-  turn ends cancelled after it, in LangGraph at once, the tool's function
-  running on in the process.
+  turn ends cancelled after it, in LangGraph at once (the tool's function
+  running on in the process), and in OpenCode after OpenCode's interrupt grace
+  window (about 5 s, the tool's function running on in the process).
 - A cancellation of an invocation suspended on a tool's call ends the turn,
   but that call is not cancelled
   ([cancellation](../sessions/cancellation.md#a-cancellation-of-a-suspended-invocation)).
@@ -128,29 +134,34 @@ with a `TerminalError` that names the error or status only ("request refused
 (401)"), which Restate does not retry. Any other failure is retryable: the
 attempt fails, Restate retries the invocation as its retry policy says, and
 each retry resumes the run; this package sets no limit. The provider's message
-is on the model request's span.
+is on the model request's span. In OpenCode, OpenCode retries retryable
+provider errors itself (up to 10 per step) and then ends the turn as failed;
+`ask` rejects with a `TerminalError` (`unanswered: failed`), with the
+provider's message on the step's span.
 
 A turn another invocation left unfinished (killed and never retried): pi
 finishes it when the next message is submitted, running its `replay: 'safe'`
 tool calls again under the same call id (`${ctx.key}:${callId}`); LangGraph
-answers its open tool calls with an error message ahead of the next message. A
-cancelled turn is not resumed in LangGraph, nor in pi when `ask` takes the
-cancellation; in pi, if an earlier `ctx.db` or `ctx.rpc` call in the handler
-takes an owed cancellation instead, the next message finishes that run first
-([known limits](limits.md#pi)).
+answers its open tool calls with an error message ahead of the next message;
+OpenCode's `SessionRestart` resumes the left turn before the next message is
+answered. A cancelled turn is not resumed in LangGraph, nor in pi or OpenCode
+when `ask` takes the cancellation; in pi and OpenCode, if an earlier `ctx.db`
+or `ctx.rpc` call in the handler takes an owed cancellation instead, the next
+message finishes or resumes that run first ([pi](limits.md#pi),
+[OpenCode](limits.md#opencode)).
 
-## Where the two differ
+## Where the frameworks differ
 
-|                                     | pi                                                                                  | LangGraph                                                                          |
-| ----------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| History read in                     | a handler                                                                           | a handler or a view                                                                |
-| A model request cut off             | requested again; counts with model errors, the 4th failure ends the turn unanswered | requested again, no limit                                                          |
-| A tool call cut off                 | runs again, same call id, if `replay: 'safe'`; otherwise answered "interrupted"     | runs again, same call id                                                           |
-| A model request fails               | `TerminalError` after pi's retries                                                  | `TerminalError` if refused (a 4xx but 408, 409, 425, 429); else retried by Restate |
-| Cancelled in a tool that ignores it | the turn ends after the tool                                                        | the turn ends at once                                                              |
-| A turn a killed invocation left     | finished when the next message arrives (rerunning `replay: 'safe'` tools)           | its open tool calls answered with an error message                                 |
-| `ctx.suspendable` in a tool         | pauses the turn's scope (put concurrent long work in `ctx.working`)                 | pauses the run's scope (put concurrent long work in `ctx.working`)                 |
-| A turn's spans in Restate's UI      | a model request, a tool call, side by side                                          | a node, a model request, a tool call, side by side                                 |
+|                                     | pi                                                                                  | LangGraph                                                                          | OpenCode                                                                                  |
+| ----------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| History read in                     | a handler                                                                           | a handler or a view                                                                | a handler                                                                                 |
+| A model request cut off             | requested again; counts with model errors, the 4th failure ends the turn unanswered | requested again, no limit                                                          | requested again via `SessionRestart`, no limit (`maxAttempts: Infinity`)                  |
+| A tool call cut off                 | runs again, same call id, if `replay: 'safe'`; otherwise answered "interrupted"     | runs again, same call id                                                           | marked interrupted; model asked again with restart notice (new call id)                   |
+| A model request fails               | `TerminalError` after pi's retries                                                  | `TerminalError` if refused (a 4xx but 408, 409, 425, 429); else retried by Restate | `TerminalError` (`unanswered: failed`) after OpenCode's retries (up to 10 per step)       |
+| Cancelled in a tool that ignores it | the turn ends after the tool                                                        | the turn ends at once                                                              | the turn ends cancelled after OpenCode's ~5 s grace window                                |
+| A turn a killed invocation left     | finished when the next message arrives (rerunning `replay: 'safe'` tools)           | its open tool calls answered with an error message                                 | resumed by `SessionRestart` before the next message is answered                           |
+| `ctx.suspendable` in a tool         | pauses the turn's scope (put concurrent long work in `ctx.working`)                 | pauses the run's scope (put concurrent long work in `ctx.working`)                 | suspends at the cost of one extra model request + restart notice (sibling: `ctx.working`) |
+| A turn's spans in Restate's UI      | a model request, a tool call, side by side                                          | a node, a model request, a tool call, side by side                                 | a model step (overlapping its tools) and each tool call, side by side                     |
 
 ## A turn cut off in a tool call, and resumed
 
@@ -180,15 +191,18 @@ sequenceDiagram
     R-->>C: answer
 ```
 
-The same in pi and LangGraph. The reply that called the tool is not
-requested again, and `books` runs once ([tools](tools.md)).
+The same in pi and LangGraph: the reply that called the tool is not
+requested again, and `books` runs once ([tools](tools.md)). In OpenCode,
+attempt 2 marks the cut-off tool call interrupted and asks the model again
+before calling `books` with the explicit effect-field key
+([OpenCode](opencode.md#tools)).
 
 ## Exactly
 
 - [T-2, T-3, T-6 to T-9](../semantics.md#turns): a turn; [T-3](../semantics.md#turns): one request id, one turn.
-- [T-11 to T-15](../semantics.md#pi), [T-21 to T-26](../semantics.md#langgraph):
+- [T-11 to T-15](../semantics.md#pi), [T-21 to T-26](../semantics.md#langgraph), [T-41 to T-48](../semantics.md#opencode):
   retries and failures per framework.
-- [C-1, C-2, C-4 to C-10](../semantics.md#4-cancellation-of-a-turn): cancellation.
-- [U-1 to U-5, U-7](../semantics.md#5-suspension-in-a-turn): suspension.
-- [T-13, T-24, S-24](../semantics.md#7-known-limits-and-open-decisions):
+- [C-1, C-2, C-4 to C-10, C-12 to C-14](../semantics.md#4-cancellation-of-a-turn): cancellation.
+- [U-1 to U-5, U-7, U-9, U-10](../semantics.md#5-suspension-in-a-turn): suspension.
+- [T-13, T-24, T-47, U-10, S-24](../semantics.md#7-known-limits-and-open-decisions):
   known limits.

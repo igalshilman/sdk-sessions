@@ -10,7 +10,7 @@ alternative under consideration for the limits that have one.
 ## Across the frameworks
 
 **A cancellation of an invocation suspended in a turn does not cancel the
-call it was suspended on** (S-24, C-7), in pi and LangGraph alike. The turn ends
+call it was suspended on** (S-24, C-7), in pi, LangGraph and OpenCode alike. The turn ends
 cancelled; the tool's call runs to its end. Today: if the callee must stop with
 the turn, do not await its call in `ctx.suspendable`. A call awaited while the
 attempt is kept alive is cancelled with the turn (C-6), at the cost of holding
@@ -34,13 +34,13 @@ another error you choose, catch it around `ask` and throw a `TerminalError`
 retries as its retry policy says; this package sets no limit.
 
 **One scope for the whole turn: concurrent work beside a suspending tool**
-(U-1, U-4). In both pi and LangGraph, `ask` runs the turn in a single
+(U-1, U-4, U-9). In pi, LangGraph and OpenCode, `ask` runs the turn in a single
 `ctx.stoppable` scope. While one tool waits in `ctx.suspendable`, that scope is
 paused, so another tool running at the same time is not kept alive in its own
 work. Today: wrap a tool's own long work in `ctx.working`.
 
-**What a tool does is beside its span, not under it** (T-39, T-40). The
-frameworks' telemetry and callbacks open the spans, and nothing runs inside
+**What a tool does is beside its span, not under it** (T-39, T-40, T-47). The
+frameworks' telemetry, callbacks and hooks open the spans, and nothing runs inside
 them, so in Restate's UI a tool's calls and commits are shown beside the tool's
 span. Today: to have a tool's work under a span of its own, wrap it in
 `ctx.span` in the tool.
@@ -157,6 +157,77 @@ makes a `ctx.rpc` after it still makes the call and leaves the callee running
 while the turn has ended cancelled (the runtime's rule for a call made after a
 delivered cancellation, S-19). Today: check `config.signal?.aborted` before a
 call that must not happen after a cancellation.
+
+## OpenCode
+
+**`messages()` must run in a handler and runs OpenCode's migrations** (T-6,
+T-44, A-53). Booting OpenCode runs its SQLite migrations on the `opencode`
+database, so `messages(ctx, options)` cannot run in a view. Today: read
+OpenCode history from a handler.
+
+**A cut-off tool call gets a new id on resume** (T-41, A-56). After a crash or
+suspension, OpenCode's `SessionRestart` marks the cut-off call as interrupted,
+appends a synthetic restart notice, and asks the model again, which emits a new
+call id. A tool cannot build an idempotency key from OpenCode's call id. Today:
+key calls by `ctx.request.id`, the tool name, and the explicit fields that
+identify the effect, and put callee-side idempotency on any effect that must
+run once regardless of what the model sends ([OpenCode](opencode.md#tools)).
+
+**`ctx.suspendable` costs one extra model request and a restart notice per
+suspension** (U-9, U-10). `ask` runs the turn in one plain `ctx.stoppable`
+scope; pausing it in `ctx.suspendable` lets Restate suspend the invocation,
+which looks like an interrupted attempt to OpenCode on resumption. While the
+scope is paused, concurrent sibling tools' own work is also not kept alive
+unless wrapped in `ctx.working`. Today: await `ctx.rpc` directly to hold the
+process without the extra request, or suspend at that cost.
+
+**Model spans cover the whole step** (T-47). Because `session.step.streamed`
+carries no status and fires before mid-stream failures, each
+`model <provider>/<model id>` span closes on `session.step.ended`,
+`session.step.failed`, or `session.retry.scheduled` and overlaps its `tool`
+spans. Today: wrap a tool's own work in `ctx.span` if you want its calls nested
+under a span.
+
+**Streamed text deltas are batched for about 100 ms** (C-12, C-14). When a turn
+is interrupted mid-stream, the last moments of streamed text may not have been
+flushed to storage yet. Today: treat cancelled turns as unanswered.
+
+**A tool that ignores `signal` holds cancellation for OpenCode's ~5 s grace
+window** (C-13). OpenCode waits its interrupt grace window before forcing the
+turn to end, after which the invocation ends with `CancelledError` and the
+tool's promise continues running in the process. Today: pass `signal` to slow
+work inside tools.
+
+**A turn left by a killed invocation, or by a cancellation `ask` did not take,
+resumes on the next message under the new invocation id** (T-48, C-7, C-8). If
+an invocation is killed mid-turn in Restate and never retried — or if a turn is
+cancelled while suspended on a tool's call or between two attempts and an
+earlier `ctx.db` or `ctx.rpc` call in the handler takes the owed cancellation
+before `ask` runs — the turn stays claimed in the `opencode` database. The next
+invocation's `SessionRestart.sweep()` resumes that left turn before answering
+the new message, marking any cut-off tool call interrupted and asking the model
+again inside the new invocation. Because the tool then runs under a new call id
+and the **new** invocation's `ctx.request.id`, a key built from `ctx.request.id`
+(as in the examples) does not match the earlier invocation's callee call and
+invokes the callee a second time. A cancelled OpenCode turn is not resumed when
+`ask` is what takes the cancellation (in flight, or as the first stoppable call
+of the cancelled attempt). Today: keep `ask` first in the handler if a turn
+cancelled while suspended must not resume on the next message, and for an effect
+that must happen at most once even if its invocation is killed, key it by a
+caller-supplied id independent of `ctx.request.id` or enforce idempotency at the
+callee.
+
+**Two asks at once (`Promise.all`) boot two hosts on one database** (T-3).
+Today: await each `ask` before starting the next.
+
+**Host filesystem touches with discovery off** (T-46, A-54). Discovery of
+project, global, and system config, instructions, skills, and `auth.json` is
+unconditionally off, and `core/environment` is omitted from prompts, but
+OpenCode 2.4.5's runtime still probes `~/.aws/*` and `~/.config/gcloud/*` and
+creates empty XDG/temp directories (`~/.local/share/opencode`,
+`~/.config/opencode`, `~/.local/state/opencode`, `~/.cache/opencode`,
+`/tmp/opencode`). Today: run in a container or restricted environment if those
+paths must not be touched.
 
 ## Exactly
 

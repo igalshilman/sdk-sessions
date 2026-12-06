@@ -337,6 +337,86 @@ writeFileSync(
 run(bin('tsc'), ['-p', app]);
 console.log('@restatedev/agents/langgraph type-checks');
 
+// OpenCode's packages, at the exact peer versions this repository tests: OpenCode loads in a session object and type-checks.
+const opencode = ['@opencode/core', '@opencode/plugin', '@opencode/server', 'effect'];
+run(
+  'npm',
+  [
+    'install',
+    '--no-audit',
+    '--no-fund',
+    '--loglevel=error',
+    ...opencode.map((name) => `${name}@${agents.devDependencies[name]}`),
+  ],
+  { cwd: app },
+);
+writeFileSync(
+  join(app, 'opencode.ts'),
+  `import * as restate from '@restatedev/sessions';
+import type { Plugin } from '@opencode/plugin';
+import { z } from 'zod';
+import { ask, messages, type OpenCodeOptions } from '@restatedev/agents/opencode';
+
+const double = (ctx: restate.SessionContext): Plugin.Plugin => ({
+  id: 'packaging.double',
+  async setup(plugin) {
+    const reg = await plugin.tool.transform((editor) => {
+      for (const { id } of editor.list()) editor.remove(id);
+      editor.add({
+        name: 'double',
+        description: 'Doubles a number.',
+        input: z.object({ n: z.number() }),
+        options: { codemode: false },
+        execute: async ({ n }) => ({ content: \`\${2 * n} (\${ctx.request.id})\` }),
+      });
+    });
+    return () => reg.dispose();
+  },
+});
+
+const options: OpenCodeOptions = {
+  config: { default_agent: 'build' },
+  model: { providerID: 'openai', id: 'gpt-6-sol' },
+  agent: 'build',
+  plugins: (ctx) => [double(ctx)],
+};
+
+export const teller = restate.sessionObject({
+  name: 'opencode_teller',
+  handlers: {
+    chat: (ctx, message: string) => ask(ctx, options, message, { requestId: ctx.request.id }),
+    history: async (ctx) => (await messages(ctx, options)).map((m) => m.type),
+  },
+});
+const loaded = [ask, messages].every((f) => typeof f === 'function');
+console.log(loaded && Object.keys(teller).length > 0 ? '@restatedev/agents/opencode runs' : 'no OpenCode integration');
+
+// Types, not run: a view's context cannot be passed to \`ask\` or \`messages\`.
+// @ts-expect-error
+export const noAsk = (ctx: restate.ViewContext) => ask(ctx, options, 'Hello');
+// @ts-expect-error
+export const noMessages = (ctx: restate.ViewContext) => messages(ctx, options);
+`,
+);
+run(process.execPath, ['opencode.ts'], { cwd: app });
+writeFileSync(
+  join(app, 'tsconfig.json'),
+  JSON.stringify({
+    compilerOptions: {
+      target: 'esnext',
+      module: 'nodenext',
+      strict: true,
+      noEmit: true,
+      allowImportingTsExtensions: true,
+      types: [],
+      skipLibCheck: true,
+    },
+    include: ['agent.ts', 'attempts.ts', 'langgraph.ts', 'opencode.ts'],
+  }),
+);
+run(bin('tsc'), ['-p', app]);
+console.log('@restatedev/agents/opencode type-checks');
+
 // The tutorial as a reader copies it (without what the workspace's install put in it), its two packages and the
 // addons pointed at their tarballs as the project above has them, and installed with npm.
 const tutorial = join(at, 'wallet');

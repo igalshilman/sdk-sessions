@@ -15,6 +15,7 @@ import * as restate from '@restatedev/sessions';
 import { describe, expect, it } from 'vitest';
 import { answer as pi, slow } from './slow.ts';
 import { answer as langgraph, slowLangGraph } from './slow-langgraph.ts';
+import { answer as opencode, slowOpenCode } from './slow-opencode.ts';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { messages } from '@restatedev/agents/pi';
 import { asked } from './fakes/slow.ts';
@@ -30,6 +31,7 @@ type Answer = (
 const services: [string, { readonly name: string }, Answer][] = [
   ['pi', slow, pi],
   ['LangGraph', slowLangGraph, langgraph],
+  ['OpenCode', slowOpenCode, opencode],
 ];
 
 /** The requests since `from`: what each asked last, of how many user messages, and how it ended. */

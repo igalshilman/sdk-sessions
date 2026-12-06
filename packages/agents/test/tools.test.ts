@@ -5,6 +5,7 @@ import * as restate from '@restatedev/sessions';
 import { describe, expect, it } from 'vitest';
 import { answer as pi, slow } from './slow.ts';
 import { answer as langgraph, slowLangGraph } from './slow-langgraph.ts';
+import { answer as opencode, slowOpenCode } from './slow-opencode.ts';
 import { asked } from './fakes/slow.ts';
 import { objectOf, until } from './attempt.ts';
 
@@ -17,6 +18,7 @@ type Answer = (
 const services: [string, { readonly name: string }, Answer][] = [
   ['pi', slow, pi],
   ['LangGraph', slowLangGraph, langgraph],
+  ['OpenCode', slowOpenCode, opencode],
 ];
 
 const worked = (from: number) => asked.slice(from).filter((r) => r.text === '(work)');
@@ -96,6 +98,34 @@ describe('a tool that ignores its signal, cancelled while it works', () => {
     await expect(first.result).rejects.toBeInstanceOf(restate.CancelledError);
     expect(worked(from)[0]!.how).toBeUndefined();
     await until(() => worked(from)[0]!.how !== undefined, 'the work’s end');
+    expect(worked(from)[0]).toMatchObject({ how: 'answered' });
+  }, 20_000);
+
+  it('[C-13] OpenCode (never reads signal): the turn ends with CancelledError at once, and the tool runs on', async () => {
+    const from = asked.length;
+    const o = objectOf(slowOpenCode, async () => undefined);
+    const first = o.run('inv1', (ctx) =>
+      opencode(ctx, 'First', { seconds: 0.05, workSeconds: 0.5, heeds: false, readsSignal: false }),
+    );
+    await until(() => worked(from).length > 0, 'the tool’s work');
+    const cancelled = performance.now();
+    first.cancel();
+    await expect(first.result).rejects.toBeInstanceOf(restate.CancelledError);
+    expect(performance.now() - cancelled).toBeLessThan(1_000);
+    expect(worked(from)[0]!.how).toBeUndefined();
+    await until(() => worked(from)[0]!.how !== undefined, 'the work’s end');
+    expect(worked(from)[0]).toMatchObject({ how: 'answered' });
+  }, 20_000);
+
+  it('[C-13] OpenCode (reads signal, ignores it): OpenCode waits for the tool to finish within its grace window, then ends cancelled', async () => {
+    const from = asked.length;
+    const o = objectOf(slowOpenCode, async () => undefined);
+    const first = o.run('inv1', (ctx) =>
+      opencode(ctx, 'First', { seconds: 0.05, workSeconds: 0.5, heeds: false, readsSignal: true }),
+    );
+    await until(() => worked(from).length > 0, 'the tool’s work');
+    first.cancel();
+    await expect(first.result).rejects.toBeInstanceOf(restate.CancelledError);
     expect(worked(from)[0]).toMatchObject({ how: 'answered' });
   }, 20_000);
 });

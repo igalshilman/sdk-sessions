@@ -51,6 +51,8 @@ import {
   sessionContext,
   SqlCheckpointSaver,
 } from '@restatedev/agents/langgraph';
+import { ask as opencodeAsk, messages as opencodeMessages, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import type { Plugin } from '@opencode/plugin';
 import { spawnServer } from './restate-server.ts';
 import {
   ADMIN,
@@ -168,8 +170,54 @@ const realLangGraph = restate.sessionObject({
   },
 });
 
+// OpenCode, wired as examples/basic/opencode.ts.
+const openCodeNapper = napperOf('RealOpenCodeNap');
+const openCodeOptions: OpenCodeOptions = {
+  config: {
+    default_agent: 'build',
+    provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
+  },
+  model: { providerID: 'openai', id: 'gpt-6-sol' },
+  agent: 'build',
+  plugins: (ctx) => [
+    {
+      id: 'real.nap',
+      async setup(plugin) {
+        const reg = await plugin.tool.transform((editor) => {
+          for (const { id } of editor.list()) editor.remove(id);
+          editor.add({
+            name: 'nap',
+            description: NAP,
+            input: z.object({}),
+            options: { codemode: false },
+            execute: async () => {
+              const idempotencyKey = `${ctx.request.id}:nap`;
+              const napped = await ctx.rpc(openCodeNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS);
+              return { content: napped };
+            },
+          });
+        });
+        return () => reg.dispose();
+      },
+    } satisfies Plugin.Plugin,
+  ],
+};
+const realOpenCode = restate.sessionObject({
+  name: 'RealOpenCode',
+  handlers: {
+    chat: (ctx, message: string) => opencodeAsk(ctx, openCodeOptions, message),
+    history: async (ctx) =>
+      (await opencodeMessages(ctx, openCodeOptions))
+        .filter((m) => m.type === 'user' || m.type === 'assistant')
+        .map((m) => ({
+          role: m.type,
+          text: m.type === 'user' ? m.text : m.content.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join(''),
+        })),
+  },
+});
+
 interface Framework {
-  name: 'pi' | 'LangGraph';
+  name: 'pi' | 'LangGraph' | 'OpenCode';
   service: string;
   napper: string;
   port: number;
@@ -185,6 +233,13 @@ const frameworks: Framework[] = [
     napper: 'RealLangGraphNap',
     port: 9189,
     services: [realLangGraph, langGraphNapper],
+  },
+  {
+    name: 'OpenCode',
+    service: 'RealOpenCode',
+    napper: 'RealOpenCodeNap',
+    port: 9190,
+    services: [realOpenCode, openCodeNapper],
   },
 ];
 
