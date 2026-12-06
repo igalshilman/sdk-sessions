@@ -87,6 +87,32 @@ is used as it is, and LangGraph keeps the thread there (in memory, say,
 where a retry does not find it), or refuses to read it without one
 (`No checkpointer set`, an error Restate retries).
 
+### How much a thread stores
+
+The checkpointer `withLangGraph` gives the app keeps every checkpoint of the
+thread (`history: 'all'`, LangGraph's own way), which is what time travel
+needs: `getStateHistory`, and a run or an `updateState` from an earlier
+checkpoint. A channel that stores its whole value at every step that writes
+it, as `MessagesAnnotation`'s `messages` does, then stores the conversation
+again at each step, so a long thread's storage in the key's database grows
+with the square of its length: twice the turns, about four times the bytes.
+
+`history: 'latest'` keeps only the thread's latest checkpoint, its pending
+writes, and the earlier checkpoints its delta channels need to be rebuilt;
+it drops the rest at each step, so the thread stores about its own size. It
+gives up the history: earlier checkpoints are gone, so there is no time
+travel and no fork from one. `ask`, retries and views work as with every
+checkpoint kept. To use it, compile the app with a saver of your own on
+`ctx.db` (the app is used as it is built, T-19):
+
+```ts
+import { SqlCheckpointSaver, withLangGraph } from '@restatedev/agents/langgraph';
+
+const langgraph = withLangGraph({
+  app: (ctx) => graph(ctx).compile({ checkpointer: new SqlCheckpointSaver(ctx.db, { history: 'latest' }) }),
+});
+```
+
 ## A turn
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#chat -->
@@ -195,7 +221,8 @@ const transfer = (ctx: restate.SessionContext) =>
   tool(
     async (move, { toolCall }) => {
       if (!toolCall?.id) throw new Error('a tool call without an id');
-      const idempotencyKey = `${ctx.request.id}:${toolCall.id}`;
+      // The session's key and the call id: the same in every invocation that runs or resumes this call.
+      const idempotencyKey = `${ctx.key}:${toolCall.id}`;
       return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
     },
     {
@@ -212,6 +239,13 @@ const transfer = (ctx: restate.SessionContext) =>
   kept alive.
 - The stop signal reaches a tool as `config.signal` (the second argument's
   `signal`).
+- The tool's idempotency key is the session's key and the tool call's id,
+  never the invocation id. The call id is the one the stored AI message holds,
+  so a run resumed by a retry or by another invocation (an `ask` under the same
+  request id) runs the call under the same id, and providers give each call of
+  a thread an id of its own (A-49). A key with `ctx.request.id` in it would
+  differ in the invocation that resumes the run, and the callee would run
+  twice.
 - `ToolNode` runs no tool call whose id a tool message of the thread already
   answers. Providers give each call an id of its own; a model that repeats
   one, after the error answer of a cut-off call (below), has its call

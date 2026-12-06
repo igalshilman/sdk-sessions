@@ -118,6 +118,14 @@ and does not get the stop signal. Today: do long work in a tool.
 
 ## LangGraph
 
+**A long thread stores the conversation again at every step** (T-19). The
+checkpointer `withLangGraph` gives keeps every checkpoint, and
+`MessagesAnnotation`'s `messages` is stored whole at each step that writes
+it: the thread's storage grows with the square of its length. Today: compile
+the app with `new SqlCheckpointSaver(ctx.db, { history: 'latest' })`, which
+keeps the latest checkpoint and what its delta channels need, and gives up
+time travel ([LangGraph](langgraph.md#how-much-a-thread-stores)).
+
 **A graph that removes the request's message asks it again on a retry**
 (T-21). `ask` finds its retry by a message whose id is the request id. Today:
 do not remove that message from the state during the run.

@@ -9,9 +9,13 @@ tool is shown in pi and LangGraph, and a table says where they differ.
 ## Calling another service
 
 A retried attempt runs from its first line, so a tool call can run again.
-Give the call an idempotency key built from `ctx.request.id` and the tool
-call's id: the request id is the same on every attempt, and the call id tells
-two calls of one turn apart. A call made again with the same key reaches the
+Give the call an idempotency key built from the tool call's id, which tells
+two calls apart, and from something every run of that call shares. In pi
+that is `ctx.request.id`, the same on every attempt. In LangGraph it is the
+session's key, `ctx.key`: LangGraph resumes a run another invocation left (an
+`ask` under the same request id, in a new invocation), so the invocation id
+can differ between the runs of one call while its call id does not; pi aborts
+such a run instead of resuming it (T-16), so its key keeps the invocation id. A call made again with the same key reaches the
 same invocation and gets its result
 ([calls and sends](../sessions/calls-and-sends.md#on-a-retry)), but for a
 workflow's `run` ([below](#waiting-for-a-person)).
@@ -74,7 +78,8 @@ const transfer = (ctx: restate.SessionContext) =>
   tool(
     async (move, { toolCall }) => {
       if (!toolCall?.id) throw new Error('a tool call without an id');
-      const idempotencyKey = `${ctx.request.id}:${toolCall.id}`;
+      // The session's key and the call id: the same in every invocation that runs or resumes this call.
+      const idempotencyKey = `${ctx.key}:${toolCall.id}`;
       return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
     },
     {
