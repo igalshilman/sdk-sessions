@@ -94,7 +94,8 @@ One compiled `app` serves every invocation of every key concurrently. At run
 time, `ask` (and `runConfig`) carries `ctx` through LangGraph's run config, so
 `SqlCheckpointSaver` reads and writes that invocation's `ctx.db` and
 `sessionContext(config)` returns that invocation's `ctx` in any tool, node, or
-subgraph. Nothing of `ctx` is stored in a checkpoint or its metadata.
+subgraph (throwing if `config.signal` has aborted). Nothing of `ctx` is stored
+in a checkpoint or its metadata.
 
 Checkpoints go to `ctx.db`, in tables `langgraph_checkpoints` and
 `langgraph_writes`. Tables are created on first write in a handler. Every
@@ -284,7 +285,13 @@ when it started ([views](../sessions/views.md#what-a-view-sees)).
   model request the step is not stored: the thread holds the message with no
   reply. During a tool the thread holds the model's reply with its tool call,
   unanswered (below). A tool that ignores `config.signal` runs on in the
-  process after the invocation ended.
+  process after the invocation ended. A tool or node that already got `ctx`
+  from `sessionContext(config)` before the cancellation, was busy with work of
+  its own, and makes a `ctx.rpc` after it still makes the call and leaves the
+  callee running while the turn has ended cancelled (the runtime's rule for a
+  call made after a delivered cancellation, S-19): check
+  `config.signal?.aborted` before a call that must not happen after a
+  cancellation.
 - **A turn left with open tool calls** (cancelled in a tool, or never
   retried): the next message goes in after one `ToolMessage` per open call,
   with status `error` and the content "This tool call was cancelled before it

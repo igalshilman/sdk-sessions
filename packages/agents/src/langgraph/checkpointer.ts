@@ -23,10 +23,14 @@ export const CONTEXT = Symbol.for('@restatedev/agents/langgraph/context');
 const ctxOf = (config?: { configurable?: object }) =>
   config?.configurable ? (config.configurable as { [CONTEXT]?: SessionContext })[CONTEXT] : undefined;
 
-/** Read the current invocation's `SessionContext` from a tool's or node's run config. */
-export function sessionContext(config?: { configurable?: object }): SessionContext {
+/**
+ * Read the current invocation's `SessionContext` from a tool's or node's run config. A tool or node that starts once
+ * its run was stopped gets none: it throws the stop's reason, so nothing acts after a cancellation.
+ */
+export function sessionContext(config?: { configurable?: object; signal?: AbortSignal }): SessionContext {
   const ctx = ctxOf(config);
   if (!ctx) throw new Error('sessionContext: no session context in config; run through ask() or runConfig()');
+  if (config?.signal?.aborted) throw config.signal.reason ?? new Error('Aborted');
   return ctx;
 }
 
