@@ -1,9 +1,17 @@
 // What `@restatedev/sessions` logs of an attempt against a real Restate
 // server, through the endpoint's logger: a handler's retryable failure, with
-// the invocation it belongs to, and never the input.
+// the invocation it belongs to, and never the input; and nothing for an
+// attempt that suspends, whether the handler waits in `ctx.suspendable`
+// itself or a pi tool does, through `withPi`.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
-import { call, invocationOf, serve, skip } from './restate.ts';
+import { createModels } from '@earendil-works/pi-ai/models';
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
+import { contentText } from '@earendil-works/pi-ai/utils/text';
+import { defineTool } from '@earendil-works/pi-durable';
+import { obj } from '@earendil-works/pi-schema';
+import { withPi } from '@restatedev/agents/pi';
+import { attach, call, held, invocationOf, outcomes, resolveAwakeable, send, serve, skip, until } from './restate.ts';
 
 /** The package's lines: level, invocation id and message. */
 const lines: { level: string; invocationId?: string; message: string }[] = [];
@@ -14,6 +22,45 @@ const logger: restate.LoggerTransport = (meta, message) => {
   }
 };
 
+/** A call the test answers: the callee waits on an awakeable registered in `held`. */
+const wait = (ctx: restate.SessionContext, idempotencyKey: string) =>
+  ctx.rpc<string>({ service: 'LoggedHeld', key: ctx.key, handler: 'wait', input: null, idempotencyKey });
+
+/** A scripted model: a tool round (`wait`) for the user's message, then the tool's result, said back. */
+function scripted() {
+  const faux = fauxProvider({ provider: 'logged', models: [{ id: 'logged' }] });
+  const reply: Parameters<typeof faux.setResponses>[0][number] = (context) => {
+    // Each reply queues the next: every request is answered.
+    faux.appendResponses([reply]);
+    const last = context.messages.at(-1)!;
+    return last.role === 'toolResult'
+      ? fauxAssistantMessage(fauxText(`Done: ${contentText(last.content, '')}`))
+      : fauxAssistantMessage([fauxToolCall('wait', {})], { stopReason: 'toolUse' });
+  };
+  faux.setResponses([reply]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  return models;
+}
+
+/** pi with the tool `wait`, which awaits the call the test answers in `ctx.suspendable`. */
+const pi = withPi({
+  models: scripted(),
+  agent: { model: { provider: 'logged', modelId: 'logged' } },
+  tools: (ctx) => [
+    defineTool({
+      name: 'wait',
+      description: 'Waits for an answer.',
+      parameters: obj({}),
+      replay: 'safe',
+      execute: async (_args, { callId }) => {
+        const answer = await ctx.suspendable(() => wait(ctx, `${ctx.request.id}:${callId}`));
+        return { output: [{ type: 'text' as const, text: answer }] };
+      },
+    }),
+  ],
+});
+
 const logged = restate.sessionObject({
   name: 'Logged',
   handlers: {
@@ -22,13 +69,40 @@ const logged = restate.sessionObject({
       if (ctx.request.attempt === 1) throw new Error('boom');
       return ctx.request.attempt;
     },
+    /** Awaits the call the test answers in `ctx.suspendable`, inside `ctx.working`: suspends, then answers. */
+    suspends: async (ctx: restate.SessionContext) => {
+      const answer = await ctx.working(() => ctx.suspendable(() => wait(ctx, `${ctx.request.id}/wait`)));
+      return `${answer} on attempt ${ctx.request.attempt}`;
+    },
+    /** As `suspends`, but the first attempt throws an error of its own when the call rejects at the suspension. */
+    suspendsThenThrows: async (ctx: restate.SessionContext) => {
+      try {
+        const answer = await ctx.working(() => ctx.suspendable(() => wait(ctx, `${ctx.request.id}/wait`)));
+        return `${answer} on attempt ${ctx.request.attempt}`;
+      } catch {
+        throw new Error('the call rejected');
+      }
+    },
+    /** A pi turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
+    chat: async (ctx: restate.SessionContext, message: string) => pi(ctx, ({ ask }) => ask(message)),
+  },
+});
+
+const loggedHeld = restate.object({
+  name: 'LoggedHeld',
+  handlers: {
+    wait: async (ctx: restate.ObjectContext) => {
+      const { id, promise } = ctx.awakeable<string>();
+      held.set(`LoggedHeld/${ctx.key}`, id);
+      return promise;
+    },
   },
 });
 
 describe.skipIf(skip)('what the package logs of an attempt, against a Restate server', () => {
   let close: () => Promise<void>;
   beforeAll(async () => {
-    ({ close } = await serve([logged], { logger }));
+    ({ close } = await serve([logged, loggedHeld], { logger }));
   });
   afterAll(async () => {
     await close?.();
@@ -45,5 +119,32 @@ describe.skipIf(skip)('what the package logs of an attempt, against a Restate se
       },
     ]);
     expect(JSON.stringify(lines)).not.toContain('input-sentinel');
+  });
+
+  it('[S-13] an attempt that suspends in ctx.suspendable: no line; the next attempt answers', async () => {
+    const id = await send('Logged/s1/suspends');
+    await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
+    await resolveAwakeable(held.get('LoggedHeld/s1')!, 'paid');
+    expect(await attach(id)).toMatchObject({ status: 200, body: 'paid on attempt 2' });
+    expect(await outcomes(id)).toEqual(['suspended', 'returned']);
+    expect(lines.filter((l) => l.invocationId === id)).toEqual([]);
+  });
+
+  it('[S-13] an attempt that suspends, and whose function then throws an error of its own: no line; the next attempt answers', async () => {
+    const id = await send('Logged/s2/suspendsThenThrows');
+    await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
+    await resolveAwakeable(held.get('LoggedHeld/s2')!, 'paid');
+    expect(await attach(id)).toMatchObject({ status: 200, body: 'paid on attempt 2' });
+    expect(await outcomes(id)).toEqual(['suspended', 'returned']);
+    expect(lines.filter((l) => l.invocationId === id)).toEqual([]);
+  });
+
+  it("[S-13] a pi turn that suspends in its tool's ctx.suspendable: no line; the next attempt answers", async () => {
+    const id = await send('Logged/p1/chat', 'Wait for it');
+    await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
+    await resolveAwakeable(held.get('LoggedHeld/p1')!, 'paid');
+    expect(await attach(id)).toMatchObject({ status: 200, body: 'Done: paid' });
+    expect(await outcomes(id)).toEqual(['suspended', 'returned']);
+    expect(lines.filter((l) => l.invocationId === id)).toEqual([]);
   });
 });
