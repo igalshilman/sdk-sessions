@@ -14,7 +14,7 @@ This repository has two libraries:
 
 Session objects run on Restate's explicit recovery protocol, so they need the Restate image
 `ghcr.io/restatedev/restate:session-objects-protocol`, with the protocol's flag on
-(`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`). The quick start below runs it.
+(`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`). [Getting started](#getting-started) runs it.
 
 ## A session object
 
@@ -44,19 +44,26 @@ const notes = restate.sessionObject({
 await restate.serve(notes);
 ```
 
-## Quick start
+## Getting started
 
-You need Node 24 or later, pnpm (`corepack enable`), a Rust toolchain ([rustup](https://rustup.rs)) and Docker. Build
-the native addon, then run the example above:
+You need Node 24 or later and Docker. Make a project and install the package, which comes with its native addon built
+for Linux (x64 and arm64) and for macOS on arm64 ([getting started](docs/getting-started.md#make-a-project) says what
+to do on another machine):
 
 ```sh
-git clone https://github.com/restatedev/sdk-sessions.git && cd sdk-sessions
-pnpm install
-pnpm build                                      # the native addon, for this machine
-node packages/examples/basic/notes.ts           # the service, on port 9080
+mkdir notes && cd notes
+npm init -y
+npm pkg set type=module
+npm install @restatedev/sessions
 ```
 
-In another terminal, start Restate:
+Save the session object above as `notes.ts`, and start it (Node 24 runs TypeScript files as they are):
+
+```sh
+node notes.ts                                   # the service, on port 9080
+```
+
+In another terminal, start Restate from its image:
 
 ```sh
 docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
@@ -73,10 +80,37 @@ curl localhost:8080/notes/alice/add --json '"Buy milk"'
 curl localhost:8080/notes/alice/list           # ["Buy milk"]
 ```
 
-Restate's UI, at <http://localhost:9070>, shows each invocation and its attempts. To use the packages in a project of
-your own, follow [getting started](docs/getting-started.md).
+[Getting started](docs/getting-started.md) says more about each step, and what happens when something goes wrong. To
+run the repository's own examples from a checkout instead, see
+[the examples](packages/examples/README.md#run-an-example) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## In Restate's UI
+
+Restate's UI, at <http://localhost:9070>, shows each invocation with its attempts, and in each attempt the handler's
+spans (`ctx.span`), commits, calls and sends. Here, a handler of an `orders` object records an order, reserves stock
+with a call to another session object, charges a card in `ctx.working`, books a courier with a call to a service that
+waits on a durable timer, and commits the payment with a send that ships the order later:
+
+![The waterfall of an invocation of orders/place with one attempt: spans record, reserve, charge, courier and confirm on a time line, with the calls to stock/reserve and courier/book and the commits](docs/images/ui-steps-waterfall.png)
+
+When an attempt fails, Restate runs the handler again from its first line, against what the database committed. In
+this invocation of the same handler, the payment provider fails the first attempt after the order's commit; the process
+is killed during the second attempt's charge. The retries find the order recorded, and their call to reserve reaches the
+first one (the call has an idempotency key) and gets its result; the third attempt returns:
+
+![The Attempts tab of an invocation of orders/place: attempt 1 failed with "payment provider unavailable" after committing the order, attempt 2 failed when its process was killed during charge, and attempt 3 ran every span, committed and sent orders/ship, and returned](docs/images/ui-retries-attempts.png)
+
+The same invocation as a waterfall, with the backoff between the attempts:
+
+![The waterfall of the same invocation: three attempts, two failed in red and the last in green, with their spans, calls and commits and the backoffs between them](docs/images/ui-retries-waterfall.png)
 
 ## pi on a session object
+
+Install `@restatedev/agents` with `@restatedev/sessions` and pi's packages ([`withPi`](docs/agents/pi.md#install)):
+
+```sh
+npm install @restatedev/agents @restatedev/sessions @earendil-works/pi-durable@~1.7.0 @earendil-works/pi-ai@~1.7.0 @earendil-works/chord@~1.7.0
+```
 
 `withPi` of `@restatedev/agents/pi` is configured once, with pi's models, the agent and its tools; a handler of yours
 then runs a pi turn per invocation ([`basic/pi.ts`](packages/examples/basic/pi.ts)):
