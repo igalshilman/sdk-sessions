@@ -34,11 +34,24 @@ function answersToOpenCalls(messages: BaseMessage[]): ToolMessage[] {
 
 /**
  * The text of the answer to the message at `at` in `said`: the last message of its run, before the next human
- * message, or the thread's last.
+ * message, or the thread's last. Tool messages just before the next human message that answer calls of no message
+ * of this run are the answers `ask` put in ahead of that message (`answersToOpenCalls`), not this run's.
  */
 function answerAt(said: BaseMessage[], at: number): string {
   const next = said.findIndex((m, i) => i > at && m.getType() === 'human');
-  return said[(next < 0 ? said.length : next) - 1]!.text;
+  let end = next < 0 ? said.length : next;
+  const calls = new Set(
+    said.slice(at + 1, end).flatMap((m) => (m.getType() === 'ai' ? ((m as AIMessage).tool_calls ?? []) : [])),
+  );
+  const ids = new Set([...calls].map((call) => call.id));
+  while (
+    end - 1 > at &&
+    ToolMessage.isInstance(said[end - 1]) &&
+    !ids.has((said[end - 1] as ToolMessage).tool_call_id)
+  ) {
+    end--;
+  }
+  return said[end - 1]!.text;
 }
 
 /** `withLangGraph`'s options. */
@@ -144,8 +157,9 @@ export function withLangGraph<App extends MessagesApp>(options: LangGraphOptions
       const requestId = given?.requestId ?? (ctx as restate.SessionContext).request.id;
       const state = await app().getState(config);
       const said = (state.values.messages ?? []) as BaseMessage[];
-      // The message's id is the request id, the same on every attempt: a retry finds the message in the thread.
-      const at = said.findIndex((m) => m.id === requestId);
+      // The message's id is the request id, the same on every attempt: a retry finds the message in the thread. A
+      // human message: another kind's id is not a request's.
+      const at = said.findIndex((m) => m.getType() === 'human' && m.id === requestId);
       const last = said.findLastIndex((m) => m.getType() === 'human');
       // The run of an earlier attempt, cut off: resumed from its last stored step.
       if (at >= 0 && at === last && state.tasks.length > 0) {

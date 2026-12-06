@@ -77,6 +77,8 @@ export class KeepRunAlive extends BaseCallbackHandler {
   readonly #open = new Map<string, Scope>();
   /** The open spans, by run id: each ends when its function is given the step's end. */
   readonly #spans = new Map<string, (failure?: string) => void>();
+  /** Set by `releaseAll`: from then on a run that goes on (a tool that ignores the signal) opens nothing. */
+  #released = false;
   readonly #stop = new AbortController();
 
   constructor(ctx: restate.SessionContext) {
@@ -95,7 +97,7 @@ export class KeepRunAlive extends BaseCallbackHandler {
   }
 
   #begin(runId: string) {
-    if (this.#open.has(runId)) return;
+    if (this.#released || this.#open.has(runId)) return;
     const scope = openScope(this.#ctx);
     this.#open.set(runId, scope);
     const stop = () => this.#stop.abort(scope.signal.reason);
@@ -108,17 +110,16 @@ export class KeepRunAlive extends BaseCallbackHandler {
     this.#open.delete(runId);
   }
 
-  /** Show the step of `runId` as a span `name`, until `#ended` is told its end. Not awaited. */
+  /**
+   * Show the step of `runId` as a span `name`, until `#ended` is told its end. Not awaited. The span's function is
+   * the promise its end settles, as it is, so the span ends one step after that: before the span the closure runs
+   * in, when `releaseAll` ends it as the closure settles.
+   */
   #show(runId: string, name: string) {
-    if (this.#spans.has(runId)) return;
-    const ended = Promise.withResolvers<string | undefined>();
-    this.#spans.set(runId, ended.resolve);
-    this.#ctx
-      .span(name, async () => {
-        const failure = await ended.promise;
-        if (failure !== undefined) throw new Error(failure);
-      })
-      .catch(() => undefined);
+    if (this.#released || this.#spans.has(runId)) return;
+    const ended = Promise.withResolvers<void>();
+    this.#spans.set(runId, (failure) => (failure === undefined ? ended.resolve() : ended.reject(new Error(failure))));
+    this.#ctx.span(name, () => ended.promise).catch(() => undefined);
   }
 
   #ended(runId: string, error?: unknown) {
@@ -214,8 +215,11 @@ export class KeepRunAlive extends BaseCallbackHandler {
   /**
    * Call once the run has ended: a run cut off by a stop, or an abandoned stream, reports no end. Its scopes are
    * released, and its spans end, failed with "not ended" (once the attempt has ended, the record is left as it is).
+   * From then on the handler opens no scope and no span: a run that goes on (a tool that ignores the signal) is
+   * neither kept alive nor shown.
    */
   releaseAll() {
+    this.#released = true;
     for (const scope of this.#open.values()) scope.release();
     this.#open.clear();
     for (const end of this.#spans.values()) end('not ended');
