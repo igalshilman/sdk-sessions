@@ -22,7 +22,7 @@
 // `asked` lists every request of the process (fakes/slow.ts), OpenCode's
 // title requests apart. Its response has not started until its answer is
 // there (the fake's `waits`), as a provider's that is slow to send its
-// headers: OpenCode 2.2.7 hands such a request no signal, and it gets only
+// headers: OpenCode 2.4.5 hands such a request no signal, and it gets only
 // that of the fetch it is made with, through the host (`scriptedFetch` plays
 // the provider's endpoint), which the handler's wait aborts (`stoppedBy`:
 // the session's interrupt and the host's abort on a cancellation, the

@@ -1,4 +1,4 @@
-// OpenCode 2.2 on the object's database
+// OpenCode 2.4 on the object's database
 // (src/opencode/db.ts), its model scripted (./fakes/opencode.ts). A turn
 // whose invocation died in a tool call is RESUMED at the next boot, the crash
 // case (`restart: 'resume'`).
@@ -355,7 +355,7 @@ describe('OpenCode on the object database: the host', () => {
     }
   }, 60_000);
 
-  // OpenCode 2.2.7's `create` disposes of its own runtime when its host fails to boot; this is a failure after
+  // OpenCode's `create` disposes of its own runtime when its host fails to boot; this is a failure after
   // it acquired its host (its release then on our scope), with a request of OpenCode's out.
   it('[T-36] a boot that fails closes what it opened, and aborts the requests it made', async () => {
     const released: string[] = [];

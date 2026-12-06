@@ -19,7 +19,7 @@ code and the integration share them.
 | ------------------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------- |
 | `@restatedev/agents/pi`        | pi-durable | `@earendil-works/pi-durable` `~1.8.0`, `@earendil-works/pi-ai` `~1.8.0`, `@earendil-works/chord` `~1.8.0`           |
 | `@restatedev/agents/langgraph` | LangGraph  | `@langchain/langgraph` `^1.7.3`, `@langchain/langgraph-checkpoint` `^1.2.2`, `@langchain/core` `^1.4.0`             |
-| `@restatedev/agents/opencode`  | OpenCode   | `@opencode/core`, `@opencode/plugin`, `@opencode/sdk`, `@opencode/server` exactly `2.2.7`, `effect` exactly `4.1.0` |
+| `@restatedev/agents/opencode`  | OpenCode   | `@opencode/core`, `@opencode/plugin`, `@opencode/sdk`, `@opencode/server` exactly `2.4.5`, `effect` exactly `4.1.0` |
 
 The model's key is read from the environment of the process that serves the
 session object, not from Restate: pi's `openaiProvider()`, LangChain's
@@ -356,10 +356,11 @@ variable. The model is told what the plugins and `config` say (a config's
 today's date. The option `machine: true` gives OpenCode's own discovery back,
 for a coding agent in a checked-out repository: the skills of
 `~/.claude/skills`, `~/.agents/skills`, `~/.config/opencode/skills` and of
-the working directory's `.claude`, `.agents` and `.opencode`, the `AGENTS.md`
-files there and the instruction files an `opencode.json` names go into the
-system prompt of every model request (no `CLAUDE.md`), with the environment
-block. Either way the logins of an OpenCode command line
+the working directory's `.claude`, `.agents` and `.opencode` go into the
+system prompt of every model request, with the environment block. No
+instruction file (`AGENTS.md`, the files a config names) is read either way:
+OpenCode reads them through a host environment its embedded profile does not
+give it. Either way the logins of an OpenCode command line
 (`~/.local/share/opencode/auth.json`) are never read or copied into the key's
 database; a provider's key comes from the environment variable the provider
 names, or the config

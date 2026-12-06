@@ -38,7 +38,7 @@ export type AskOptions = {
 };
 
 /**
- * An OpenCode message, as far as this package reads one: OpenCode 2.2.7's client types do not reach here (its
+ * An OpenCode message, as far as this package reads one: OpenCode 2.4.5's client types do not reach here (its
  * `OpenCode.Interface` resolves to `any`), so the fields are named here. The message has OpenCode's other fields too.
  */
 export interface OpenCodeMessage {

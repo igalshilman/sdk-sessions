@@ -107,16 +107,14 @@ describe('a tool that ignores its signal, cancelled while it works', () => {
     expect(asked.slice(from).filter((r) => r.text !== '(work)' && r.how === 'answered')).toHaveLength(1);
   }, 20_000);
 
-  it('[C-5][A-29] OpenCode: the turn ends with the CancelledError at once (its interrupt), and the tool runs on to its end', async () => {
+  it('[C-5][A-29] OpenCode: a tool that read its signal is let stop on its own: the interrupt waits for it (it settles within OpenCode’s grace), and the turn then ends with the CancelledError', async () => {
     const from = asked.length;
     const o = objectOf(slowOpenCode, async () => undefined);
     const first = o.run('inv1', (ctx) => opencode(ctx, 'First', { seconds: 0.05, workSeconds: 0.5, heeds: false }));
     await until(() => worked(from).length > 0, 'the tool’s work');
     first.cancel();
     await expect(first.result).rejects.toBeInstanceOf(restate.CancelledError);
-    // At once: the turn ended before the tool's work did.
-    expect(worked(from)[0]!.how).toBeUndefined();
-    await until(() => worked(from)[0]!.how !== undefined, 'the work’s end');
+    // The tool's work ran to its end before the turn did.
     expect(worked(from)[0]).toMatchObject({ how: 'answered' });
   }, 20_000);
 

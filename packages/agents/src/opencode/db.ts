@@ -1,7 +1,9 @@
-// Boots OpenCode 2.2's embedded host (@opencode/sdk) with its database in a
+// Boots OpenCode 2.4's embedded host (@opencode/sdk) with its database in a
 // database session. The host is OpenCode's workerd profile, the one it runs in
-// a Cloudflare Durable Object (no local filesystem, shell, npm or version
-// control; config inline, plugins in code), with one change: instead of a
+// a Cloudflare Durable Object (no environment of the host: no local
+// filesystem, shell, npm or version control; config inline, plugins in code),
+// with two changes: its idle alarm does nothing (there is no Durable Object to
+// wake), and instead of a
 // Durable Object's synchronous SQLite, OpenCode gets an asynchronous Effect
 // SqlClient through `Database.configuredClient`, the seam OpenCode keeps for an
 // injected client. Each OpenCode transaction is one session transaction, so a
@@ -17,9 +19,13 @@
 // machine (no skills, `AGENTS.md`, `opencode.json` or instruction files of the
 // home, its config directory, the system directory or the working directory),
 // and its model requests carry no environment block (the working directory,
-// the platform, its temporary directory); `machine: true` gives both back.
+// the platform, its temporary directory); `machine: true` gives back the
+// skills, the config files and the environment block. Instruction files
+// (`AGENTS.md`, a config's `instructions`) OpenCode reads through its host
+// environment, which the workerd profile does not give it: none is read
+// either way.
 //
-// OpenCode 2.2.7 makes a model request without an abort signal: `streamLanguage`
+// OpenCode 2.4.5 makes a model request without an abort signal: `streamLanguage`
 // calls `doStream` without one, and interrupting the fiber abandons the request.
 // So neither an interrupt nor closing the host stops a request that has not
 // started streaming. The fetch it is made with does reach it (OpenCode's `fetch`
@@ -275,7 +281,7 @@ const discoveryOff = (config: Record<string, unknown>) => [
         InstructionBuiltIns.Service,
         Effect.map(InstructionBuiltIns.Service, (inner: InstructionBuiltIns.Interface) =>
           InstructionBuiltIns.Service.of({
-            load: () => Effect.map(inner.load(), (sources) => sources.filter((s) => s.key !== ENVIRONMENT)),
+            load: (input) => Effect.map(inner.load(input), (sources) => sources.filter((s) => s.key !== ENVIRONMENT)),
           }),
         ),
       ).pipe(Layer.provide(layer)),
@@ -301,9 +307,10 @@ export async function openOpenCode(
     machine = false,
   }: OpenOptions = {},
 ): Promise<Host> {
-  // The workerd profile, except its database, which is replaced first. The
-  // Effect API's `OpenCode.create` takes replacements, unlike the Promise API.
-  const profile = { storage: undefined as never, models: { fetch: false } };
+  // The workerd profile, except its database, which is replaced first, and its idle alarm, a Durable Object's, which
+  // does nothing here. The Effect API's `OpenCode.create` takes replacements, unlike the Promise API.
+  const alarm = { setAlarm: async () => {}, deleteAlarm: async () => {} };
+  const profile = { storage: alarm as never, models: { fetch: false } };
   // Match by the node each replacement replaces, not by position, which differs between OpenCode versions.
   const rest = ServerWorkerd.replacements(profile).filter(
     (r: Parameters<typeof sourceOf>[0]) => sourceOf(r) !== OpenCodeDatabase.node,

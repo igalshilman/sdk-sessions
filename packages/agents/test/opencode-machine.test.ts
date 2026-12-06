@@ -188,21 +188,19 @@ describe('what OpenCode takes from the machine', () => {
     ]).toEqual([true, true, true, true, true]);
   });
 
-  it('[A-50][A-51][T-38] machine: true reads skills, AGENTS.md and opencode.json of the home, the working directory and the config directory into the model’s request, CLAUDE.md not, with the environment block; and still stores no login', async () => {
+  it('[A-50][A-51][T-38] machine: true reads the skills of the home, the working directory and the config directory into the model’s request, with the environment block, and no AGENTS.md, CLAUDE.md or instruction file (OpenCode reads those through a host environment the workerd profile does not give); and still stores no login', async () => {
     const { request, all, credentials, stored } = await turn({ machine: true });
     // The environment's variables are not among what OpenCode discovers.
     expect(all).not.toContain('MARKER_ENVIRONMENT_VARIABLE');
     expect(markersOf(request)).toEqual([
-      'MARKER_CONFIG_AGENTS_MD',
       'MARKER_CONFIG_SKILL',
       'MARKER_HOME_AGENTS_SKILL',
       'MARKER_HOME_CLAUDE_SKILL',
-      'MARKER_PROJECT_AGENTS_MD',
       'MARKER_PROJECT_AGENTS_SKILL',
       'MARKER_PROJECT_CLAUDE_SKILL',
-      'MARKER_PROJECT_CONFIGURED_INSTRUCTIONS',
       'MARKER_PROJECT_OPENCODE_SKILL',
     ]);
+    expect(request).not.toMatch(/Instructions from:/);
     expect(skillsOf(request)).toEqual(
       [
         ...BUILT_IN,
@@ -223,9 +221,11 @@ describe('what OpenCode takes from the machine', () => {
     expect(stored).not.toContain(KEY);
   });
 
-  it('[T-38] by default, a config’s instructions are read by absolute path, and not by a relative one', async () => {
-    const { request } = await turn({ instructions: [RULES, 'NOTES.md'] });
-    expect(markersOf(request)).toEqual(['MARKER_ABSOLUTE_INSTRUCTIONS']);
-    expect(request).toContain(`Instructions from: ${RULES}`);
+  it('[T-38] a config’s instructions are not read from the machine, by an absolute path or a relative one, with machine or without', async () => {
+    for (const machine of [false, true]) {
+      const { request } = await turn({ machine, instructions: [RULES, 'NOTES.md'] });
+      expect(markersOf(request).filter((m) => m.includes('INSTRUCTIONS'))).toEqual([]);
+      expect(request).not.toMatch(/Instructions from:/);
+    }
   });
 });

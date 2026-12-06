@@ -4,7 +4,7 @@
 // each reply from the request's prompt and tools; a test sets it, and
 // replaces it with one that throws where the model must not be asked. A
 // reply may take its time (a promise), and gets an abort signal: whatever
-// reaches the request as OpenCode 2.2.7 makes it. OpenCode gives `doStream`
+// reaches the request as OpenCode 2.4.5 makes it. OpenCode gives `doStream`
 // no signal of its own (`abortSignal` is not among its call options), so
 // what that is depends on how the response comes (`script.response`):
 //

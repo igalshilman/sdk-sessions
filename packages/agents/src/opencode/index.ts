@@ -1,4 +1,4 @@
-// OpenCode 2.2 on a session object's database, with OpenCode's own API.
+// OpenCode 2.4 on a session object's database, with OpenCode's own API.
 //
 //   const opencode = withOpenCode({ config, model, agent: 'build', plugins: (ctx) => [tools(ctx)] });   // module scope
 //   chat: (ctx, message: string) => opencode(ctx, ({ ask }) => ask(message))
