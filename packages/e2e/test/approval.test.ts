@@ -12,7 +12,7 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@ear
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { withPi } from '@restatedev/agents/pi';
+import { ask } from '@restatedev/agents/pi';
 import { approvals, requestApproval } from '../../examples/docs/tools-approval.ts';
 import { attach, call, outcomes, query, send, serve, skip, until } from './restate.ts';
 
@@ -60,7 +60,7 @@ const requestByRun = (ctx: restate.SessionContext) =>
     parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
     replay: 'safe',
     execute: async (request, { callId }) => {
-      const key = `${ctx.request.id}:${callId}`;
+      const key = `${ctx.key}:${callId}`;
       const decision = await ctx.suspendable(() => ctx.rpc(approvalsRun, key, { idempotencyKey: key }).run(request));
       return { output: [{ type: 'text', text: decision }] };
     },
@@ -68,17 +68,14 @@ const requestByRun = (ctx: restate.SessionContext) =>
 
 let turnKey = '';
 const agentOf = (name: string, tool: (ctx: restate.SessionContext) => ToolRegistration) => {
-  const pi = withPi({
-    models: scripted(() => turnKey),
-    agent: { model: { provider: 'scripted', modelId: 'approver' } },
-    tools: (ctx) => [tool(ctx)],
-  });
+  const models = scripted(() => turnKey);
+  const agent = { model: { provider: 'scripted', modelId: 'approver' } };
   return restate.sessionObject({
     name,
     handlers: {
       chat: async (ctx: restate.SessionContext, message: string) => {
         turnKey = ctx.key;
-        return pi(ctx, ({ ask }) => ask(message));
+        return ask(ctx, { models, agent, tools: [tool(ctx)] }, message);
       },
     },
   });

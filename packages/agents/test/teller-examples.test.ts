@@ -11,7 +11,7 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { int, obj } from '@earendil-works/pi-schema';
 import { defineTool } from '@earendil-works/pi-durable';
 import { ask, messages, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
-import { withPi } from '@restatedev/agents/pi';
+import { ask as piAsk, messages as piMessages } from '@restatedev/agents/pi';
 import { Teller } from './fakes/langgraph.ts';
 import { fakeProvider, teller, textOf } from './fakes/pi.ts';
 import { bankDyingIn } from './attempt.ts';
@@ -30,7 +30,7 @@ const piTransfer = (ctx: restate.SessionContext) =>
     parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
     replay: 'safe',
     execute: async (move, { callId }) => {
-      const idempotencyKey = `${ctx.request.id}:${callId}`;
+      const idempotencyKey = `${ctx.key}:${callId}`;
       const moved = await ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
       return { output: [{ type: 'text', text: moved }] };
     },
@@ -62,13 +62,13 @@ describe("pi's teller (packages/examples/docs/pi-teller.ts)", () => {
         return teller(context);
       }),
     );
-    const pi = withPi({
+    const pi = (ctx: restate.SessionContext) => ({
       models,
       agent: { model: { provider: 'teller', modelId: 'teller' } },
-      tools: (ctx) => [piTransfer(ctx)],
+      tools: [piTransfer(ctx)],
     });
     const chatWithId = (ctx: restate.SessionContext, { id, message }: { id: string; message: string }) =>
-      pi(ctx, ({ ask: piAsk }) => piAsk(message, { requestId: id }));
+      piAsk(ctx, pi(ctx), message, { requestId: id });
     const { object, calls } = bankDyingIn(bank, []);
     const first = await object.run('inv1', (ctx) => chatWithId(ctx, ORDER)).result;
     const second = await object.run('inv2', (ctx) => chatWithId(ctx, ORDER)).result;
@@ -76,6 +76,8 @@ describe("pi's teller (packages/examples/docs/pi-teller.ts)", () => {
     expect(second).toBe(first);
     expect(asked).toEqual(['Please move 4 from 1 to 3', 'moved 4']);
     expect(calls).toHaveLength(1);
+    const stored = await object.run('read', (ctx) => piMessages(ctx, pi(ctx))).result;
+    expect(stored.filter((m) => m.role === 'user' || m.role === 'assistant').length).toBeGreaterThanOrEqual(2);
   });
 });
 

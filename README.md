@@ -107,23 +107,20 @@ The same invocation as a waterfall, showing the backoff between attempts:
 
 ## pi on a session object
 
-Install `@restatedev/agents` with `@restatedev/sessions` and pi's packages ([`withPi`](docs/agents/pi.md#install)):
+Install `@restatedev/agents` with `@restatedev/sessions` and pi's packages ([pi](docs/agents/pi.md#install)):
 
 ```sh
 npm install @restatedev/agents @restatedev/sessions @earendil-works/pi-durable@~1.8.0 @earendil-works/pi-ai@~1.8.0 @earendil-works/chord@~1.8.0
 ```
 
-Configure `withPi` from `@restatedev/agents/pi` once with pi's models, agent, and tools, then call it from your handler
-to run a pi turn per invocation ([`basic/pi.ts`](packages/examples/basic/pi.ts)):
+Pass pi's models, agent, and tools to `ask` and `messages` from `@restatedev/agents/pi` to run a pi turn per invocation
+and read its history ([`basic/pi.ts`](packages/examples/basic/pi.ts)):
 
 ```ts
-const pi = withPi({
-  models,
-  agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
-  tools: (ctx) => [transfer(ctx)],
-});
+const model = { provider: 'openai', modelId: 'gpt-6-sol' };
+const pi = (ctx: restate.SessionContext) => ({ models, agent: { model }, tools: [transfer(ctx)] });
 
-chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
+chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
 ```
 
 In Restate's UI, each model request and tool call of a turn is a span of its own, beside pi's commits. Here a turn of
@@ -184,7 +181,7 @@ commits of each step. Here the same turn as above, on LangGraph:
   [calls and sends](docs/sessions/calls-and-sends.md), [long work](docs/sessions/long-work.md),
   [cancellation](docs/sessions/cancellation.md), [views](docs/sessions/views.md),
   [operations](docs/sessions/operations.md), [testing](docs/sessions/testing.md).
-- Agents: [overview](docs/agents/README.md), [`withPi`](docs/agents/pi.md),
+- Agents: [overview](docs/agents/README.md), [pi](docs/agents/pi.md),
   [LangGraph](docs/agents/langgraph.md), [turns](docs/agents/turns.md), [tools](docs/agents/tools.md),
   [limits](docs/agents/limits.md).
 - [The specification](docs/semantics.md): every rule for handlers, views, and turns, with the tests that cover them.

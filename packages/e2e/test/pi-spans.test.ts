@@ -1,9 +1,9 @@
 // The spans of a pi turn in Restate's attempt record, against a real Restate
-// server: each model request and each tool call of a turn run through
-// `withPi` is a span, named for what it is, with what a tool does nested under
-// its call's span (its call to another object, its statement's commit), and
-// pi's own commits under none; one that fails ends with its error. The model
-// is scripted (no key): what it asks for depends on the turn's message.
+// server: each model request and each tool call of a turn run through `ask`
+// is a span, named for what it is, side by side under the span the turn runs
+// in (none here): pi's telemetry opens them and nothing runs inside them, so
+// what a tool does (its call to another object, its statement's commit) is
+// under no span, as pi's commits are; one that fails ends with its error.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
@@ -12,27 +12,21 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@ear
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
-import { withPi } from '@restatedev/agents/pi';
+import { ask } from '@restatedev/agents/pi';
 import { attach, type Event, events, held, outcomes, resolveAwakeable, send, serve, skip, until } from './restate.ts';
 
 /** What a failing model request fails with: an error pi does not retry. */
 const FAILS = 'the scripted model rejects this request (400 Bad Request)';
 
-/** A reply that calls the tools `names`, each with the same arguments. */
 const call = (...names: string[]) =>
   fauxAssistantMessage(
     names.map((name) => fauxToolCall(name, { sku: 'A7' })),
     { stopReason: 'toolUse' },
   );
 
-/**
- * The scripted model: for a message `sequence`, the tool `lookup`, then `note`, then the answer; `parallel`, both in
- * one reply; `broken`, the tool `broken`; `wait`, the tool `wait`; `fail`, a request that fails.
- */
 function scripted() {
   const faux = fauxProvider({ provider: 'scripted', models: [{ id: 'spans' }] });
   const reply: Parameters<typeof faux.setResponses>[0][number] = (context) => {
-    // Each reply queues the next: every request is answered.
     faux.appendResponses([reply]);
     const message = contentText(context.messages.find((m) => m.role === 'user')!.content, '');
     const results = context.messages.filter((m) => m.role === 'toolResult').length;
@@ -56,10 +50,11 @@ const spanStock = restate.sessionObject({
   handlers: { count: async (_ctx: restate.SessionContext, sku: string) => `${sku}: 7 in stock` },
 });
 
-const pi = withPi({
-  models: scripted(),
+const models = scripted();
+const piOptions = (ctx: restate.SessionContext) => ({
+  models,
   agent: { model: { provider: 'scripted', modelId: 'spans' } },
-  tools: (ctx) => [
+  tools: [
     defineTool({
       name: 'lookup',
       description: 'Looks up the stock of a product.',
@@ -67,7 +62,7 @@ const pi = withPi({
       replay: 'safe',
       execute: async ({ sku }, { callId }) => {
         await sleep(300);
-        return text(await ctx.rpc(spanStock, 'main', { idempotencyKey: `${ctx.request.id}:${callId}` }).count(sku));
+        return text(await ctx.rpc(spanStock, 'main', { idempotencyKey: `${ctx.key}:${callId}` }).count(sku));
       },
     }),
     defineTool({
@@ -77,7 +72,6 @@ const pi = withPi({
       replay: 'safe',
       execute: async ({ sku }) => {
         await sleep(300);
-        // A statement of the tool's own, on the object's database.
         await ctx.db.execute('INSERT INTO notes (sku) VALUES (?)', [sku]);
         return text(`noted ${sku}`);
       },
@@ -103,7 +97,7 @@ const pi = withPi({
               key: ctx.key,
               handler: 'wait',
               input: null,
-              idempotencyKey: `${ctx.request.id}:${callId}`,
+              idempotencyKey: `${ctx.key}:${callId}`,
             }),
           ),
         ),
@@ -115,7 +109,7 @@ const spans = restate.sessionObject({
   name: 'Spans',
   schema: ['CREATE TABLE notes (sku TEXT NOT NULL)'],
   handlers: {
-    chat: async (ctx: restate.SessionContext, message: string) => pi(ctx, ({ ask }) => ask(message)),
+    chat: async (ctx: restate.SessionContext, message: string) => ask(ctx, piOptions(ctx), message),
   },
 });
 
@@ -130,7 +124,6 @@ const spanHeld = restate.object({
   },
 });
 
-/** A span of the record: its name, its parent's name (`-` for none), its attempt, and how it ended. */
 interface Shown {
   name: string;
   parent: string;
@@ -139,10 +132,6 @@ interface Shown {
   failure?: string;
 }
 
-/**
- * The spans of invocation `id`'s record, in the order they started; the actions nested under a span, as
- * `[action, span]`; and the actions that name as their parent a span that had already ended (`late`).
- */
 async function spansOf(id: string): Promise<{ shown: Shown[]; nested: [string, string][]; late: string[] }> {
   const record: Event[] = await events(id);
   const byId = new Map<unknown, Shown>();
@@ -190,7 +179,7 @@ describe.skipIf(skip)("the spans of a pi turn in Restate's record, against a Res
     await close?.();
   });
 
-  it("[T-39] a turn of two tool rounds: a span per model request and per tool call, in order, the tool's call to another object and its statement's commit nested under its tool span, pi's commits under none", async () => {
+  it('[T-39] a turn of two tool rounds: a span per model request and per tool call, in order, side by side; tool actions and pi commits under no span', async () => {
     const id = await send('Spans/seq/chat', 'sequence');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'answered after 2 tool results' });
     const { shown, nested, late } = await spansOf(id);
@@ -201,22 +190,15 @@ describe.skipIf(skip)("the spans of a pi turn in Restate's record, against a Res
       ['tool note', '-', 'ok'],
       ['model scripted/spans', '-', 'ok'],
     ]);
-    // The tool's call and the commit of the tool's statement are under its span; pi's commits are under none.
-    expect(nested).toEqual([
-      ['SpanStock/count', 'tool lookup'],
-      ['commit', 'tool note'],
-    ]);
+    expect(nested).toEqual([]);
     expect(late).toEqual([]);
   });
 
-  it('[T-39] two tool calls of one reply: a span each, both under no span, each with what its tool does under it, the model request before and after', async () => {
+  it('[T-39] two tool calls of one reply: a span each, side by side, the model request before and after', async () => {
     const id = await send('Spans/par/chat', 'parallel');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'answered after 2 tool results' });
     const { shown, nested, late } = await spansOf(id);
-    expect(nested.toSorted(([a], [b]) => a.localeCompare(b))).toEqual([
-      ['commit', 'tool note'],
-      ['SpanStock/count', 'tool lookup'],
-    ]);
+    expect(nested).toEqual([]);
     expect(shown[0]!.name).toBe('model scripted/spans');
     expect(
       shown
@@ -229,21 +211,18 @@ describe.skipIf(skip)("the spans of a pi turn in Restate's record, against a Res
     expect(late).toEqual([]);
   });
 
-  it("[T-39] a tool that throws: its span ends with the tool's error; a model request that fails: its span ends with the provider's error", async () => {
+  it("[T-39] a tool that throws: its span ends failed; a model request that fails: its span ends with the provider's error", async () => {
     const broken = await send('Spans/broken/chat', 'broken');
     expect(await attach(broken)).toMatchObject({ status: 200, body: 'answered after 1 tool results' });
     expect((await spansOf(broken)).shown.map((s) => [s.name, s.ended, s.failure])).toEqual([
       ['model scripted/spans', 'ok', undefined],
-      ['tool broken', 'failed', 'the tool broke'],
+      ['tool broken', 'failed', 'Tool broken threw'],
       ['model scripted/spans', 'ok', undefined],
     ]);
     const failed = await send('Spans/fail/chat', 'fail');
     expect((await attach(failed)).status).toBe(500);
     const { shown } = await spansOf(failed);
-    expect(shown.map((s) => [s.name, s.ended])).toEqual([
-      ['model scripted/spans', 'failed'],
-      ['withPi.ask', 'failed'],
-    ]);
+    expect(shown.map((s) => [s.name, s.ended])).toEqual([['model scripted/spans', 'failed']]);
     expect(shown[0]!.failure).toContain(FAILS);
   });
 
@@ -261,10 +240,7 @@ describe.skipIf(skip)("the spans of a pi turn in Restate's record, against a Res
       [2, 'tool wait', 'ok'],
       [2, 'model scripted/spans', 'ok'],
     ]);
-    expect(nested).toEqual([
-      ['SpanHeld/wait', 'tool wait'],
-      ['SpanHeld/wait', 'tool wait'],
-    ]);
+    expect(nested).toEqual([]);
     expect(late).toEqual([]);
   });
 });

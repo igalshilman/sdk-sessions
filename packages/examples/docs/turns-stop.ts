@@ -12,11 +12,11 @@
 import * as restate from '@restatedev/sessions';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
-import { withPi } from '@restatedev/agents/pi';
+import { ask } from '@restatedev/agents/pi';
 
 const models = createModels();
 models.setProvider(openaiProvider());
-const pi = withPi({ models, agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } } });
+const options = { models, agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } } };
 
 // #region object
 const assistant = restate.sessionObject({
@@ -26,7 +26,7 @@ const assistant = restate.sessionObject({
     chat: async (ctx, message: string) => {
       // Under the invocation id, the same on every attempt: a retry finds the row, and a view sees it at once.
       await ctx.db.execute('INSERT OR IGNORE INTO turns (id, message) VALUES (?, ?)', [ctx.request.id, message]);
-      const answer = await pi(ctx, ({ ask }) => ask(message));
+      const answer = await ask(ctx, options, message);
       await ctx.db.execute('UPDATE turns SET answer = ? WHERE id = ?', [answer, ctx.request.id]);
       return answer;
     },
