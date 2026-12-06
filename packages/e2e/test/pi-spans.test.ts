@@ -141,7 +141,6 @@ interface Shown {
  */
 async function spansOf(id: string): Promise<{ shown: Shown[]; nested: [string, string][]; late: string[] }> {
   const record: Event[] = await events(id);
-  console.log(`RECORD ${id} ${JSON.stringify(record)}`);
   const byId = new Map<unknown, Shown>();
   const ended = new Set<unknown>();
   const nested: [string, string][] = [];

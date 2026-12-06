@@ -127,7 +127,6 @@ describe.skipIf(skip)("a pi tool that waits for a person's decision, against a R
     const answer = await attach(id);
     expect(answer.status).toBe(200);
     expect(await outcomes(id)).toEqual(['suspended', 'returned']);
-    console.log(`RUN-RESULT ${JSON.stringify(results.get('r1'))} ANSWER ${JSON.stringify(answer.body)}`);
     expect(results.get('r1')).not.toBe('approved');
     expect(results.get('r1')).toMatch(/already invoked/);
   });
