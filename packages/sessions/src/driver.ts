@@ -667,10 +667,8 @@ export class AttemptDriver {
         : null;
     const bytes = value instanceof Uint8Array ? value : null;
     // Its result wanted, the VM returns a handle.
-    const sent = this.ask(
-      (vm) => vm.signalSend(invocationId, name, bytes, failure, true, this.optionsOf(name)) as number,
-    );
-    return quiet(sent.then(() => undefined));
+    const send = (vm: Vm) => vm.signalSend(invocationId, name, bytes, failure, true, this.optionsOf(name)) as number;
+    return quiet(this.ask(send).then(() => undefined));
   }
 
   // --- Spans, shown in Restate's UI: the actions made inside one are nested

@@ -178,10 +178,8 @@ interface InvocationReference {
 
 /**
  * Each resolves once Restate applied the send: the signal is on its way to
- * the invocation, which keeps it. A retry that sends again adds a second
- * signal. A cancellation neither refuses nor rejects a send. An id that is
- * not an invocation id rejects with a `TerminalError` (400), and nothing is
- * sent.
+ * the invocation, which keeps it. An id that is not an invocation id rejects
+ * with a `TerminalError` (400), and nothing is sent.
  */
 interface SignalReference<T> {
   resolve(payload?: T): Promise<void>;
@@ -361,10 +359,9 @@ export function contextOf(
 }
 
 /** The VM's driver of the attempt over `host`. */
-function driverOf(host: AttemptHost | undefined, of: string): AttemptDriver {
-  const driver = host?.driver;
-  if (driver === undefined) throw new restate.TerminalError(`${of} needs an attempt served by Restate`);
-  return driver;
+function driverOf(host: AttemptHost): AttemptDriver {
+  if (host.driver === undefined) throw new restate.TerminalError('ctx.invocation needs an attempt served by Restate');
+  return host.driver;
 }
 
 // The driver is looked up on each call: a test's host has none. A read is quiet, as the driver's are: the
@@ -375,18 +372,18 @@ function invocationOf(host: AttemptHost): Invocation {
     storage: {
       get: <T>(key: string) =>
         quiet(
-          driverOf(host, 'ctx.invocation')
+          driverOf(host)
             .stateGet(key)
             .then((bytes) => (bytes === null ? null : (json.deserialize(bytes) as T))),
         ),
-      set: (key, value) => driverOf(host, 'ctx.invocation').stateSet(key, json.serialize(value)),
-      clear: (key) => driverOf(host, 'ctx.invocation').stateClear(key),
-      keys: () => driverOf(host, 'ctx.invocation').stateKeys(),
+      set: (key, value) => driverOf(host).stateSet(key, json.serialize(value)),
+      clear: (key) => driverOf(host).stateClear(key),
+      keys: () => driverOf(host).stateKeys(),
     },
     signal: <T>(name: string) => ({
       readAt: (index: number) =>
         quiet(
-          driverOf(host, 'ctx.invocation')
+          driverOf(host)
             .signalRead(name, index)
             .then((bytes) => json.deserialize(bytes) as T),
         ),
@@ -398,10 +395,9 @@ function invocationOf(host: AttemptHost): Invocation {
 function referenceTo(host: AttemptHost, invocationId: string): InvocationReference {
   return {
     signal: (name) => ({
-      resolve: (payload) =>
-        driverOf(host, 'ctx.invocation').signalSend(invocationId, name, restate.serde.json.serialize(payload)),
+      resolve: (payload) => driverOf(host).signalSend(invocationId, name, restate.serde.json.serialize(payload)),
       reject: (reason) =>
-        driverOf(host, 'ctx.invocation').signalSend(
+        driverOf(host).signalSend(
           invocationId,
           name,
           typeof reason === 'string' ? new restate.TerminalError(reason) : reason,
