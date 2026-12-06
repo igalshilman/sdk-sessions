@@ -271,7 +271,7 @@ test("[S-41][S-42] on an attempt not served by Restate, ctx.invocation's storage
     name: 'waiting',
     handlers: {
       stored: async (ctx) => ctx.invocation.storage.get('next'),
-      signalled: async (ctx) => ctx.invocation.signal('go').next(0),
+      signalled: async (ctx) => ctx.invocation.signal('go').readAt(0),
     },
   });
   for (const handler of ['stored', 'signalled']) {

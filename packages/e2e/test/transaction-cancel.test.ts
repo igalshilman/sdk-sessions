@@ -46,7 +46,7 @@ const echo = (ctx: restate.SessionContext) => ctx.rpc({ service: 'TxCallee', key
 
 /** The first attempt waits for a signal that never comes, so it suspends: a cancel then wakes the next, cancelled from its start. */
 const suspendFirst = async (ctx: restate.SessionContext) => {
-  if (ctx.request.attempt === 1) await ctx.invocation.signal('never').next(0);
+  if (ctx.request.attempt === 1) await ctx.invocation.signal('never').readAt(0);
 };
 
 const store = restate.sessionObject({

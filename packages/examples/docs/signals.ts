@@ -14,15 +14,15 @@ import * as restate from '@restatedev/sessions';
 async function collect(ctx: restate.SessionContext, voters: number) {
   const votes = ctx.invocation.signal<string>('vote');
   // The index of the first vote not counted yet, as an earlier attempt left it.
-  for (let i = (await ctx.invocation.storage.get<number>('next')) ?? 0; i < voters; i++) {
-    const vote = await votes.next(i);
+  for (let i = (await ctx.invocation.storage.get<number>('position')) ?? 0; i < voters; i++) {
+    const vote = await votes.readAt(i);
     // Keyed by the vote's index: an attempt that counts it again inserts nothing.
     await ctx.db.execute('INSERT OR IGNORE INTO votes (invocation, idx, choice) VALUES (?, ?, ?)', [
       ctx.request.id,
       i,
       vote,
     ]);
-    ctx.invocation.storage.set('next', i + 1);
+    ctx.invocation.storage.set('position', i + 1);
   }
   return ctx.db.query<{ choice: string; votes: number }>(
     'SELECT choice, count(*) AS votes FROM votes WHERE invocation = ? GROUP BY choice ORDER BY choice',

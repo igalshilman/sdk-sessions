@@ -94,7 +94,7 @@ const ledger = restate.sessionObject({
     },
     /** Waits for the signal `approval`, then commits what it carried. */
     approve: async (ctx: restate.SessionContext) => {
-      const approval = await ctx.invocation.signal<string>('approval').next(0);
+      const approval = await ctx.invocation.signal<string>('approval').readAt(0);
       await ctx.db.execute('INSERT INTO entries (body) VALUES (?)', [`approval:${approval}`]);
       return `${approval} on attempt ${ctx.request.attempt}`;
     },

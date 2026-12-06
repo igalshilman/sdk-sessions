@@ -25,7 +25,7 @@ const inbox = restate.sessionObject({
       const seen = (await storage.get<string[]>('seen')) ?? [];
       storage.set('seen', [...seen, `attempt ${ctx.request.attempt}`]);
       if (ctx.request.attempt === 1) throw new Error('once more');
-      if (ctx.request.attempt === 2) await ctx.invocation.signal('go').next(0);
+      if (ctx.request.attempt === 2) await ctx.invocation.signal('go').readAt(0);
       return seen;
     },
     /** Sets `a` and `b`, then clears `a`; attempt 1 notes what it then finds, and fails. */
@@ -46,15 +46,15 @@ const inbox = restate.sessionObject({
     takes: async (ctx: restate.SessionContext) => {
       await ctx.working(() => gate(`takes/${ctx.request.id}`));
       const items = ctx.invocation.signal<string>('item');
-      const first = await items.next(0);
-      const second = items.next(1);
+      const first = await items.readAt(0);
+      const second = items.readAt(1);
       reading.add(ctx.request.id);
       return [first, await second];
     },
     /** Reads `item` 0 and 1; attempt 1 stores what it read and fails. */
     rereads: async (ctx: restate.SessionContext) => {
       const items = ctx.invocation.signal<string>('item');
-      const read = [await items.next(0), await items.next(1)];
+      const read = [await items.readAt(0), await items.readAt(1)];
       if (ctx.request.attempt === 1) {
         ctx.invocation.storage.set('read', read);
         throw new Error('once more');
@@ -64,11 +64,11 @@ const inbox = restate.sessionObject({
     /** Acts on each `step` once by its position in storage; attempt 1 waits at a gate after acting on 1. */
     handles: async (ctx: restate.SessionContext, count: number) => {
       const steps = ctx.invocation.signal<string>('step');
-      for (let i = (await ctx.invocation.storage.get<number>('next')) ?? 0; i < count; i++) {
-        const step = await steps.next(i);
+      for (let i = (await ctx.invocation.storage.get<number>('position')) ?? 0; i < count; i++) {
+        const step = await steps.readAt(i);
         await ctx.db.execute('INSERT INTO acts VALUES (?, ?, ?)', [i, step, ctx.request.attempt]);
         if (ctx.request.attempt === 1 && i === 1) await ctx.working(() => gate(`handles/${ctx.request.id}`));
-        ctx.invocation.storage.set('next', i + 1);
+        ctx.invocation.storage.set('position', i + 1);
       }
       return ctx.db.query('SELECT idx, step, attempt FROM acts ORDER BY rowid');
     },

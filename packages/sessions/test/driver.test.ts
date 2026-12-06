@@ -151,7 +151,7 @@ it("[S-41][S-42] a handler's ctx.invocation over the driver: storage and signals
   const [next, order, none] = [storage.get<number>('next'), storage.get('order'), storage.get('none')];
   const keys = storage.keys();
   const approvals = invocation.signal<string>('approval');
-  const [first, empty, failed] = [0, 1, 2].map((i) => approvals.next(i));
+  const [first, empty, failed] = [0, 1, 2].map((i) => approvals.readAt(i));
   vm.answer('get next', { kind: 'success', bytes: Buffer.from('3') });
   vm.answer('get order', { kind: 'success', bytes: Buffer.from('{"sku":"a","qty":2}') });
   vm.answer('get none', { kind: 'void' });
@@ -168,7 +168,7 @@ it("[S-41][S-42] a handler's ctx.invocation over the driver: storage and signals
   expect(await empty).toBeUndefined();
   await expect(failed).rejects.toMatchObject({ name: 'TerminalError', code: 403, message: 'no' });
   // The receiver keeps nothing: the same index again is a read of its own.
-  void approvals.next(0);
+  void approvals.readAt(0);
   expect(vm.made).toEqual([
     'set next 3',
     'set order {"sku":"a","qty":2}',

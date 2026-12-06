@@ -164,7 +164,7 @@ interface SignalReceiver<T> {
    * `TerminalError` it carries. A wait on Restate, as a `ctx.rpc` is. The
    * receiver keeps no position: every call is a new read.
    */
-  next(index: number): Promise<T>;
+  readAt(index: number): Promise<T>;
 }
 
 /**
@@ -362,7 +362,7 @@ function invocationOf(host: AttemptHost): Invocation {
       keys: () => driverOf(host, 'ctx.invocation').stateKeys(),
     },
     signal: <T>(name: string) => ({
-      next: (index: number) =>
+      readAt: (index: number) =>
         quiet(
           driverOf(host, 'ctx.invocation')
             .signalRead(name, index)

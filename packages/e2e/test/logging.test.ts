@@ -194,7 +194,7 @@ const logged = restate.sessionObject({
     },
     /** Reads a signal the test sends, with no scope open: suspends, then answers. */
     readsSignal: async (ctx: restate.SessionContext) => {
-      const value = await ctx.invocation.signal<string>('go').next(0);
+      const value = await ctx.invocation.signal<string>('go').readAt(0);
       return `${value} on attempt ${ctx.request.attempt}`;
     },
     /** Waits on a gate the test holds on its first attempt, with no scope open; the process goes away meanwhile. */

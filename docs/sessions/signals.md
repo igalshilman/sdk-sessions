@@ -14,15 +14,15 @@ invocation and handle each once, keeping the position in that storage.
 async function collect(ctx: restate.SessionContext, voters: number) {
   const votes = ctx.invocation.signal<string>('vote');
   // The index of the first vote not counted yet, as an earlier attempt left it.
-  for (let i = (await ctx.invocation.storage.get<number>('next')) ?? 0; i < voters; i++) {
-    const vote = await votes.next(i);
+  for (let i = (await ctx.invocation.storage.get<number>('position')) ?? 0; i < voters; i++) {
+    const vote = await votes.readAt(i);
     // Keyed by the vote's index: an attempt that counts it again inserts nothing.
     await ctx.db.execute('INSERT OR IGNORE INTO votes (invocation, idx, choice) VALUES (?, ?, ?)', [
       ctx.request.id,
       i,
       vote,
     ]);
-    ctx.invocation.storage.set('next', i + 1);
+    ctx.invocation.storage.set('position', i + 1);
   }
   return ctx.db.query<{ choice: string; votes: number }>(
     'SELECT choice, count(*) AS votes FROM votes WHERE invocation = ? GROUP BY choice ORDER BY choice',
@@ -59,34 +59,34 @@ sequenceDiagram
     Note over R: vote 0 arrives before the handler reads it
     A1->>R: read vote 0
     R-->>A1: "pizza", at once
-    A1->>R: commit row 0, then store next = 1
+    A1->>R: commit row 0, then store position = 1
     A1->>R: read vote 1
     Note over A1,R: nothing written for the inactivity timeout
     R--xA1: shut down: the invocation suspends on the read
     Note over R: vote 1 arrives and wakes the invocation
     R->>A2: attempt 2 runs collect from its first line
-    A2->>R: get next: 1
+    A2->>R: get position: 1
     A2->>R: read vote 1
     R-->>A2: "sushi", at once
 ```
 
 - `ctx.invocation.signal(name)` reads the signals of that name the invocation received: one queue per name, in the
-  order they arrived, from 0, kept for as long as the invocation runs. `next(i)` is the signal at `i`, for every
+  order they arrived, from 0, kept for as long as the invocation runs. `readAt(i)` is the signal at `i`, for every
   attempt that asks, as often as it asks: reading consumes nothing.
-- `next(i)` waits for that signal, and is answered at once if it has arrived. It is a wait on Restate, as a call is:
+- `readAt(i)` waits for that signal, and is answered at once if it has arrived. It is a wait on Restate, as a call is:
   an attempt that waits past the inactivity timeout outside `ctx.working` and `ctx.stoppable` is shut down, the
   invocation suspends, and the signal starts the next attempt from the handler's first line
   ([long work](long-work.md#what-suspends)). A cancellation rejects it with a `CancelledError`
   ([cancellation](cancellation.md)).
 - The receiver keeps no position, and there is no listing of the signals received so far: an attempt cannot learn how
-  many have arrived without waiting for the next. A handler that handles each signal once keeps its own position, as
-  `collect` keeps `next` in `ctx.invocation.storage`.
+  many have arrived without a read that waits. A handler that handles each signal once keeps its own position, as
+  `collect` keeps `position` in `ctx.invocation.storage`.
 - Storing the position and committing the row are two writes. An attempt that ends between them (a crash, a SIGTERM)
   leaves the row without the position, and the next attempt handles that signal again: `collect` keys its row by the
   signal's index, so the second insert does nothing. Work that is a database write can keep its position in a table
   of its own instead, in the same transaction: then the two are one commit.
 - A payload is read as JSON, whatever the handler's `serde` option. A signal that carries nothing reads as
-  `undefined`; one that carries a failure rejects `next` with its `TerminalError`.
+  `undefined`; one that carries a failure rejects `readAt` with its `TerminalError`.
 
 ## The storage
 
