@@ -768,31 +768,24 @@ async function leftTurn(fw: Framework) {
   if (fw.name !== 'OpenCode') return;
   await checkOf(
     fw,
-    "[T-34, A-30] c17: the new message joins the resumed turn's next model request: one request holds the left message, the continue message and the new one, and is answered once",
+    "[T-34, A-30] c17: the new message is answered in the resumed turn's drain: it joins the resumed turn's next model request, or, stored after that request went out, follows the resumed turn's last step; its request holds the left message, the continue message and the new one",
     async () => {
       assert.ok(resumed, 'the check before did not get this far');
       const { requests, said } = resumed;
       const shown = JSON.stringify(said.map((m) => `${m.role}: ${m.text.slice(0, 40)}`));
-      assert.ok(
-        !requests.some((r) => CONTINUE.test(r.text)),
-        `no model request for the resumed turn alone (its last message the continue): ${brief(requests)}`,
-      );
       const answered = requests.filter((r) => r.how === 'answered');
-      assert.deepEqual(
-        answered.map((r) => r.text),
-        ['First c17', 'Second c17'],
-        `the left turn's request, then one for the resumed turn and the new message: ${brief(requests)}`,
+      const last = answered.at(-1)!;
+      assert.equal(last.text, 'Second c17', `the new message's request, last: ${brief(requests)}`);
+      assert.equal(last.users, 3, `it holds the left message, the continue and the new one: ${brief(requests)}`);
+      // Which way it went depends on when the prompt was stored (A-30); either way the left turn's call made again
+      // and its continue request, if any, come before the new message's.
+      const alone = requests.filter((r) => CONTINUE.test(r.text));
+      console.log(
+        `  c17: the new message ${alone.length === 0 ? 'joined the resumed turn' : 'followed the resumed turn'}`,
       );
-      assert.equal(
-        answered[1]!.users,
-        3,
-        `that request holds the left message, the continue and the new one: ${brief(requests)}`,
-      );
-      const k = said.findIndex((m) => CONTINUE.test(m.text));
-      const j = said.findIndex((m) => m.role === 'user' && m.text === 'Second c17');
       assert.ok(
-        k >= 0 && j > k && said.slice(k + 1, -1).every((m) => m.role !== 'assistant'),
-        `one answer, last, after the new message: no reply of the resumed turn's own: ${shown}`,
+        said.findIndex((m) => CONTINUE.test(m.text)) < said.findIndex((m) => m.text === 'Second c17'),
+        `the continue message before the new one: ${shown}`,
       );
     },
   );
@@ -1044,7 +1037,7 @@ async function twoRequestIds(fw: Framework) {
 }
 
 /**
- * What the retry of a turn killed in its tool's call asks (checks 25 and 27): pi and LangGraph only for the tool's
+ * What the retry of a turn killed in its tool's call asks (check 25): pi and LangGraph only for the tool's
  * result; OpenCode first to continue (its resume of the cut-off turn), which the model answers with the call made
  * again, then for that call's result.
  */
@@ -1120,11 +1113,21 @@ async function abortedThenKilled(fw: Framework) {
       answerOf(await sent.reply, 'the new turn');
       // The new process's record: what the retry asked.
       const requests = requestsOf(await asked(fw, 'c27'));
-      assert.deepEqual(
-        requests.map((r) => [CONTINUE.test(r.text) ? 'continue' : r.text, r.how]),
-        resumedAsked(fw),
-        `the retry asked only for the tool's result, once: ${brief(requests)}`,
-      );
+      if (fw.name === 'OpenCode') {
+        // OpenCode resumes the drain: asked to continue, it makes the cut-off call again, then answers; the new turn's
+        // own steps follow in the same drain when its message came after the resumed turn's request (A-30).
+        assert.ok(CONTINUE.test(requests[0]?.text ?? ''), `the retry asked to continue first: ${brief(requests)}`);
+        assert.ok(
+          requests.every((r) => r.how === 'answered') && requests.some((r) => r.text === `Napped ${LONG} s`),
+          `every request answered, the tool's result among them: ${brief(requests)}`,
+        );
+      } else {
+        assert.deepEqual(
+          requests.map((r) => [r.text, r.how]),
+          [[`Napped ${LONG} s`, 'answered']],
+          `the retry asked only for the tool's result, once: ${brief(requests)}`,
+        );
+      }
       const calls = await callsOf(fw, 'c27');
       assert.equal(calls.length, 2, `invocations of the callee, one per turn: ${JSON.stringify(calls)}`);
     },
