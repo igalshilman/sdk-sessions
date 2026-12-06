@@ -28,22 +28,16 @@ const CREATE_WRITES = `CREATE TABLE IF NOT EXISTS langgraph_writes (
   channel TEXT NOT NULL, type TEXT, value BLOB,
   PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id, task_id, idx))`;
 
-const SELECT_TUPLE = `SELECT thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata,
-  (SELECT json_group_array(json_object('task_id', pw.task_id, 'channel', pw.channel, 'type', pw.type,
-    'value', CAST(pw.value AS TEXT), 'task_path', pw.task_path, 'idx', pw.idx))
-   FROM langgraph_writes AS pw
-   WHERE pw.thread_id = langgraph_checkpoints.thread_id
-     AND pw.checkpoint_ns = langgraph_checkpoints.checkpoint_ns
-     AND pw.checkpoint_id = langgraph_checkpoints.checkpoint_id) AS pending_writes
-FROM langgraph_checkpoints`;
+const SELECT_CHECKPOINT =
+  'SELECT thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata FROM langgraph_checkpoints';
 
-interface PendingWriteColumn {
+interface WriteRow {
   task_id: string;
+  task_path: string;
+  idx: number;
   channel: string;
   type: string | null;
-  value: string | null;
-  task_path: string | null;
-  idx: number | null;
+  value: Uint8Array | null;
 }
 
 interface CheckpointRow {
@@ -54,15 +48,18 @@ interface CheckpointRow {
   type: string | null;
   checkpoint: Uint8Array;
   metadata: Uint8Array;
-  pending_writes: string;
 }
 
+/** Zero-copy view so a Node Buffer from SQLite comes back from `loadsTyped('bytes', …)` as a plain `Uint8Array`. */
+const asBytes = (value: Uint8Array | null) =>
+  value ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : new Uint8Array();
+
 /** Sort pending writes in JS so order matches live execution regardless of SQL collation. */
-const sortWrites = (columns: PendingWriteColumn[]) =>
-  columns
-    .map((column) => ({ key: writesSortKey(column.task_path ?? '', column.task_id, column.idx ?? 0), column }))
+const sortWrites = (rows: WriteRow[]) =>
+  rows
+    .map((row) => ({ key: writesSortKey(row.task_path, row.task_id, row.idx), row }))
     .toSorted((a, b) => compareWritesSortKeys(a.key, b.key))
-    .map(({ column }) => column);
+    .map(({ row }) => row);
 
 /** LangGraph checkpointer backed by a session object's SQL database (`ctx.db`). */
 export class SqlCheckpointSaver extends BaseCheckpointSaver {
@@ -114,27 +111,29 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
   }
 
   async #toTuple(row: CheckpointRow, givenConfig?: RunnableConfig): Promise<CheckpointTuple> {
-    const writes = sortWrites(JSON.parse(row.pending_writes) as PendingWriteColumn[]);
+    const writes = await this.#db.query<WriteRow>(
+      `SELECT task_id, task_path, idx, channel, type, value FROM langgraph_writes
+       WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id = ?`,
+      [row.thread_id, row.checkpoint_ns, row.checkpoint_id],
+    );
     const pendingWrites = await Promise.all(
-      writes.map(async (w): Promise<CheckpointPendingWrite> => [
+      sortWrites(writes).map(async (w): Promise<CheckpointPendingWrite> => [
         w.task_id,
         w.channel,
-        await this.serde.loadsTyped(w.type ?? 'json', w.value ?? ''),
+        await this.serde.loadsTyped(w.type ?? 'json', asBytes(w.value)),
       ]),
     );
     const checkpoint = (await this.serde.loadsTyped(row.type ?? 'json', row.checkpoint)) as Checkpoint;
     if (checkpoint.v < 4 && row.parent_checkpoint_id !== null) {
-      const sendsRow = await this.#db.get<{ pending_sends: string }>(
-        `SELECT json_group_array(json_object('type', ps.type, 'value', CAST(ps.value AS TEXT))) AS pending_sends
-         FROM langgraph_writes AS ps
-         WHERE ps.thread_id = ? AND ps.checkpoint_id = ? AND ps.channel = '${TASKS}'
-         ORDER BY ps.idx`,
+      const sends = await this.#db.query<{ type: string | null; value: Uint8Array | null }>(
+        `SELECT type, value FROM langgraph_writes
+         WHERE thread_id = ? AND checkpoint_id = ? AND channel = '${TASKS}'
+         ORDER BY task_id, idx`,
         [row.thread_id, row.parent_checkpoint_id],
       );
-      const sends = JSON.parse(sendsRow?.pending_sends ?? '[]') as { type: string; value: string }[];
       checkpoint.channel_values ??= {};
       checkpoint.channel_values[TASKS] = await Promise.all(
-        sends.map(({ type, value }) => this.serde.loadsTyped(type, value)),
+        sends.map(({ type, value }) => this.serde.loadsTyped(type ?? 'json', asBytes(value))),
       );
       const versions = Object.values(checkpoint.channel_versions);
       checkpoint.channel_versions[TASKS] =
@@ -165,7 +164,7 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
     const args: SqlValue[] = [thread_id as string, checkpoint_ns as string];
     if (checkpoint_id) args.push(checkpoint_id as string);
     const row = await this.#db.get<CheckpointRow>(
-      `${SELECT_TUPLE} WHERE thread_id = ? AND checkpoint_ns = ? ${checkpoint_id ? 'AND checkpoint_id = ?' : 'ORDER BY checkpoint_id DESC LIMIT 1'}`,
+      `${SELECT_CHECKPOINT} WHERE thread_id = ? AND checkpoint_ns = ? ${checkpoint_id ? 'AND checkpoint_id = ?' : 'ORDER BY checkpoint_id DESC LIMIT 1'}`,
       args,
     );
     return row === undefined ? undefined : this.#toTuple(row, checkpoint_id ? config : undefined);
@@ -198,7 +197,7 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
       where.push('jsonb(CAST(metadata AS TEXT))->? = ?');
       args.push(`$.${key}`, JSON.stringify(value));
     }
-    let sql = SELECT_TUPLE;
+    let sql = SELECT_CHECKPOINT;
     if (where.length > 0) sql += ` WHERE ${where.join(' AND ')}`;
     sql += ' ORDER BY checkpoint_id DESC';
     if (limit !== undefined) sql += ` LIMIT ${Number.parseInt(String(limit), 10)}`;
