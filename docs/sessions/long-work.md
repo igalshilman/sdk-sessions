@@ -118,7 +118,7 @@ sequenceDiagram
 - A paused `ctx.stoppable` still gets the signal at a cancellation.
 - Keep twice the heartbeat interval below Restate's inactivity timeout. A deployment that shortens the timeout
   (`RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT`) must shorten `RESTATE_SESSIONS_HEARTBEAT` too.
-- The pi integration of `@restatedev/agents` opens its own scopes for model requests and tools
+- The integrations of `@restatedev/agents` open their own scopes for model requests and tools
   ([tools](../agents/tools.md#waiting-on-another-service)).
 - A scope opened _pinned_ (`openScope(ctx, { pinned: true })`, from `@restatedev/sessions/internal`) is never paused:
   for an integration whose framework cannot pick up a suspended call.

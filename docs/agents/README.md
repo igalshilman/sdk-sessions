@@ -1,10 +1,11 @@
 # Agents on session objects
 
-`@restatedev/agents` runs pi on session objects, with its storage in the key's
-database. This page shows the layers a turn passes through and who owns
-each, so you can tell where a behaviour comes from and which part to use.
+`@restatedev/agents` runs two agent frameworks on session objects, pi and
+LangGraph, each with its storage in the key's database. This page shows the
+layers a turn passes through and who owns each, so you can tell where a
+behaviour comes from and which part to use.
 
-A turn, from the [pi](pi.md) page:
+A turn in each, from the [pi](pi.md) and [LangGraph](langgraph.md) pages:
 
 <!-- from: packages/examples/docs/pi-teller.ts#chat -->
 
@@ -12,13 +13,19 @@ A turn, from the [pi](pi.md) page:
 chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
 ```
 
+<!-- from: packages/examples/docs/langgraph-teller.ts#chat -->
+
+```ts
+chat: (ctx, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
+```
+
 ## The layers
 
 ```mermaid
 flowchart TD
     H["your handler<br/>chat, history"]
-    F["the factory<br/>withPi"]
-    W["the framework<br/>pi-durable"]
+    F["the factory<br/>withPi, withLangGraph"]
+    W["the framework<br/>pi-durable, LangGraph"]
     P["the pieces<br/>storage adapters, keep-alive wrappers, stop glue"]
     S["@restatedev/sessions<br/>ctx.db, ctx.request.id, ctx.stoppable, ctx.suspendable"]
     R["Restate<br/>one handler per key, retries, suspension, cancellation"]
@@ -29,7 +36,8 @@ flowchart TD
 a turn is asked, which tools the agent has, and what the caller gets back.
 It calls the factory's function with its `ctx` and a closure.
 
-**The factory** (`withPi`, from `@restatedev/agents/pi`) is configured once, at module scope. For each invocation
+**The factory** (`withPi` from `@restatedev/agents/pi`, `withLangGraph` from
+`@restatedev/agents/langgraph`) is configured once, at module scope. For each invocation
 it opens the framework on the key's database, hands the closure `ask` (one
 turn, named by a request id, by default `ctx.request.id`), `messages()` (the history), a place for
 tools and the framework's own object, and closes what it opened when the
@@ -63,7 +71,7 @@ deduplicates calls by idempotency key.
 - **No agent of its own.** The agent is the framework's: its loop, its tools,
   its model providers.
 - **No shared message format.** `messages()` returns the framework's own
-  messages: pi's `Message`.
+  messages: pi's `Message`, LangChain's `BaseMessage`.
 - **No steering.** A turn cannot be given a message while it runs: one turn
   per invocation, and a second message to the key waits until the first turn
   has ended. A turn can be cancelled.
@@ -72,22 +80,25 @@ deduplicates calls by idempotency key.
 
 Use the factory. It is one turn of one conversation per key, with the
 crash, retry and cancellation handling of [turns](turns.md) done for you,
-and the framework's own object (pi's Harness) for more. Use the pieces when
+and the framework's own object (pi's Harness, LangGraph's app and config)
+for more. Use the pieces when
 you open the framework yourself, for something the factory does not do; then
 the request id, the keep-alive and the stop handling are yours to wire, as
-the [package README](../../packages/agents/README.md) describes.
+the [package README](../../packages/agents/README.md) describes for each
+framework.
 
 ## Pages
 
-- [pi](pi.md): install, configure, a turn, history, tools, options.
-- [Turns](turns.md): what a turn is, and how it ends.
+- [pi](pi.md), [LangGraph](langgraph.md): install, configure, a turn,
+  history, tools, options.
+- [Turns](turns.md): what a turn is, how it ends, and where the two differ.
 - [Tools](tools.md): the idempotency key, long work, waiting on a service,
   stopping.
 - [Limits](limits.md): known limits, and what to do about each today.
 
 ## Exactly
 
-- [T-1 to T-9](../semantics.md#the-factory): what a factory
-  does.
+- [T-1 to T-9](../semantics.md#the-factory): what the two factories
+  share.
 - [A-32](../semantics.md#authors-and-model-providers): what the package
   assumes of you.

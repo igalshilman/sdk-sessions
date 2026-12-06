@@ -1,22 +1,23 @@
 // The turns of turns.ts with a real model, for what a scripted model cannot
-// show: that a provider accepts the histories pi leaves behind, a cut-off tool
-// call's above all. Not in CI: it needs OPENAI_API_KEY, and
+// show: that a provider accepts the histories the integrations leave behind,
+// a cut-off tool call's above all. Not in CI: it needs OPENAI_API_KEY, and
 // without it says so and exits 0. The key reaches the service processes
 // through their environment only; nothing here prints, logs or writes it or
 // the environment, and the run ends by checking that no service's log holds it.
 //
 //   OPENAI_API_KEY=… pnpm --filter e2e real-model
 //
-// A session object with pi, wired to the provider as its example in
-// packages/examples/basic is (the same model id and options), with one tool,
+// A session object per integration, wired to the provider as its example in
+// packages/examples/basic is (the same model ids and options), with one tool,
 // `nap`, which calls a slow callee (NAP_SECONDS) with the example's
-// idempotency key, in `ctx.suspendable`, and a `history` handler. It runs in
-// a process of its own (`node real-model.ts serve pi`), which a check kills. Restate keeps its default inactivity timeout
+// idempotency key, in `ctx.suspendable`, and a `history` handler (a view for
+// LangGraph). Each runs in a process of its own (`node real-model.ts serve
+// <name>`), which a check kills. Restate keeps its default inactivity timeout
 // (a minute) and the services their default heartbeat, so the ten-second call
 // never suspends: a cancellation during it reaches the callee (C-6), which is
 // what check 4 needs.
 //
-// Checks:
+// Checks, per integration, side by side:
 //   1. a turn that uses the tool is answered; the callee ran once;
 //   2. a follow-up is answered and refers to the first; the history reads both;
 //   3. cancelled while the model writes a long answer: ends cancelled; a
@@ -38,7 +39,13 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
+import { tool } from '@langchain/core/tools';
+import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
+import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
+import { ChatOpenAI } from '@langchain/openai';
+import { z } from 'zod';
 import { withPi } from '@restatedev/agents/pi';
+import { withLangGraph } from '@restatedev/agents/langgraph';
 import { spawnServer } from './restate-server.ts';
 import {
   ADMIN,
@@ -124,8 +131,42 @@ const realPi = restate.sessionObject({
   },
 });
 
+// LangGraph, wired as examples/basic/langgraph.ts.
+const langGraphNapper = napperOf('RealLangGraphNap');
+const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
+const langgraph = withLangGraph({
+  app: (ctx, checkpointer) => {
+    const nap = tool(
+      async (_input, { toolCall }) => {
+        if (!toolCall?.id) throw new Error('a tool call without an id');
+        const idempotencyKey = `${ctx.key}:${toolCall.id}`;
+        return ctx.suspendable(() => ctx.rpc(langGraphNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS));
+      },
+      { name: 'nap', description: NAP, schema: z.object({}) },
+    );
+    const tools = [nap];
+    return new StateGraph(MessagesAnnotation)
+      .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
+      .addNode('tools', new ToolNode(tools))
+      .addEdge('__start__', 'model')
+      .addConditionalEdges('model', toolsCondition)
+      .addEdge('tools', 'model')
+      .compile({ checkpointer });
+  },
+});
+const realLangGraph = restate.sessionObject({
+  name: 'RealLangGraph',
+  handlers: {
+    chat: (ctx, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
+  },
+  views: {
+    history: (ctx) =>
+      langgraph(ctx, async ({ messages }) => (await messages()).map((m) => ({ role: m.getType(), text: m.text }))),
+  },
+});
+
 interface Framework {
-  name: 'pi';
+  name: 'pi' | 'LangGraph';
   service: string;
   napper: string;
   port: number;
@@ -135,6 +176,13 @@ interface Framework {
 
 const frameworks: Framework[] = [
   { name: 'pi', service: 'RealPi', napper: 'RealPiNap', port: 9188, services: [realPi, piNapper] },
+  {
+    name: 'LangGraph',
+    service: 'RealLangGraph',
+    napper: 'RealLangGraphNap',
+    port: 9189,
+    services: [realLangGraph, langGraphNapper],
+  },
 ];
 
 /** A turn's answer: a non-empty text. */
@@ -238,7 +286,7 @@ async function run() {
   const checks = async (fw: Framework) => {
     const name = (label: string) => labelled(fw.name, label);
     let first = false;
-    await check(name('[T-2, T-11] a turn that uses the tool is answered; the callee ran once'), async () => {
+    await check(name('[T-2, T-11, T-21] a turn that uses the tool is answered; the callee ran once'), async () => {
       await ask(fw, 'r1', NAP_ASK);
       const ran = await calls(fw, 'r1');
       assert.equal(ran.length, 1, `invocations of the callee: ${JSON.stringify(ran)}`);
@@ -259,7 +307,7 @@ async function run() {
       },
     );
     await check(
-      name('[C-1, C-10] cancelled while the model writes a long answer: ends cancelled; a follow-up is answered'),
+      name('[C-1, C-2, C-10] cancelled while the model writes a long answer: ends cancelled; a follow-up is answered'),
       async () => {
         const sent = await send(
           fw,
@@ -275,7 +323,7 @@ async function run() {
     );
     await check(
       name(
-        "[C-6, C-10, A-26] cancelled while the tool's call is in flight: ends cancelled, the callee cancelled; a follow-up is answered",
+        "[C-6, C-10, T-26, A-26] cancelled while the tool's call is in flight: ends cancelled, the callee cancelled; a follow-up is answered",
       ),
       async () => {
         const sent = await send(fw, 'r4', NAP_ASK);
@@ -287,7 +335,9 @@ async function run() {
       },
     );
     await check(
-      name("[T-12, T-14] the service killed while the tool's call is in flight, started again: the turn is answered"),
+      name(
+        "[T-12, T-14, T-23] the service killed while the tool's call is in flight, started again: the turn is answered",
+      ),
       async () => {
         const sent = await send(fw, 'r5', NAP_ASK);
         await calling(fw, 'r5');

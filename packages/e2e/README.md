@@ -25,8 +25,8 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   (restart, suspension, a SIGTERM, a call answered to the next attempt,
   signals, invocation state, spans and the commits under them, malformed ids,
   a refused send, what the package logs), a saga's compensation,
-  transactions under a cancellation, the spans of a pi turn, a pi tool that
-  waits for a person's decision, and the endpoint (discovery, a path prefix,
+  transactions under a cancellation, the spans of a pi turn and of a
+  LangGraph turn, a pi tool that waits for a person's decision, and the endpoint (discovery, a path prefix,
   415, request signatures). The image is
   `RESTATE_IMAGE`, by default `ghcr.io/restatedev/restate:session-objects-protocol`
   (pulled if missing), which the runtime's "Build Docker image" workflow
@@ -60,16 +60,17 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   and outside it the attempt is shut down
   (`pnpm --filter e2e explicit-recovery`).
 - [`turns.ts`](turns.ts): the turn semantics of
-  [`docs/semantics.md`](../../docs/semantics.md) for pi, each check naming
+  [`docs/semantics.md`](../../docs/semantics.md) for pi and LangGraph side by side, each check naming
   the rule ids it shows: model requests, a tool's work and a tool's calls kept
   alive past the inactivity timeout, a call in `ctx.suspendable` suspending
   and woken by its result, cancellations during a request,
   a call, a tool's work and a suspension, with the history after each, Restate
   and the service processes killed mid-turn, queued messages, history reads
   beside a turn, a turn left by a killed invocation, and a model that fails
-  (`pnpm --filter e2e turns`, about a minute and a half). The service is pi's
-  slow test service (`packages/agents/test/slow.ts`), with a scripted model, in a
-  process of its own on port 9185. The
+  (`pnpm --filter e2e turns`, about two minutes). The services are the
+  integrations' slow test services (`packages/agents/test/slow.ts`,
+  `slow-langgraph.ts`), with scripted models, each in a process of its own,
+  on ports 9185 and 9186. The
   server's inactivity timeout is 3 seconds and the services' heartbeat 750 ms
   (`RESTATE_SESSIONS_HEARTBEAT`), in place of a minute and 20 seconds, so that
   "longer than the inactivity timeout" is 6 seconds; the file's header says
@@ -81,10 +82,10 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   specification is generated from them (`packages/agents/test/semantics.test.ts`).
 - [`real-model.ts`](real-model.ts): the same shape with a real model (OpenAI,
   as the example in `packages/examples/basic` is wired), not in CI: a session
-  object with pi and a tool that calls a slow callee, the turns,
+  object per integration with a tool that calls a slow callee, the turns,
   cancellations and a crash whose histories a provider must accept
   (`OPENAI_API_KEY=… pnpm --filter e2e real-model`; without the key it says so
-  and exits 0). Its service runs on port 9188, with Restate's default
+  and exits 0). Its services run on ports 9188 and 9189, with Restate's default
   inactivity timeout and heartbeat.
 - [`leak.ts`](leak.ts): an attempt's VM is freed once the attempt ends,
   without a Restate server: the test drives the VM in its own process
@@ -104,7 +105,9 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
 - [`packaging.ts`](packaging.ts): the packages as a user installs them,
   without a Restate server: packed, linted (publint, Are the Types Wrong?),
   and installed with npm into a project with pi, whose integration loads and
-  type-checks in a session object; then the tutorial, copied out of the tree
+  type-checks in a session object, while the LangGraph entry names the
+  package it lacks; then LangGraph's packages, after which `withLangGraph`
+  loads and type-checks too; then the tutorial, copied out of the tree
   and installed with npm from the same tarballs: its lessons type-check, and
   lesson 1 answers discovery (`pnpm --filter e2e packaging`).
 

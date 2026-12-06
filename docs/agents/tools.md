@@ -3,14 +3,19 @@
 This page shows how to write a tool for an agent on a session object: one
 that calls another service exactly once across retries, one that works for a
 long time, one that waits and lets the invocation suspend, one that waits for
-a person's decision, and one that stops when the turn is cancelled, in pi.
+a person's decision, and one that stops when the turn is cancelled. The same
+tool is shown in pi and LangGraph, and a table says where they differ.
 
 ## Calling another service
 
 A retried attempt runs from its first line, so a tool call can run again.
-Give the call an idempotency key built from `ctx.request.id` and the tool
-call's id: the request id is the same on every attempt, and the call id tells
-two calls of one turn apart. A call made again with the same key reaches the
+Give the call an idempotency key built from the tool call's id, which tells
+two calls apart, and from something every run of that call shares. In pi
+that is `ctx.request.id`, the same on every attempt. In LangGraph it is the
+session's key, `ctx.key`: LangGraph resumes a run another invocation left (an
+`ask` under the same request id, in a new invocation), so the invocation id
+can differ between the runs of one call while its call id does not; pi aborts
+such a run instead of resuming it (T-16), so its key keeps the invocation id. A call made again with the same key reaches the
 same invocation and gets its result
 ([calls and sends](../sessions/calls-and-sends.md#on-a-retry)), but for a
 workflow's `run` ([below](#waiting-for-a-person)).
@@ -63,6 +68,28 @@ const transfer = (ctx: restate.SessionContext) =>
   });
 ```
 
+LangGraph: the call id is `toolCall.id`; a retry runs the tool call again
+under that id.
+
+<!-- from: packages/examples/docs/langgraph-teller.ts#tool -->
+
+```ts
+const transfer = (ctx: restate.SessionContext) =>
+  tool(
+    async (move, { toolCall }) => {
+      if (!toolCall?.id) throw new Error('a tool call without an id');
+      // The session's key and the call id: the same in every invocation that runs or resumes this call.
+      const idempotencyKey = `${ctx.key}:${toolCall.id}`;
+      return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+    },
+    {
+      name: 'transfer',
+      description: 'Move an amount of money from one account to another.',
+      schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
+    },
+  );
+```
+
 ## Long work
 
 A tool that works for minutes needs nothing written: every tool runs inside a
@@ -70,12 +97,12 @@ stoppable scope the integration opens, which keeps the attempt alive
 ([long work](../sessions/long-work.md#what-keeps-an-attempt-alive)). Hand the
 framework's signal to the work, so a cancellation stops it:
 
+The model picks the URL, so these tools fetch only from the hosts they name
+(`HOSTS`, beside them in the file).
+
 <!-- from: packages/examples/docs/tools-work.ts#pi -->
 
 ```ts
-// The model picks the URL: the tool fetches only from the hosts it names.
-const HOSTS = new Set(['docs.restate.dev', 'en.wikipedia.org']);
-
 const piReadPage = defineTool({
   name: 'read_page',
   description: 'Read a web page.',
@@ -92,6 +119,26 @@ const piReadPage = defineTool({
 });
 ```
 
+<!-- from: packages/examples/docs/tools-work.ts#langgraph -->
+
+```ts
+const langGraphReadPage = tool(
+  async ({ url }, { signal }) => {
+    const target = URL.parse(url);
+    if (target?.protocol !== 'https:' || !HOSTS.has(target.hostname)) {
+      return `Only https pages of ${[...HOSTS].join(', ')}.`;
+    }
+    const page = await fetch(target, { signal, redirect: 'error' });
+    return (await page.text()).slice(0, LIMIT);
+  },
+  { name: 'read_page', description: 'Read a web page.', schema: z.object({ url: z.string() }) },
+);
+```
+
+In LangGraph the scope is opened by the run's callbacks, so it covers a tool
+run by `ToolNode`, `createReactAgent` or a node's `invoke`, not a tool's
+function called directly.
+
 ## Waiting on another service
 
 A tool whose call to another service takes long holds the process while it
@@ -106,6 +153,9 @@ waiting), the invocation suspends on the call, holding no process
 - the model is not asked again for the reply that called the tool;
 - what the tool did before its `ctx.suspendable` is done again.
 
+In LangGraph this works for a tool made with LangChain's `tool`; in a tool
+whose own `_call` runs the function, `ctx.suspendable` pauses nothing.
+
 A cancellation of a suspended invocation ends the turn, but the call it was
 suspended on is not cancelled and runs to its end ([limits](limits.md)).
 
@@ -114,7 +164,7 @@ suspended on is not cancelled and runs to its end ([limits](limits.md)).
 A tool that waits for a person's decision is a tool waiting on another
 service: the decision is a workflow's durable promise, which the person
 resolves with `decide`, and the tool awaits a shared handler that waits for
-it. Each approval is one workflow, keyed by the tool call:
+it. Each approval is one workflow, keyed by the tool call (shown in pi):
 
 <!-- from: packages/examples/docs/tools-approval.ts#approvals -->
 
@@ -165,11 +215,15 @@ as the tool's result in place of the decision.
 
 ## Stopping
 
-A cancellation aborts the signal pi hands the tool, `context.abortSignal`,
-its third argument. A tool that ignores it runs to its end, kept alive; then
-the turn ends cancelled. A tool need not pass the signal to its `ctx.rpc`
-calls: a cancellation rejects and cancels the pending ones
+A cancellation aborts the signal the framework hands the tool. A tool need
+not pass the signal to its `ctx.rpc` calls: a cancellation rejects and
+cancels the pending ones
 ([cancellation](../sessions/cancellation.md#how-a-cancellation-reaches-the-handler)).
+
+| Framework | The signal                                        | A tool that ignores it                                     |
+| --------- | ------------------------------------------------- | ---------------------------------------------------------- |
+| pi        | `context.abortSignal`, the third argument         | Runs to its end, kept alive; then the turn ends cancelled. |
+| LangGraph | `signal` of the second argument (`config.signal`) | The turn ends at once; the tool runs on in the process.    |
 
 ## A tool that throws
 
@@ -179,22 +233,33 @@ message as its text, and answers. A `TerminalError` is no exception: it does
 not end the turn or the invocation, and Restate never sees it. A tool may
 also return a result with `isError: true` and the text it chooses.
 
-In short:
+LangGraph's `ToolNode` answers a tool that throws with a `ToolMessage` of
+status `error` whose text is the error's message and a request to fix the
+mistake, and the run goes on, as LangGraph does on any host (its
+`handleToolErrors` option, on by default). The tool's span ends with the
+error.
 
-- the call id is `callId`, of the second argument;
-- the tool gets its `ctx` from `tools: (ctx) => [...]`;
-- each tool call is kept alive, and `ctx.suspendable` in it suspends;
-- a call cut off by a crash runs again under the same id (`replay: 'safe'`);
-  otherwise it is answered "interrupted";
-- a throw, a `TerminalError` included, is an error result the model sees.
+## Where the two differ
+
+|                           | pi                                                                       | LangGraph                                         |
+| ------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------- |
+| The call id               | `callId` of the second argument                                          | `toolCall.id` of the second argument              |
+| The tool's `ctx`          | `tools: (ctx) => [...]`                                                  | built in `app: (ctx, checkpointer) => ...`        |
+| Kept alive                | each tool call                                                           | each tool run through LangChain's runnables       |
+| `ctx.suspendable`         | suspends                                                                 | suspends, in a tool made with `tool`              |
+| A call cut off by a crash | runs again, same id (`replay: 'safe'`); otherwise answered "interrupted" | runs again, same id, unless its result was stored |
+| A tool that throws        | an error result the model sees, a `TerminalError` included               | `ToolNode`'s error message the model sees         |
+| Its span                  | `tool <name>`, what the tool does nested under it                        | `tool <name>`, what the tool does beside it       |
 
 ## Exactly
 
-- [U-1, U-2, U-3, U-7](../semantics.md#5-suspension-in-a-turn): what keeps a turn
+- [U-1 to U-5, U-7](../semantics.md#5-suspension-in-a-turn): what keeps a turn
   alive and when it suspends.
-- [C-4, C-6, C-7](../semantics.md#4-cancellation-of-a-turn): a tool
+- [C-4, C-5, C-6, C-7](../semantics.md#4-cancellation-of-a-turn): a tool
   cancelled.
-- [T-14, T-17](../semantics.md#pi): a tool call cut off by a crash.
+- [T-14, T-17](../semantics.md#pi), [T-23](../semantics.md#langgraph): a tool
+  call cut off by a crash.
+- [T-39, T-40](../semantics.md#3-turn): a tool call's span.
 - [A-47](../semantics.md#pi-earendil-workspi-durable-read-at-170-peerdependencies-allows-170): a tool that throws.
 - [A-32](../semantics.md#authors-and-model-providers): the idempotency key is
   the author's.

@@ -18,6 +18,7 @@ const MANIFEST = JSON.parse(readFileSync(resolve(PACKAGE, 'package.json'), 'utf8
 /** Each entry, and the packages of its framework. */
 const FRAMEWORKS: Record<string, RegExp> = {
   pi: /^@earendil-works\//,
+  langgraph: /^@langchain\//,
 };
 
 /** What any entry may import beside its framework's packages. */

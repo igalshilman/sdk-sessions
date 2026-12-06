@@ -20,8 +20,8 @@ it, one of each for every key (`alice`, `bob`, …).
 This repository has two libraries:
 
 - **[`@restatedev/sessions`](packages/sessions/README.md)**: the Restate TypeScript SDK plus `restate.sessionObject`.
-- **[`@restatedev/agents`](packages/agents/README.md)**: the pi agent framework on a session object. pi keeps its
-  storage in the key's database; each turn survives a crash and stops on cancellation.
+- **[`@restatedev/agents`](packages/agents/README.md)**: agent frameworks on a session object, pi and LangGraph. The
+  framework keeps its storage in the key's database; each turn survives a crash and stops on cancellation.
 
 Session objects run on Restate's explicit recovery protocol, so they need the
 `ghcr.io/restatedev/restate:session-objects-protocol` image with
@@ -125,6 +125,32 @@ const pi = withPi({
 chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
 ```
 
+## LangGraph on a session object
+
+`withLangGraph` of `@restatedev/agents/langgraph` is in this repository's `main`, and comes to npm with the next
+release; until then, [install](docs/agents/langgraph.md#install) packs it from a checkout. It is configured once, with
+the app it builds for each invocation on the checkpointer it is given; a handler of yours then runs a turn of the
+thread per invocation, and a view reads it ([`basic/langgraph.ts`](packages/examples/basic/langgraph.ts)):
+
+```ts
+const langgraph = withLangGraph({
+  app: (ctx, checkpointer) => {
+    const tools = [transfer(ctx)];
+    return new StateGraph(MessagesAnnotation)
+      .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
+      .addNode('tools', new ToolNode(tools))
+      .addEdge('__start__', 'model')
+      .addConditionalEdges('model', toolsCondition)
+      .addEdge('tools', 'model')
+      .compile({ checkpointer });
+  },
+});
+
+chat: (ctx, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
+history: (ctx) =>
+  langgraph(ctx, async ({ messages }) => (await messages()).map((m) => ({ role: m.getType(), text: m.text }))),
+```
+
 ## Documentation
 
 - [`docs/README.md`](docs/README.md): a map of the documentation, organized by question.
@@ -135,8 +161,9 @@ chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
   [calls and sends](docs/sessions/calls-and-sends.md), [long work](docs/sessions/long-work.md),
   [cancellation](docs/sessions/cancellation.md), [views](docs/sessions/views.md),
   [operations](docs/sessions/operations.md), [testing](docs/sessions/testing.md).
-- pi: [overview](docs/agents/README.md), [`withPi`](docs/agents/pi.md), [turns](docs/agents/turns.md),
-  [tools](docs/agents/tools.md), [limits](docs/agents/limits.md).
+- Agents: [overview](docs/agents/README.md), [`withPi`](docs/agents/pi.md),
+  [`withLangGraph`](docs/agents/langgraph.md), [turns](docs/agents/turns.md), [tools](docs/agents/tools.md),
+  [limits](docs/agents/limits.md).
 - [The specification](docs/semantics.md): every rule for handlers, views, and turns, with the tests that cover them.
 - Package references: [`@restatedev/sessions`](packages/sessions/README.md), its
   [storage addon](packages/sessions/native/README.md), and [`@restatedev/agents`](packages/agents/README.md), plus
