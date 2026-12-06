@@ -90,8 +90,8 @@ sequenceDiagram
 
 ## The storage
 
-- `get(key)` answers `null` for a key never set or cleared; `set(key, value)` and `clear(key)` return nothing, and
-  Restate applies them in the order the attempt made its actions. Values are read and written with the handler's
+- `get(key)` answers `null` for a key never set; `set(key, value)` returns nothing, and Restate applies it in the
+  order the attempt made its actions. Values are read and written with the handler's
   `serde` option.
 - Every attempt of the invocation finds it. Another invocation, of the same key or not, does not, and it ends with the
   invocation. It is not part of the key's database.

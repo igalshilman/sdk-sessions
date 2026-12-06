@@ -138,16 +138,14 @@ export interface SessionContext {
   readonly invocation: Invocation;
 }
 
-interface Invocation {
+export interface Invocation {
   /**
    * Every attempt of the invocation finds it, no other invocation does, and
-   * it ends with the invocation. `get` is `null` for a key never set or
-   * cleared.
+   * it ends with the invocation. `get` is `null` for a key never set.
    */
   readonly storage: {
     get<T>(key: string): Promise<T | null>;
     set(key: string, value: unknown): void;
-    clear(key: string): void;
   };
   /**
    * The signals named `name` this invocation received, in arrival order,
@@ -337,6 +335,13 @@ export function contextOf(
   return Object.freeze(HOST.on(context, host));
 }
 
+/** The VM's driver of the attempt over `host`. */
+function driverOf(host: AttemptHost | undefined, of: string): AttemptDriver {
+  const driver = host?.driver;
+  if (driver === undefined) throw new restate.TerminalError(`${of} needs an attempt served by Restate`);
+  return driver;
+}
+
 // The driver is looked up on each call: a test's host has none. A read is quiet, as the driver's are: the
 // attempt's end rejects it, also when nothing awaits it.
 function invocationOf(host: AttemptHost, serde: Serde<unknown>): Invocation {
@@ -349,7 +354,6 @@ function invocationOf(host: AttemptHost, serde: Serde<unknown>): Invocation {
             .then((bytes) => (bytes === null ? null : (serde.deserialize(bytes) as T))),
         ),
       set: (key, value) => driverOf(host, 'ctx.invocation').stateSet(key, serde.serialize(value)),
-      clear: (key) => driverOf(host, 'ctx.invocation').stateClear(key),
     },
     signal: <T>(name: string) => ({
       next: (index: number) =>
@@ -570,13 +574,6 @@ export function sessionObject<
 // from a handler's or a view's context of an attempt on the VM, and throws a
 // TerminalError from any other. `flush` is the session's own wait: a
 // cancellation neither refuses nor rejects it.
-
-/** The VM's driver of the attempt over `host`. */
-function driverOf(host: AttemptHost | undefined, of: string): AttemptDriver {
-  const driver = host?.driver;
-  if (driver === undefined) throw new restate.TerminalError(`${of} needs an attempt served by Restate`);
-  return driver;
-}
 
 /** Throws a TerminalError if `ctx` is a view's: a view writes and sends nothing. */
 function refusedInView(ctx: SessionContext | ViewContext, of: string): void {

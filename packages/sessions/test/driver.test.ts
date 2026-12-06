@@ -46,7 +46,6 @@ class TestVm {
   getState = (_scope: string, key: string) => this.#make(`get ${key}`);
   setState = (_scope: string, key: string, bytes: Uint8Array) =>
     void this.made.push(`set ${key} ${Buffer.from(bytes).toString()}`);
-  clearState = (_scope: string, key: string) => void this.made.push(`clear ${key}`);
   signalRead = (name: string, index: number) => this.#make(`signal ${name}#${index}`);
   flush = () => this.#make('flush');
   call = (target: { handler: string }) => ({
@@ -125,8 +124,9 @@ const unused = () => {
   throw new Error('not in this test');
 };
 
-/** A handler's context over `driver`, as an attempt served by Restate has; `serde` is the handler's. */
-function contextOn(driver: AttemptDriver, serde?: restate.Serde<unknown>): restate.SessionContext {
+it("[S-41][S-42] a handler's ctx.invocation over the driver: storage and signals through the handler's serde, a key never set read as null, a signal read anew at every call, one with nothing as the serde reads no bytes, a failure as its TerminalError", async () => {
+  const vm = new TestVm();
+  const driver = attemptOn(vm);
   const request = {} as restate.SessionRequest;
   const host: AttemptHost = {
     key: 'k',
@@ -137,44 +137,36 @@ function contextOn(driver: AttemptDriver, serde?: restate.Serde<unknown>): resta
     send: unused,
     cancel: unused,
   };
-  return contextOf(host, memoryDatabase(), { serde });
-}
-
-describe("a handler's ctx.invocation", () => {
-  it("[S-41] storage writes and reads the invocation's state through the handler's serde; a key with no value reads null", async () => {
-    const vm = new TestVm();
-    const driver = attemptOn(vm);
-    const { storage } = contextOn(driver).invocation;
-    storage.set('next', 3);
-    storage.clear('done');
-    const next = storage.get<number>('next');
-    const none = storage.get('none');
-    expect(vm.made).toEqual(['set next 3', 'clear done', 'get next', 'get none']);
-    vm.answer('get next', { kind: 'success', bytes: Buffer.from('3') });
-    vm.answer('get none', { kind: 'void' });
-    await tick(driver);
-    expect(await next).toBe(3);
-    expect(await none).toBeNull();
-    contextOn(driver, restate.serde.binary).invocation.storage.set('raw', new Uint8Array([104, 105]));
-    expect(vm.made.at(-1)).toBe('set raw hi');
-  });
-
-  it('[S-42] signal(name).next(index) reads that signal, every call anew: its payload through the serde, nothing as the serde reads no bytes, a failure as its TerminalError', async () => {
-    const vm = new TestVm();
-    const driver = attemptOn(vm);
-    const approvals = contextOn(driver).invocation.signal<string>('approval');
-    const [first, empty, failed] = [0, 1, 2].map((i) => approvals.next(i));
-    vm.answer('signal approval#0', { kind: 'success', bytes: Buffer.from('"yes"') });
-    vm.answer('signal approval#1', { kind: 'void' });
-    vm.answer('signal approval#2', { kind: 'failure', failure: { code: 403, message: 'no', metadata: [] } });
-    await tick(driver);
-    expect(await first).toBe('yes');
-    expect(await empty).toBeUndefined();
-    await expect(failed).rejects.toMatchObject({ name: 'TerminalError', code: 403, message: 'no' });
-    // The receiver keeps nothing: the same index again is a read of its own.
-    void approvals.next(0);
-    expect(vm.made).toEqual(['signal approval#0', 'signal approval#1', 'signal approval#2', 'signal approval#0']);
-  });
+  const { invocation } = contextOf(host, memoryDatabase());
+  const { storage } = invocation;
+  storage.set('next', 3);
+  contextOf(host, memoryDatabase(), { serde: restate.serde.binary }).invocation.storage.set('raw', Buffer.from('hi'));
+  const [next, none] = [storage.get<number>('next'), storage.get('none')];
+  const approvals = invocation.signal<string>('approval');
+  const [first, empty, failed] = [0, 1, 2].map((i) => approvals.next(i));
+  vm.answer('get next', { kind: 'success', bytes: Buffer.from('3') });
+  vm.answer('get none', { kind: 'void' });
+  vm.answer('signal approval#0', { kind: 'success', bytes: Buffer.from('"yes"') });
+  vm.answer('signal approval#1', { kind: 'void' });
+  vm.answer('signal approval#2', { kind: 'failure', failure: { code: 403, message: 'no', metadata: [] } });
+  await tick(driver);
+  expect(await next).toBe(3);
+  expect(await none).toBeNull();
+  expect(await first).toBe('yes');
+  expect(await empty).toBeUndefined();
+  await expect(failed).rejects.toMatchObject({ name: 'TerminalError', code: 403, message: 'no' });
+  // The receiver keeps nothing: the same index again is a read of its own.
+  void approvals.next(0);
+  expect(vm.made).toEqual([
+    'set next 3',
+    'set raw hi',
+    'get next',
+    'get none',
+    'signal approval#0',
+    'signal approval#1',
+    'signal approval#2',
+    'signal approval#0',
+  ]);
 });
 
 describe('the heartbeat interval', () => {

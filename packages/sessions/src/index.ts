@@ -13,6 +13,7 @@ export {
   type Cancel,
   type Entry,
   type HandlerOptions,
+  type Invocation,
   type SessionContext,
   type SessionRequest,
   type ViewContext,
