@@ -1,8 +1,9 @@
 # A release: the push of a tag v<version> (created with
 # .tools/prepare-release.sh, which bumps every published package to that
-# version, and the tutorial's dependencies on them, commits and tags). It
-# checks that the packages carry the tag's version and the tutorial depends on
-# it, runs the repository's checks and builds the packages on the tagged
+# version, and the tutorial's dependencies on them, pins the pages that copy
+# the tutorial to the tag, commits and tags). It checks that the packages
+# carry the tag's version, the tutorial depends on it and those pages copy
+# it at the tag, runs the repository's checks and builds the packages on the tagged
 # commit (checks.yml, packages.yml: the addon for every platform, then every
 # package packed and installed on each), publishes those tarballs to npm, and
 # creates the GitHub release with generated notes.
@@ -65,6 +66,14 @@ jobs:
             DEP_RANGE=$(jq -r --arg dep "$dep" '.dependencies[$dep]' packages/template/package.json)
             if [ "$DEP_RANGE" != "$RANGE" ]; then
               echo "::error::packages/template depends on $dep $DEP_RANGE, expected $RANGE. Create the release tag with .tools/prepare-release.sh"
+              exit 1
+            fi
+          done
+
+          # The pages that tell a reader to copy the tutorial take it at this tag.
+          for doc in README.md packages/template/README.md; do
+            if ! grep -q "restatedev/sdk-sessions/packages/template#v$VERSION wallet" "$doc"; then
+              echo "::error::$doc does not copy the tutorial at v$VERSION. Create the release tag with .tools/prepare-release.sh"
               exit 1
             fi
           done
