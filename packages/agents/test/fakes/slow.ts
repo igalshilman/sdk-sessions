@@ -1,4 +1,5 @@
-// Test only: what the slow service's scripted model (test/slow.ts) rests on:
+// Test only: what the slow services' scripted models (test/slow.ts,
+// test/slow-langgraph.ts) share:
 // a request that takes a given number of seconds to answer, and the record
 // of every request of this process, which a service's `asked` handler
 // returns. A request ends at once when the framework hands the model an
@@ -80,6 +81,7 @@ export const attempted = (id: string, turn: Turn) => {
  * `configure` on the root; and `again` asks `again`'s text in a second
  * closure, of a second factory, after the first closure's `ask`. `requestId`
  * and `againId` are the two asks' request ids (by default the invocation id).
+ * `model` and `configures` are pi's only.
  */
 export interface Turn extends Napping {
   text: string;
@@ -185,7 +187,7 @@ export const slowWorkSeconds = (): number | undefined =>
 export const callsTool = (text: string, toolSeconds: number | undefined) =>
   toolSeconds !== undefined && /\bFirst\b/.test(text);
 
-/** The tool's description, as pi declares it. */
+/** The tool's description, as each framework declares it. */
 export const NAP = 'Waits a while.';
 
 /**
@@ -235,7 +237,7 @@ export async function slowAnswer(
 /**
  * A tool's own work, `seconds` long, recorded as `(work)`: it ends at once,
  * recorded as aborted, rejecting with the reason, when `signal` (the one the
- * integration hands the tool) aborts.
+ * framework hands the tool) aborts.
  */
 export async function work(seconds: number, signal?: AbortSignal, key?: string): Promise<string> {
   await recorded({ text: '(work)', users: 0, key }, seconds, signal);
