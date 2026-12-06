@@ -293,8 +293,9 @@ class Session {
   readonly ready: Promise<Connection>;
   /** Set by the call that fails on an ended session: the next call opens a new one. */
   retired = false;
-  /** Set as the attempt ends: a call from then on is refused here ({@link refuse}). */
-  closed = false;
+  /** The attempt's end, and whether it ends this session (one opened once the attempt is over never opens). */
+  private readonly endOf: AbortSignal;
+  private readonly endsIt: boolean;
   private connection: Connection | undefined;
   get opened(): Connection | undefined {
     return this.connection;
@@ -304,14 +305,21 @@ class Session {
 
   constructor(ready: Promise<Connection>, ended: AbortSignal) {
     this.ready = ready;
+    this.endOf = ended;
     // A session opened once the attempt is over never opens (`Attempt.start`): its calls fail with the end's error.
-    this.release = ended.aborted
-      ? () => {}
-      : onEnd(ended, () => {
-          this.closed = true;
-          void this.ready.then((db) => db.close()).catch(() => {});
-        });
+    this.endsIt = !ended.aborted;
+    this.release = this.endsIt
+      ? onEnd(ended, () => void this.ready.then((db) => db.close()).catch(() => {}))
+      : () => {};
     void this.track();
+  }
+
+  /**
+   * Whether the attempt ended while the session was open: a call from then on is refused here ({@link refuse}),
+   * whatever runs first as the attempt ends, the addon's close or an abort listener of the handler.
+   */
+  get closed(): boolean {
+    return this.endsIt && this.endOf.aborted;
   }
 
   /** The error of a call made once the attempt ended, which retires the session: the next call opens a new one. */

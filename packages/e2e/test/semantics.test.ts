@@ -77,6 +77,9 @@ class Mapped extends Error {}
 /** An error the `mapped` handler's `asTerminalError` maps to a plain Error. */
 class Plain extends Error {}
 
+/** The first column of the rows `sql` reads in `db`. */
+const firsts = async (db: restate.Database, sql: string) => (await db.values(sql)).map((r) => r[0]);
+
 /** A valid invocation id of no invocation: a cancel of it is issued, and does nothing. */
 const NO_INVOCATION = 'inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl';
 
@@ -152,8 +155,7 @@ const sem = restate.sessionObject({
     callsAfterItsEnd: async (ctx: restate.SessionContext, when: 'listener' | 'microtask' | 'macrotask' | 'later') => {
       const other = database(ctx.db, 'other');
       if (ctx.request.attempt > 1) {
-        const rows = async (db: restate.Database, sql: string) => (await db.values(sql)).map((r) => r[0]);
-        return { t: await rows(ctx.db, 'SELECT v FROM t'), o: await rows(other, 'SELECT v FROM o') };
+        return { t: await firsts(ctx.db, 'SELECT v FROM t'), o: await firsts(other, 'SELECT v FROM o') };
       }
       await ctx.db.values('SELECT 1');
       await other.execute('CREATE TABLE IF NOT EXISTS o (v TEXT)');
