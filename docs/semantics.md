@@ -961,7 +961,7 @@ its end or error callback, with the error's message, cut to 1000
 characters, when the step failed; a node's span ends with the node's error
 too. Nothing runs inside a span, so the spans are side by side, not nested
 in each other, and what a tool or a node does (a `ctx.rpc`, a `ctx.span`, a
-transaction's commit) is beside its span, under no span of the turn. All of
+commit of a transaction or of a statement) is beside its span, under no span of the turn. All of
 them are inside the span the closure runs in, if any (LangChain runs the
 callbacks in the async context of the run). `releaseAll` ends the spans
 still open, failed with "not ended", before the span the closure runs in

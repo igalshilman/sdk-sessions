@@ -2,8 +2,9 @@
 // Restate server: each node's run, each model request and each tool call of a
 // turn run through `withLangGraph` is a span, named for what it is, side by
 // side under the span the closure runs in (none here): LangChain's callbacks
-// open them and nothing runs inside them, so what a tool does is under no
-// span; one that fails ends with its error. The model is scripted (no key):
+// open them and nothing runs inside them, so what a tool does (its call to
+// another object, its statement's commit) is under no span, as LangGraph's
+// commits are; one that fails ends with its error. The model is scripted (no key):
 // what it asks for depends on the turn's message.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -90,6 +91,8 @@ const toolsOf = (ctx: restate.SessionContext) => [
   tool(
     async ({ sku }) => {
       await sleep(300);
+      // A statement of the tool's own, on the object's database.
+      await ctx.db.execute('INSERT INTO notes (sku) VALUES (?)', [sku]);
       return `noted ${sku}`;
     },
     { name: 'note', description: 'Notes a product.', schema: bySku },
@@ -131,6 +134,7 @@ const langgraph = withLangGraph({
 
 const spans = restate.sessionObject({
   name: 'GraphSpans',
+  schema: ['CREATE TABLE notes (sku TEXT NOT NULL)'],
   handlers: {
     chat: async (ctx: restate.SessionContext, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
   },
@@ -220,7 +224,7 @@ describe.skipIf(skip)("the spans of a LangGraph turn in Restate's record, agains
     await close?.();
   });
 
-  it("[T-40] a turn of two tool rounds: a span per node's run, model request and tool call, in order, side by side; the tool's call to another object under no span", async () => {
+  it("[T-40] a turn of two tool rounds: a span per node's run, model request and tool call, in order, side by side; the tool's call to another object and its statement's commit under no span", async () => {
     const id = await send('GraphSpans/seq/chat', 'sequence');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'answered after 2 tool results' });
     const { shown, nested, late } = await spansOf(id);
@@ -273,6 +277,7 @@ describe.skipIf(skip)("the spans of a LangGraph turn in Restate's record, agains
   it('[T-40] a turn that suspends in a tool: its spans are left open, with no end in the record; the next attempt opens them again, then the model request', async () => {
     const id = await send('GraphSpans/wait/chat', 'wait');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
+    await until('the awakeable of GraphSpanHeld/wait', () => held.has('GraphSpanHeld/wait'));
     await resolveAwakeable(held.get('GraphSpanHeld/wait')!, 'answered');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'answered after 1 tool results' });
     expect(await outcomes(id)).toEqual(['suspended', 'returned']);
