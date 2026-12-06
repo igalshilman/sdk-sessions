@@ -46,10 +46,11 @@ const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
 const transfer = (ctx: restate.SessionContext) =>
   tool(
     async (move, { toolCall }) => {
-      // A retry runs this call again under the same tool call id, so the key reaches the same `books` invocation.
-      // Without an id, calls would share a key.
+      // A retry runs this call again under the same tool call id, and so does a later invocation that resumes the run
+      // (an `ask` under the same request id): the key is built from what they all share, the session's key and the
+      // call id, never the invocation id, so it reaches the same `books` invocation. Without an id, calls would share a key.
       if (!toolCall?.id) throw new Error('a tool call without an id');
-      const idempotencyKey = `${ctx.request.id}:${toolCall.id}`;
+      const idempotencyKey = `${ctx.key}:${toolCall.id}`;
       // Only a wait on Restate: `ctx.suspendable` lets the invocation suspend here instead of staying alive.
       return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
     },

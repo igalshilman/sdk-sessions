@@ -27,7 +27,8 @@ const transfer = (ctx: restate.SessionContext) =>
   tool(
     async (move, { toolCall }) => {
       if (!toolCall?.id) throw new Error('a tool call without an id');
-      const idempotencyKey = `${ctx.request.id}:${toolCall.id}`;
+      // The session's key and the call id: the same in every invocation that runs or resumes this call.
+      const idempotencyKey = `${ctx.key}:${toolCall.id}`;
       return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
     },
     {
