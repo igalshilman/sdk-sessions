@@ -1,7 +1,8 @@
 # A release: the push of a tag v<version> (created with
 # .tools/prepare-release.sh, which bumps every published package to that
-# version, commits and tags). It checks that the packages carry the tag's
-# version, runs the repository's checks and builds the packages on the tagged
+# version, and the tutorial's dependencies on them, commits and tags). It
+# checks that the packages carry the tag's version and the tutorial depends on
+# it, runs the repository's checks and builds the packages on the tagged
 # commit (checks.yml, packages.yml: the addon for every platform, then every
 # package packed and installed on each), publishes those tarballs to npm, and
 # creates the GitHub release with generated notes.
@@ -55,6 +56,18 @@ jobs:
             echo "::error::No package to publish: every package.json is private"
             exit 1
           fi
+
+          # The tutorial, which a reader copies and installs with npm, depends on the release:
+          # ^<version>, or the exact version for a pre-release.
+          RANGE="^$VERSION"
+          if [[ "$VERSION" == *-* ]]; then RANGE="$VERSION"; fi
+          for dep in @restatedev/sessions @restatedev/agents; do
+            DEP_RANGE=$(jq -r --arg dep "$dep" '.dependencies[$dep]' packages/template/package.json)
+            if [ "$DEP_RANGE" != "$RANGE" ]; then
+              echo "::error::packages/template depends on $dep $DEP_RANGE, expected $RANGE. Create the release tag with .tools/prepare-release.sh"
+              exit 1
+            fi
+          done
 
           if [[ "$VERSION" == *-* ]]; then
             # A pre-release (0.3.0-rc.1, 0.3.0-alpha.0) must not be published under the

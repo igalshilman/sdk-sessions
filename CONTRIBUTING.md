@@ -79,8 +79,10 @@ pnpm --filter e2e packaging                     # pack, lint and install both pa
 ## Releasing
 
 The published packages (the two libraries and the addon's package per platform: every package of the workspace without
-`private`) are released together, with one version. Release notes are generated in the GitHub release: edit them
-there.
+`private`) are released together, with one version. The tutorial ([`packages/template`](packages/template/README.md)),
+which a reader copies and installs with npm, depends on the two libraries by range: the script sets it to
+`^<version>` (the exact version for a pre-release) and updates the lockfile, and the release workflow fails when it does
+not match the tag. Release notes are generated in the GitHub release: edit them there.
 
 1. On `main`, with a clean tree, prepare the release commit and tag (nothing is pushed):
    ```sh
