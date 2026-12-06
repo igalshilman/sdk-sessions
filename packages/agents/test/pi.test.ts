@@ -544,6 +544,40 @@ describe('withPi', () => {
     expect(asked).toEqual(['Please move 5 from 1 to 2', 'Hello']);
   });
 
+  it('[T-16] a tool call in flight when its invocation ended, never retried, reads as aborted to the next turn, though its call to another object completed', async () => {
+    const { models, asked } = tellerModels();
+    const landed = Promise.withResolvers<void>();
+    const { object, calls } = bankDyingIn(bank, []);
+    // `transfer`, whose call completes, after which the tool never returns: the attempt is killed there.
+    const settling = (ctx: restate.SessionContext) =>
+      defineTool({
+        name: 'transfer',
+        description: 'Move money.',
+        parameters: obj({ from: int(), to: int(), amount: int() }),
+        replay: 'safe',
+        execute: async (args, { callId }) => {
+          await ctx.rpc(books, 'main', { idempotencyKey: `${ctx.request.id}:${callId}` }).transfer(args);
+          landed.resolve();
+          return new Promise<never>(() => {});
+        },
+      });
+    const pi = withPi({ models, agent: { model }, tools: (ctx) => [settling(ctx)] });
+    const first = object.run('inv1', (ctx) => pi(ctx, ({ ask }) => ask('Please move 5 from 1 to 2')));
+    await landed.promise;
+    first.kill();
+    // inv1 is never retried (killed in Restate): the next invocation aborts its run.
+    expect(await object.run('inv2', (ctx) => pi(ctx, ({ ask }) => ask('Hello'))).result).toMatch(/^Ask me/);
+    expect(calls).toHaveLength(1);
+    expect(asked).toEqual(['Please move 5 from 1 to 2', 'Hello']);
+    expect(await object.run('read', historyOn(pi)).result).toEqual([
+      'user: Please move 5 from 1 to 2',
+      'assistant: On it.',
+      'toolResult: <harness>\n[error] Tool transfer was aborted\n</harness>',
+      'user: Hello',
+      'assistant: Ask me to "move 5 from 1 to 2", or to "audit" the books.',
+    ]);
+  });
+
   it('[T-6][T-10] opens nothing until used, then one Harness for writing, read through after an ask, and closes it', async () => {
     const { models } = tellerModels();
     const object = objectOf(bank, async () => 'moved 5');

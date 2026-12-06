@@ -15,6 +15,20 @@ in `ctx.suspendable`. A call awaited while the attempt is kept alive is
 cancelled with the turn (C-6), at the cost of holding the process while it
 waits.
 
+**A tool call cut off by a kill reads as aborted, even when its effect
+landed** (T-16). When the process dies during a tool call and the
+invocation is then killed in Restate, no attempt finishes the turn. The next
+invocation on the key aborts the run it left, and pi answers the open tool
+call with the error result "Tool <name> was aborted", whatever the tool had
+done: a call it made to another service may have completed, and the history
+does not say. The model sees only that result, so it cannot confirm the
+effect. Today: let Restate retry the invocation rather than kill it: the
+retry resumes the turn, runs a `replay: 'safe'` tool again under the same
+call id, and its keyed call gets the callee's result (T-14, A-9). When you must
+kill it, look at the callee: `books`'s view `moves`
+([tools](tools.md#calling-another-service)) lists every transfer, and a
+tool that reads it lets the model see whether the move landed.
+
 **A cancellation of an invocation waiting for its retry takes effect only
 when the retry is due** (A-13, C-8). Today: keep Restate's retry delays
 short.
