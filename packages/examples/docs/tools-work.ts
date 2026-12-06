@@ -15,7 +15,7 @@ import { createReactAgent } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
 import { withPi } from '@restatedev/agents/pi';
-import { withLangGraph } from '@restatedev/agents/langgraph';
+import { ask as langGraphAsk, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 
 const LIMIT = 10_000;
 // The model picks the URL: the tools fetch only from the hosts they name.
@@ -61,9 +61,8 @@ const pi = withPi({
 });
 
 const llm = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
-const langgraph = withLangGraph({
-  app: (_ctx, checkpointer) => createReactAgent({ llm, tools: [langGraphReadPage], checkpointer }),
-});
+const langGraphApp = (ctx: restate.SessionContext) =>
+  createReactAgent({ llm, tools: [langGraphReadPage], checkpointer: new SqlCheckpointSaver(ctx.db) });
 
 const piReader = restate.sessionObject({
   name: 'pi_reader',
@@ -71,6 +70,6 @@ const piReader = restate.sessionObject({
 });
 const langGraphReader = restate.sessionObject({
   name: 'langgraph_reader',
-  handlers: { chat: (ctx, message: string) => langgraph(ctx, ({ ask }) => ask(message)) },
+  handlers: { chat: (ctx, message: string) => langGraphAsk(ctx, langGraphApp(ctx), message) },
 });
 await restate.serve(piReader, langGraphReader);

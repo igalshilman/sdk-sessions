@@ -135,43 +135,38 @@ request, runs two tools at once, and makes a last request:
 ## LangGraph on a session object
 
 Install `@restatedev/agents` with `@restatedev/sessions` and LangGraph's packages
-([`withLangGraph`](docs/agents/langgraph.md#install)):
+([LangGraph](docs/agents/langgraph.md#install)):
 
 ```sh
 npm install @restatedev/agents @restatedev/sessions @langchain/langgraph@^1.7.3 @langchain/langgraph-checkpoint@^1.2.2 @langchain/core@^1.4.0
 ```
 
-`withLangGraph` of `@restatedev/agents/langgraph` is configured once, with the app it builds for each invocation on the
-checkpointer it is given; a handler of yours then runs a turn of the thread per invocation, and a view reads it
-([`basic/langgraph.ts`](packages/examples/basic/langgraph.ts)):
+Compile your graph with `SqlCheckpointSaver` from `@restatedev/agents/langgraph` over `ctx.db`, run turns with `ask`,
+and read the thread in a view with `messages` ([`basic/langgraph.ts`](packages/examples/basic/langgraph.ts)):
 
 ```ts
-const langgraph = withLangGraph({
-  app: (ctx, checkpointer) => {
-    const tools = [transfer(ctx)];
-    return new StateGraph(MessagesAnnotation)
-      .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
-      .addNode('tools', new ToolNode(tools))
-      .addEdge('__start__', 'model')
-      .addConditionalEdges('model', toolsCondition)
-      .addEdge('tools', 'model')
-      .compile({ checkpointer });
-  },
-});
+const app = (ctx: restate.SessionContext) => {
+  const tools = [transfer(ctx)];
+  return new StateGraph(MessagesAnnotation)
+    .addNode('model', async ({ messages: thread }) => ({ messages: [await model.bindTools(tools).invoke(thread)] }))
+    .addNode('tools', new ToolNode(tools))
+    .addEdge('__start__', 'model')
+    .addConditionalEdges('model', toolsCondition)
+    .addEdge('tools', 'model')
+    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
+};
 
-chat: (ctx, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
-history: (ctx) =>
-  langgraph(ctx, async ({ messages }) =>
-    (await messages()).flatMap((m) => {
-      if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
-      // The tools' results are left out.
-      if (!AIMessage.isInstance(m)) return [];
-      const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
-      // One that only calls tools often has no text: its calls are its rows.
-      if (m.text !== '') rows.unshift({ role: 'assistant', text: m.text });
-      return rows;
-    }),
-  ),
+chat: (ctx, message: string) => ask(ctx, app(ctx), message),
+history: async (ctx) =>
+  (await messages(ctx.db)).flatMap((m) => {
+    if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
+    // The tools' results are left out.
+    if (!AIMessage.isInstance(m)) return [];
+    const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
+    // One that only calls tools often has no text: its calls are its rows.
+    if (m.text !== '') rows.unshift({ role: 'assistant', text: m.text });
+    return rows;
+  }),
 ```
 
 In Restate's UI, each node's run, model request, and tool call of a turn is a span of its own, beside LangGraph's
@@ -190,7 +185,7 @@ commits of each step. Here the same turn as above, on LangGraph:
   [cancellation](docs/sessions/cancellation.md), [views](docs/sessions/views.md),
   [operations](docs/sessions/operations.md), [testing](docs/sessions/testing.md).
 - Agents: [overview](docs/agents/README.md), [`withPi`](docs/agents/pi.md),
-  [`withLangGraph`](docs/agents/langgraph.md), [turns](docs/agents/turns.md), [tools](docs/agents/tools.md),
+  [LangGraph](docs/agents/langgraph.md), [turns](docs/agents/turns.md), [tools](docs/agents/tools.md),
   [limits](docs/agents/limits.md).
 - [The specification](docs/semantics.md): every rule for handlers, views, and turns, with the tests that cover them.
 - Package references: [`@restatedev/sessions`](packages/sessions/README.md), its

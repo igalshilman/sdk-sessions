@@ -45,7 +45,7 @@ import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
 import { withPi } from '@restatedev/agents/pi';
-import { withLangGraph } from '@restatedev/agents/langgraph';
+import { ask as langgraphAsk, messages as langgraphMessages, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import { spawnServer } from './restate-server.ts';
 import {
   ADMIN,
@@ -134,34 +134,31 @@ const realPi = restate.sessionObject({
 // LangGraph, wired as examples/basic/langgraph.ts.
 const langGraphNapper = napperOf('RealLangGraphNap');
 const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
-const langgraph = withLangGraph({
-  app: (ctx, checkpointer) => {
-    const nap = tool(
-      async (_input, { toolCall }) => {
-        if (!toolCall?.id) throw new Error('a tool call without an id');
-        const idempotencyKey = `${ctx.key}:${toolCall.id}`;
-        return ctx.suspendable(() => ctx.rpc(langGraphNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS));
-      },
-      { name: 'nap', description: NAP, schema: z.object({}) },
-    );
-    const tools = [nap];
-    return new StateGraph(MessagesAnnotation)
-      .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
-      .addNode('tools', new ToolNode(tools))
-      .addEdge('__start__', 'model')
-      .addConditionalEdges('model', toolsCondition)
-      .addEdge('tools', 'model')
-      .compile({ checkpointer });
-  },
-});
+const langgraphApp = (ctx: restate.SessionContext) => {
+  const nap = tool(
+    async (_input, { toolCall }) => {
+      if (!toolCall?.id) throw new Error('a tool call without an id');
+      const idempotencyKey = `${ctx.key}:${toolCall.id}`;
+      return ctx.suspendable(() => ctx.rpc(langGraphNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS));
+    },
+    { name: 'nap', description: NAP, schema: z.object({}) },
+  );
+  const tools = [nap];
+  return new StateGraph(MessagesAnnotation)
+    .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
+    .addNode('tools', new ToolNode(tools))
+    .addEdge('__start__', 'model')
+    .addConditionalEdges('model', toolsCondition)
+    .addEdge('tools', 'model')
+    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
+};
 const realLangGraph = restate.sessionObject({
   name: 'RealLangGraph',
   handlers: {
-    chat: (ctx, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
+    chat: (ctx, message: string) => langgraphAsk(ctx, langgraphApp(ctx), message),
   },
   views: {
-    history: (ctx) =>
-      langgraph(ctx, async ({ messages }) => (await messages()).map((m) => ({ role: m.getType(), text: m.text }))),
+    history: async (ctx) => (await langgraphMessages(ctx.db)).map((m) => ({ role: m.getType(), text: m.text })),
   },
 });
 

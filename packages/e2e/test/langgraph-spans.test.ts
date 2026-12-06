@@ -1,7 +1,7 @@
 // The spans of a LangGraph turn in Restate's attempt record, against a real
 // Restate server: each node's run, each model request and each tool call of a
-// turn run through `withLangGraph` is a span, named for what it is, side by
-// side under the span the closure runs in (none here): LangChain's callbacks
+// turn run through `ask` is a span, named for what it is, side by
+// side under the span the turn runs in (none here): LangChain's callbacks
 // open them and nothing runs inside them, so what a tool does (its call to
 // another object, its statement's commit) is under no span, as LangGraph's
 // commits are; one that fails ends with its error. The model is scripted (no key):
@@ -16,7 +16,7 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { withLangGraph } from '@restatedev/agents/langgraph';
+import { ask, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import {
   admin,
   attach,
@@ -119,24 +119,22 @@ const toolsOf = (ctx: restate.SessionContext) => [
 ];
 
 const model = new Scripted({});
-const langgraph = withLangGraph({
-  app: (ctx, checkpointer) => {
-    const tools = toolsOf(ctx);
-    return new StateGraph(MessagesAnnotation)
-      .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
-      .addNode('tools', new ToolNode(tools))
-      .addEdge('__start__', 'model')
-      .addConditionalEdges('model', toolsCondition)
-      .addEdge('tools', 'model')
-      .compile({ checkpointer });
-  },
-});
+const appOf = (ctx: restate.SessionContext) => {
+  const tools = toolsOf(ctx);
+  return new StateGraph(MessagesAnnotation)
+    .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
+    .addNode('tools', new ToolNode(tools))
+    .addEdge('__start__', 'model')
+    .addConditionalEdges('model', toolsCondition)
+    .addEdge('tools', 'model')
+    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
+};
 
 const spans = restate.sessionObject({
   name: 'GraphSpans',
   schema: ['CREATE TABLE notes (sku TEXT NOT NULL)'],
   handlers: {
-    chat: async (ctx: restate.SessionContext, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
+    chat: async (ctx: restate.SessionContext, message: string) => ask(ctx, appOf(ctx), message),
   },
 });
 

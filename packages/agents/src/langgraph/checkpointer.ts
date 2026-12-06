@@ -1,44 +1,12 @@
-// A LangGraph checkpointer in the key's database: `SqlCheckpointSaver`, over a
-// database session (`ctx.db`, with `values`, `execute` and `transaction(body)`).
-// Values are stored as LangGraph's serializer writes them, in three tables:
-// - `restate_langgraph_checkpoints`: each checkpoint, without channel values.
-// - `restate_langgraph_channel_values`: each channel's value per version, stored
-//   when a step changes it, so a step stores only what changed, not the whole
-//   state. Versions are unique (a count and a random part): a fork from an
-//   earlier checkpoint reuses the counts, and must not overwrite the values of
-//   the branch it forked from.
-// - `restate_langgraph_writes`: the pending writes of each checkpoint's tasks,
-//   read back in the order live execution applies them (`writesSortKey`).
-//
-// Each `put` is one SQL transaction, so a step is stored whole. Operations run
-// one at a time, in call order. A `putWrites` is held pending. If its step's
-// `put` comes in the same macrotask (it does when the step's last task has just
-// finished), the writes and the checkpoint commit in one transaction, so a step
-// is stored before any task of the next starts. Otherwise the pending writes
-// commit on their own at the end of the macrotask: a finished task is stored
-// while its siblings run, and does not run again after a crash. Reads, `prune`
-// and `deleteThread` store what is pending first. Each `putWrites` succeeds or
-// fails on its own, as with LangGraph's savers that store each call apart: one
-// whose values the serializer refuses fails alone, and the writes a `put` took
-// are stored on their own when the `put` fails for a reason of its own; when
-// it failed because the attempt was cancelled or has ended, they fail with it
-// and nothing more is written. A failed commit of writes
-// rejects their promises, nothing is stored again, and the retry goes on from
-// what is stored.
-//
-// `history: 'latest'` makes each `put` drop earlier checkpoints, except those needed
-// to rebuild a `DeltaChannel` (`#kept`): a thread then stores its state once, not per step.
-import { randomUUID } from 'node:crypto';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import {
   BaseCheckpointSaver,
+  TASKS,
+  WRITES_IDX_MAP,
+  compareWritesSortKeys,
   copyCheckpoint,
   maxChannelVersion,
-  TASKS,
-  compareWritesSortKeys,
-  WRITES_IDX_MAP,
   writesSortKey,
-  type ChannelVersions,
   type Checkpoint,
   type CheckpointListOptions,
   type CheckpointMetadata,
@@ -47,570 +15,259 @@ import {
   type PendingWrite,
   type SerializerProtocol,
 } from '@langchain/langgraph-checkpoint';
-import {
-  CancelledError,
-  type DatabaseReader,
-  type DatabaseWriter,
-  type Database,
-  type SqlValue,
-} from '@restatedev/sessions';
-import { AttemptShutDown, Schema } from '@restatedev/sessions/internal';
+import type { Database, DatabaseReader, SqlValue } from '@restatedev/sessions';
 
-const SCHEMA = new Schema('restate_langgraph', [
-  `CREATE TABLE restate_langgraph_checkpoints (
-    thread_id TEXT NOT NULL,
-    checkpoint_ns TEXT NOT NULL,
-    checkpoint_id TEXT NOT NULL,
-    parent_checkpoint_id TEXT,
-    type TEXT NOT NULL,
-    checkpoint BLOB NOT NULL,
-    metadata BLOB NOT NULL,
-    PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id)
-  )`,
-  `CREATE TABLE restate_langgraph_channel_values (
-    thread_id TEXT NOT NULL,
-    checkpoint_ns TEXT NOT NULL,
-    channel TEXT NOT NULL,
-    version TEXT NOT NULL,
-    type TEXT NOT NULL,
-    value BLOB,
-    PRIMARY KEY (thread_id, checkpoint_ns, channel, version)
-  )`,
-  `CREATE TABLE restate_langgraph_writes (
-    thread_id TEXT NOT NULL,
-    checkpoint_ns TEXT NOT NULL,
-    checkpoint_id TEXT NOT NULL,
-    task_id TEXT NOT NULL,
-    idx INTEGER NOT NULL,
-    channel TEXT NOT NULL,
-    type TEXT NOT NULL,
-    value BLOB NOT NULL,
-    task_path TEXT,
-    PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id, task_id, idx)
-  )`,
-]);
+const CREATE_CHECKPOINTS = `CREATE TABLE IF NOT EXISTS langgraph_checkpoints (
+  thread_id TEXT NOT NULL, checkpoint_ns TEXT NOT NULL DEFAULT '', checkpoint_id TEXT NOT NULL,
+  parent_checkpoint_id TEXT, type TEXT, checkpoint BLOB, metadata BLOB,
+  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id))`;
 
-const COLUMNS = 'thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata';
+const CREATE_WRITES = `CREATE TABLE IF NOT EXISTS langgraph_writes (
+  thread_id TEXT NOT NULL, checkpoint_ns TEXT NOT NULL DEFAULT '', checkpoint_id TEXT NOT NULL,
+  task_id TEXT NOT NULL, task_path TEXT NOT NULL DEFAULT '', idx INTEGER NOT NULL,
+  channel TEXT NOT NULL, type TEXT, value BLOB,
+  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id, task_id, idx))`;
 
-type CheckpointRow = [
-  threadId: string,
-  ns: string,
-  checkpointId: string,
-  parentId: string | null,
-  type: string,
-  checkpoint: Uint8Array,
-  metadata: Uint8Array,
-];
+const SELECT_CHECKPOINT =
+  'SELECT thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata FROM langgraph_checkpoints';
 
-// The stored type of a channel that a step emptied.
-const EMPTY = 'empty';
-
-/** Whether `actual` has every field of `expected`, recursively (a metadata filter). */
-function matches(actual: unknown, expected: unknown): boolean {
-  if (expected === null || typeof expected !== 'object') return actual === expected;
-  if (actual === null || typeof actual !== 'object') return false;
-  if (Array.isArray(expected) !== Array.isArray(actual)) return false;
-  if (Array.isArray(expected) && expected.length !== (actual as unknown[]).length) return false;
-  return Object.entries(expected).every(([key, value]) => matches((actual as Record<string, unknown>)[key], value));
+interface WriteRow {
+  task_id: string;
+  task_path: string;
+  idx: number;
+  channel: string;
+  type: string | null;
+  value: Uint8Array | null;
 }
 
-/**
- * `versions` as SQL rows `(VALUES (?, ?), …)` to match `(channel, version)`
- * against, with their parameters. Not an `OR` per pair: the database refuses
- * an expression more than 100 deep, and a graph may have more channels.
- */
-function pairs(versions: [string, unknown][]): [string, string[]] {
-  return [
-    `(VALUES ${versions.map(() => '(?, ?)').join(', ')})`,
-    versions.flatMap(([channel, version]) => [channel, String(version)]),
-  ];
+interface CheckpointRow {
+  thread_id: string;
+  checkpoint_ns: string;
+  checkpoint_id: string;
+  parent_checkpoint_id: string | null;
+  type: string | null;
+  checkpoint: Uint8Array;
+  metadata: Uint8Array;
 }
 
-const TABLES = ['restate_langgraph_checkpoints', 'restate_langgraph_channel_values', 'restate_langgraph_writes'];
+/** Zero-copy view so a Node Buffer from SQLite comes back from `loadsTyped('bytes', …)` as a plain `Uint8Array`. */
+const asBytes = (value: Uint8Array | null) =>
+  value ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : new Uint8Array();
 
-/** A checkpoint the latest of its thread needs (see `#kept`). `counted`: its delta channels not snapshotted here. */
-interface Needed {
-  id: string;
-  parent: string | null;
-  versions: ChannelVersions;
-  counted: Set<string>;
-}
+/** Sort pending writes in JS so order matches live execution regardless of SQL collation. */
+const sortWrites = (rows: WriteRow[]) =>
+  rows
+    .map((row) => ({ key: writesSortKey(row.task_path, row.task_id, row.idx), row }))
+    .toSorted((a, b) => compareWritesSortKeys(a.key, b.key))
+    .map(({ row }) => row);
 
-function needed(
-  id: string,
-  parent: string | null,
-  checkpoint: Pick<Checkpoint, 'channel_versions'>,
-  metadata: unknown,
-) {
-  const versions = checkpoint.channel_versions ?? {};
-  const counters = (metadata as { counters_since_delta_snapshot?: object } | undefined)?.counters_since_delta_snapshot;
-  // A channel missing from `channel_versions` was never written, so there is nothing to rebuild.
-  return { id, parent, versions, counted: new Set(Object.keys(counters ?? {}).filter((c) => c in versions)) };
-}
-
-/** Deletes what thread `threadId` (namespace `ns`) stores besides the checkpoints `kept` and their values. */
-async function dropEarlier(tx: DatabaseWriter, threadId: string, ns: string, kept: Needed[]) {
-  const thread = [threadId, ns];
-  const ids = kept.map((checkpoint) => checkpoint.id);
-  for (const table of ['restate_langgraph_checkpoints', 'restate_langgraph_writes']) {
-    await tx.execute(
-      `DELETE FROM ${table} WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id NOT IN (${ids.map(() => '?').join(', ')})`,
-      [...thread, ...ids],
-    );
-  }
-  const versions = new Map<string, [string, unknown]>();
-  for (const checkpoint of kept) {
-    for (const [channel, version] of Object.entries(checkpoint.versions)) {
-      versions.set(`${channel}\u0000${String(version)}`, [channel, version]);
-    }
-  }
-  if (versions.size === 0) {
-    await tx.execute('DELETE FROM restate_langgraph_channel_values WHERE thread_id = ? AND checkpoint_ns = ?', thread);
-    return;
-  }
-  const [rows, params] = pairs([...versions.values()]);
-  await tx.execute(
-    `DELETE FROM restate_langgraph_channel_values WHERE thread_id = ? AND checkpoint_ns = ? AND (channel, version) NOT IN ${rows}`,
-    [...thread, ...params],
-  );
-}
-
-/** One `putWrites` call: its rows (still serializing), and the promise to settle once they are stored. */
-interface PendingWrites {
-  verb: string;
-  rows: Promise<SqlValue[][]>;
-  stored: PromiseWithResolvers<void>;
-}
-
-/** Writes whose rows are serialized: each with its rows. */
-type Serialized = [PendingWrites, SqlValue[][]][];
-
-function settle(writes: Serialized, error?: { error: unknown }) {
-  for (const [{ stored }] of writes) {
-    if (error) stored.reject(error.error);
-    else stored.resolve();
-  }
-}
-
-/** Whether `error` says the attempt was cancelled (an owed cancellation a database call took) or has ended. */
-const stopped = (error: unknown) => error instanceof CancelledError || error instanceof AttemptShutDown;
-
-/** The writes whose rows serialized, in order; each of the others fails with its own error, alone. */
-async function serialized(writes: PendingWrites[]): Promise<Serialized> {
-  const results = await Promise.allSettled(writes.map(({ rows }) => rows));
-  const ready: Serialized = [];
-  results.forEach((result, i) => {
-    if (result.status === 'fulfilled') ready.push([writes[i]!, result.value]);
-    else writes[i]!.stored.reject(result.reason);
-  });
-  return ready;
-}
-
-/**
- * A LangGraph checkpointer that stores threads in the database session `db`
- * (see the top of this file). A `putWrites` promise resolves once its writes
- * are stored, so awaiting it, as LangGraph does before a run ends, is enough.
- */
+/** LangGraph checkpointer backed by a session object's SQL database (`ctx.db`). */
 export class SqlCheckpointSaver extends BaseCheckpointSaver {
-  #db: Database | DatabaseReader;
-  #latest: boolean;
-  #metadata: Record<string, unknown>;
-  /** With `history: 'latest'`: per `[thread, namespace]`, what the last `put` kept, newest first (see `#kept`). */
-  #needed = new Map<string, Needed[]>();
+  readonly #db: Database | DatabaseReader;
   #ready: Promise<void> | undefined;
-  #tail: Promise<unknown> = Promise.resolve();
-  /** The writes of tasks that no operation has taken yet, in the order LangGraph called `putWrites`. */
-  #pending: PendingWrites[] = [];
-  #timer: NodeJS.Immediate | undefined;
 
-  /**
-   * `db`: `ctx.db`, or a view's read-only database. `history`: keep `all`
-   * checkpoints (the default) or only the `latest`. `serde`: LangGraph's
-   * serializer, its default if omitted. `metadata`: added to each checkpoint's
-   * metadata (LangGraph's JavaScript runs do not store their config).
-   */
-  constructor(
-    db: Database | DatabaseReader,
-    {
-      history = 'all',
-      serde,
-      metadata = {},
-    }: { history?: 'all' | 'latest'; serde?: SerializerProtocol; metadata?: Record<string, unknown> } = {},
-  ) {
+  constructor(db: Database | DatabaseReader, serde?: SerializerProtocol) {
     super(serde);
     this.#db = db;
-    this.#latest = history === 'latest';
-    this.#metadata = metadata;
   }
 
-  /**
-   * The count plus one, zero-padded so versions compare like their counts, and
-   * a random part, so branches never share a version. A string: LangGraph
-   * compares string versions as strings, though `compile` types them as numbers.
-   */
-  override getNextVersion(current: number | undefined): number {
-    const count = current === undefined ? 0 : Number.parseInt(String(current).split('.')[0]!, 10);
-    return `${String(count + 1).padStart(32, '0')}.${randomUUID()}` as unknown as number;
-  }
-
-  get #writer(): Database {
+  #writer(): Database {
     if (!('transaction' in this.#db)) throw new Error("SqlCheckpointSaver: a view's database reads only");
     return this.#db;
   }
 
-  /** The schema, ensured once. A failed ensure is not kept: the next operation tries again. */
-  #ensured(): Promise<void> {
-    if (this.#ready === undefined) {
-      const ready = SCHEMA.ensure(this.#db);
+  async #tablesExist(): Promise<boolean> {
+    if (this.#ready) {
+      await this.#ready;
+      return true;
+    }
+    const row = await this.#db.get(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'langgraph_checkpoints'",
+    );
+    if (row !== undefined) this.#ready = Promise.resolve();
+    return row !== undefined;
+  }
+
+  async #createTables(db: Database): Promise<void> {
+    const row = await db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'langgraph_checkpoints'");
+    if (row !== undefined) return;
+    await db.transaction(async (tx) => {
+      await tx.execute(CREATE_CHECKPOINTS);
+      await tx.execute(CREATE_WRITES);
+    });
+  }
+
+  async #ensureTables(): Promise<Database> {
+    const db = this.#writer();
+    if (!this.#ready) {
+      const ready = this.#createTables(db);
       this.#ready = ready;
       ready.catch(() => {
         if (this.#ready === ready) this.#ready = undefined;
       });
     }
-    return this.#ready;
+    await this.#ready;
+    return db;
   }
 
-  #serial<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.#tail.then(() => this.#ensured()).then(operation);
-    this.#tail = result.catch(() => {});
-    return result;
-  }
-
-  /** Takes the pending writes, which the caller must store in order, and cancels the end-of-macrotask store. */
-  #take(): PendingWrites[] {
-    if (this.#timer) clearImmediate(this.#timer);
-    this.#timer = undefined;
-    return this.#pending.splice(0);
-  }
-
-  async #store(tx: DatabaseWriter, writes: Serialized) {
-    for (const [{ verb }, rows] of writes) {
-      for (const row of rows) {
-        await tx.execute(
-          `${verb} INTO restate_langgraph_writes (thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, value, task_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          row,
-        );
-      }
-    }
-  }
-
-  /** Stores serialized writes in a transaction of their own, and settles them. */
-  async #storeAlone(writes: Serialized): Promise<void> {
-    if (writes.length === 0) return;
-    try {
-      await this.#writer.transaction((tx) => this.#store(tx, writes));
-      settle(writes);
-    } catch (error) {
-      settle(writes, { error });
-    }
-  }
-
-  /** Stores what is pending in its own transaction, in order with the other operations. */
-  #storePending(): void {
-    const writes = this.#take();
-    if (writes.length === 0) return;
-    // Serialize before the transaction opens, as `put` does.
-    this.#serial(async () => this.#storeAlone(await serialized(writes))).catch((error: unknown) => {
-      for (const { stored } of writes) stored.reject(error);
-    });
-  }
-
-  async #channelValues(threadId: string, ns: string, checkpoint: Checkpoint): Promise<Record<string, unknown>> {
-    const versions = Object.entries(checkpoint.channel_versions ?? {});
-    const values: Record<string, unknown> = {};
-    if (versions.length === 0) return values;
-    const [pairsOf, params] = pairs(versions);
-    const rows = await this.#db.values(
-      `SELECT channel, type, value FROM restate_langgraph_channel_values WHERE thread_id = ? AND checkpoint_ns = ? AND (channel, version) IN ${pairsOf}`,
-      [threadId, ns, ...params],
+  async #toTuple(row: CheckpointRow, givenConfig?: RunnableConfig): Promise<CheckpointTuple> {
+    const writes = await this.#db.query<WriteRow>(
+      `SELECT task_id, task_path, idx, channel, type, value FROM langgraph_writes
+       WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id = ?`,
+      [row.thread_id, row.checkpoint_ns, row.checkpoint_id],
     );
-    for (const [channel, type, value] of rows as [string, string, Uint8Array][]) {
-      if (type !== EMPTY) values[channel] = await this.serde.loadsTyped(type, value);
+    const pendingWrites = await Promise.all(
+      sortWrites(writes).map(async (w): Promise<CheckpointPendingWrite> => [
+        w.task_id,
+        w.channel,
+        await this.serde.loadsTyped(w.type ?? 'json', asBytes(w.value)),
+      ]),
+    );
+    const checkpoint = (await this.serde.loadsTyped(row.type ?? 'json', row.checkpoint)) as Checkpoint;
+    if (checkpoint.v < 4 && row.parent_checkpoint_id !== null) {
+      const sends = await this.#db.query<{ type: string | null; value: Uint8Array | null }>(
+        `SELECT type, value FROM langgraph_writes
+         WHERE thread_id = ? AND checkpoint_id = ? AND channel = '${TASKS}'
+         ORDER BY task_id, idx`,
+        [row.thread_id, row.parent_checkpoint_id],
+      );
+      checkpoint.channel_values ??= {};
+      checkpoint.channel_values[TASKS] = await Promise.all(
+        sends.map(({ type, value }) => this.serde.loadsTyped(type ?? 'json', asBytes(value))),
+      );
+      const versions = Object.values(checkpoint.channel_versions);
+      checkpoint.channel_versions[TASKS] =
+        versions.length > 0 ? maxChannelVersion(...versions) : this.getNextVersion(undefined);
     }
-    return values;
-  }
-
-  async #tuple([
-    threadId,
-    ns,
-    checkpointId,
-    parentId,
-    type,
-    stored,
-    metadata,
-  ]: CheckpointRow): Promise<CheckpointTuple> {
-    const checkpoint: Checkpoint = await this.serde.loadsTyped(type, stored);
-    checkpoint.channel_values = await this.#channelValues(threadId, ns, checkpoint);
-    // A checkpoint of format v < 4 keeps its pending sends as writes of its parent.
-    if (checkpoint.v < 4 && parentId !== null) await this.#migratePendingSends(checkpoint, threadId, ns, parentId);
-    const writes = (
-      (await this.#db.values(
-        'SELECT task_id, channel, type, value, task_path, idx FROM restate_langgraph_writes WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id = ?',
-        [threadId, ns, checkpointId],
-      )) as [string, string, string, Uint8Array, string | null, number][]
-    )
-      .map((row) => ({ row, key: writesSortKey(row[4] ?? '', row[0], row[5]) }))
-      .toSorted((a, b) => compareWritesSortKeys(a.key, b.key))
-      .map(({ row }) => row);
-    const config = (id: string) => ({ configurable: { thread_id: threadId, checkpoint_ns: ns, checkpoint_id: id } });
     return {
-      config: config(checkpointId),
+      config: givenConfig ?? {
+        configurable: { thread_id: row.thread_id, checkpoint_ns: row.checkpoint_ns, checkpoint_id: row.checkpoint_id },
+      },
       checkpoint,
-      metadata: await this.serde.loadsTyped(type, metadata),
-      parentConfig: parentId === null ? undefined : config(parentId),
-      pendingWrites: await Promise.all(
-        writes.map(async ([taskId, channel, writeType, value]): Promise<CheckpointPendingWrite> => [
-          taskId,
-          channel,
-          await this.serde.loadsTyped(writeType, value),
-        ]),
-      ),
+      metadata: (await this.serde.loadsTyped(row.type ?? 'json', row.metadata)) as CheckpointMetadata,
+      parentConfig: row.parent_checkpoint_id
+        ? {
+            configurable: {
+              thread_id: row.thread_id,
+              checkpoint_ns: row.checkpoint_ns,
+              checkpoint_id: row.parent_checkpoint_id,
+            },
+          }
+        : undefined,
+      pendingWrites,
     };
   }
 
-  async #migratePendingSends(checkpoint: Checkpoint, threadId: string, ns: string, parentId: string) {
-    const sends = await this.#db.values(
-      'SELECT type, value FROM restate_langgraph_writes WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id = ? AND channel = ? ORDER BY rowid',
-      [threadId, ns, parentId, TASKS],
-    );
-    checkpoint.channel_values[TASKS] = await Promise.all(
-      (sends as [string, Uint8Array][]).map(([type, value]) => this.serde.loadsTyped(type, value)),
-    );
-    const versions = Object.values(checkpoint.channel_versions);
-    checkpoint.channel_versions[TASKS] =
-      versions.length > 0 ? maxChannelVersion(...versions) : this.getNextVersion(undefined);
-  }
-
-  /**
-   * The checkpoints the thread's latest, `latest`, needs: itself, and the
-   * ancestors LangGraph reads to rebuild its delta channels
-   * (`getDeltaChannelHistory`), back to each channel's snapshot. Metadata
-   * counts, per delta channel, the steps since its snapshot
-   * (`counters_since_delta_snapshot`): no count means a snapshot there.
-   */
-  async #kept(tx: DatabaseWriter, threadId: string, ns: string, latest: Needed) {
-    // The parent's list from the last `put`: the latest needs itself and some of those.
-    const cached = this.#needed.get(JSON.stringify([threadId, ns]));
-    const ancestors = cached?.[0]?.id === latest.parent ? cached : undefined;
-    const kept: Needed[] = [];
-    let waiting: Set<string> | undefined;
-    for (let next: Needed | undefined = latest, i = 0; next !== undefined;) {
-      kept.push(next);
-      const { counted } = next;
-      waiting = waiting === undefined ? counted : new Set([...waiting].filter((channel) => counted.has(channel)));
-      if (waiting.size === 0 || next.parent === null) break;
-      next = ancestors ? ancestors[i++] : await this.#read(tx, threadId, ns, next.parent);
-    }
-    return kept;
-  }
-
-  async #read(tx: DatabaseWriter, threadId: string, ns: string, id: string): Promise<Needed | undefined> {
-    const rows = await tx.values(
-      'SELECT parent_checkpoint_id, type, checkpoint, metadata FROM restate_langgraph_checkpoints WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id = ?',
-      [threadId, ns, id],
-    );
-    const row = rows[0] as [string | null, string, Uint8Array, Uint8Array] | undefined;
-    if (!row) return undefined;
-    const [parent, type, stored, metadata] = row;
-    const loaded: Checkpoint = await this.serde.loadsTyped(type, stored);
-    return needed(id, parent, loaded, await this.serde.loadsTyped(type, metadata));
-  }
-
-  getTuple(config: RunnableConfig): Promise<CheckpointTuple | undefined> {
-    this.#storePending();
-    return this.#serial(async () => {
-      const { thread_id, checkpoint_ns = '', checkpoint_id } = config.configurable ?? {};
-      const rows = checkpoint_id
-        ? await this.#db.values(
-            `SELECT ${COLUMNS} FROM restate_langgraph_checkpoints WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id = ?`,
-            [thread_id, checkpoint_ns, checkpoint_id],
-          )
-        : await this.#db.values(
-            `SELECT ${COLUMNS} FROM restate_langgraph_checkpoints WHERE thread_id = ? AND checkpoint_ns = ? ORDER BY checkpoint_id DESC LIMIT 1`,
-            [thread_id, checkpoint_ns],
-          );
-      return rows.length === 0 ? undefined : this.#tuple(rows[0] as CheckpointRow);
-    });
-  }
-
-  async *list(
-    config: RunnableConfig,
-    { limit, before, filter }: CheckpointListOptions = {},
-  ): AsyncGenerator<CheckpointTuple> {
-    this.#storePending();
-    const tuples = await this.#serial(async () => {
-      const { thread_id, checkpoint_ns, checkpoint_id } = config.configurable ?? {};
-      const where: string[] = [];
-      const params: SqlValue[] = [];
-      const filters: [string, SqlValue | undefined][] = [
-        ['thread_id = ?', thread_id],
-        ['checkpoint_ns = ?', checkpoint_ns ?? undefined],
-        // Only the config's checkpoint, if it names one, as MemorySaver does.
-        ['checkpoint_id = ?', checkpoint_id || undefined],
-        ['checkpoint_id < ?', before?.configurable?.checkpoint_id],
-      ];
-      for (const [condition, value] of filters) {
-        if (value === undefined) continue;
-        where.push(condition);
-        params.push(value);
-      }
-      const rows = await this.#db.values(
-        `SELECT ${COLUMNS} FROM restate_langgraph_checkpoints ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY checkpoint_id DESC`,
-        params,
-      );
-      const wanted = Object.fromEntries(Object.entries(filter ?? {}).filter(([, value]) => value !== undefined));
-      const found: CheckpointTuple[] = [];
-      for (const row of rows) {
-        if (limit !== undefined && found.length >= limit) break;
-        const tuple = await this.#tuple(row as CheckpointRow);
-        if (matches(tuple.metadata, wanted)) found.push(tuple);
-      }
-      return found;
-    });
-    yield* tuples;
-  }
-
-  put(
-    config: RunnableConfig,
-    checkpoint: Checkpoint,
-    metadata: CheckpointMetadata,
-    newVersions: ChannelVersions,
-  ): Promise<RunnableConfig> {
-    // Reject before taking the pending writes, so they are still stored on their own.
-    if (!config.configurable?.thread_id) {
-      return Promise.reject(new Error('Missing "thread_id" field in passed "config.configurable".'));
-    }
-    // The writes from before this call commit in its transaction; if it fails, on their own.
-    const pending = this.#take();
-    return this.#serial(async () => {
-      const writes = await serialized(pending);
-      const { thread_id, checkpoint_ns = '', checkpoint_id: parentId } = config.configurable ?? {};
-      const { channel_values: values, ...rest } = copyCheckpoint(checkpoint);
-      let type: string, stored: Uint8Array, metadataValue: Uint8Array, changed: SqlValue[][];
-      try {
-        [type, stored] = await this.serde.dumpsTyped(rest);
-        let metadataType: string;
-        [metadataType, metadataValue] = await this.serde.dumpsTyped({ ...metadata, ...this.#metadata });
-        if (type !== metadataType) throw new Error('Failed to serialize checkpoint and metadata to the same type.');
-        changed = await Promise.all(
-          Object.entries(newVersions ?? {}).map(async ([channel, version]): Promise<SqlValue[]> => {
-            const [valueType, value] = channel in values ? await this.serde.dumpsTyped(values[channel]) : [EMPTY, null];
-            return [channel, String(version), valueType, value];
-          }),
-        );
-      } catch (error) {
-        await this.#storeAlone(writes);
-        throw error;
-      }
-      let kept: Needed[] | undefined;
-      try {
-        await this.#writer.transaction(async (tx) => {
-          await this.#store(tx, writes);
-          for (const row of changed) {
-            await tx.execute(
-              'INSERT OR REPLACE INTO restate_langgraph_channel_values (thread_id, checkpoint_ns, channel, version, type, value) VALUES (?, ?, ?, ?, ?, ?)',
-              [thread_id, checkpoint_ns, ...row],
-            );
-          }
-          await tx.execute(
-            `INSERT OR REPLACE INTO restate_langgraph_checkpoints (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [thread_id, checkpoint_ns, checkpoint.id, parentId ?? null, type, stored, metadataValue],
-          );
-          if (!this.#latest) return;
-          const latest = needed(checkpoint.id, parentId ?? null, rest, metadata);
-          kept = await this.#kept(tx, thread_id, checkpoint_ns, latest);
-          await dropEarlier(tx, thread_id, checkpoint_ns, kept);
-        });
-      } catch (error) {
-        // The attempt was cancelled or has ended: no write of ours follows, and the writes fail with it.
-        if (stopped(error)) settle(writes, { error });
-        // Else the transaction stored nothing: its writes go on their own, as a saver that stores each call apart has them.
-        else await this.#storeAlone(writes);
-        throw error;
-      }
-      settle(writes);
-      // After the commit only: a rollback leaves the previous list valid.
-      if (kept) this.#needed.set(JSON.stringify([thread_id, checkpoint_ns]), kept);
-      return { configurable: { thread_id, checkpoint_ns, checkpoint_id: checkpoint.id } };
-    }).catch((error: unknown) => {
-      // Writes no step of the operation reached (the schema could not be ensured) fail with it.
-      for (const { stored } of pending) stored.reject(error);
-      throw error;
-    });
-  }
-
-  putWrites(config: RunnableConfig, writes: PendingWrite[], taskId: string, taskPath?: string): Promise<void> {
+  async getTuple(config: RunnableConfig): Promise<CheckpointTuple | undefined> {
+    if (!(await this.#tablesExist())) return undefined;
     const { thread_id, checkpoint_ns = '', checkpoint_id } = config.configurable ?? {};
-    if (!thread_id) return Promise.reject(new Error('Missing thread_id field in config.configurable.'));
-    if (!checkpoint_id) return Promise.reject(new Error('Missing checkpoint_id field in config.configurable.'));
-    // Special writes (errors, interrupts) replace earlier ones. Others keep the first.
-    const verb = writes.every(([channel]) => channel in WRITES_IDX_MAP) ? 'INSERT OR REPLACE' : 'INSERT OR IGNORE';
-    const rows = Promise.all(
+    const args: SqlValue[] = [thread_id as string, checkpoint_ns as string];
+    if (checkpoint_id) args.push(checkpoint_id as string);
+    const row = await this.#db.get<CheckpointRow>(
+      `${SELECT_CHECKPOINT} WHERE thread_id = ? AND checkpoint_ns = ? ${checkpoint_id ? 'AND checkpoint_id = ?' : 'ORDER BY checkpoint_id DESC LIMIT 1'}`,
+      args,
+    );
+    return row === undefined ? undefined : this.#toTuple(row, checkpoint_id ? config : undefined);
+  }
+
+  async *list(config: RunnableConfig, options?: CheckpointListOptions): AsyncGenerator<CheckpointTuple> {
+    if (!(await this.#tablesExist())) return;
+    const { limit, before, filter } = options ?? {};
+    const { thread_id, checkpoint_ns, checkpoint_id } = config.configurable ?? {};
+    const where: string[] = [];
+    const args: SqlValue[] = [];
+    if (thread_id) {
+      where.push('thread_id = ?');
+      args.push(thread_id as string);
+    }
+    if (checkpoint_ns !== undefined && checkpoint_ns !== null) {
+      where.push('checkpoint_ns = ?');
+      args.push(checkpoint_ns as string);
+    }
+    if (checkpoint_id) {
+      where.push('checkpoint_id = ?');
+      args.push(checkpoint_id as string);
+    }
+    if (before?.configurable?.checkpoint_id !== undefined) {
+      where.push('checkpoint_id < ?');
+      args.push(before.configurable.checkpoint_id as string);
+    }
+    for (const [key, value] of Object.entries(filter ?? {})) {
+      if (value === undefined) continue;
+      where.push('jsonb(CAST(metadata AS TEXT))->? = ?');
+      args.push(`$.${key}`, JSON.stringify(value));
+    }
+    let sql = SELECT_CHECKPOINT;
+    if (where.length > 0) sql += ` WHERE ${where.join(' AND ')}`;
+    sql += ' ORDER BY checkpoint_id DESC';
+    if (limit !== undefined) sql += ` LIMIT ${Number.parseInt(String(limit), 10)}`;
+    for (const row of await this.#db.query<CheckpointRow>(sql, args)) yield await this.#toTuple(row);
+  }
+
+  async put(config: RunnableConfig, checkpoint: Checkpoint, metadata: CheckpointMetadata): Promise<RunnableConfig> {
+    if (!config.configurable) throw new Error('Empty configuration supplied.');
+    const threadId = config.configurable.thread_id as string | undefined;
+    const checkpointNs = (config.configurable.checkpoint_ns as string | undefined) ?? '';
+    const parentId = (config.configurable.checkpoint_id as string | undefined) ?? null;
+    if (!threadId) throw new Error('Missing "thread_id" field in passed "config.configurable".');
+    const db = await this.#ensureTables();
+    const [[type1, serializedCheckpoint], [type2, serializedMetadata]] = await Promise.all([
+      this.serde.dumpsTyped(copyCheckpoint(checkpoint)),
+      this.serde.dumpsTyped(metadata),
+    ]);
+    if (type1 !== type2) throw new Error('Failed to serialize checkpoint and metadata to the same type.');
+    await db.execute(
+      `INSERT OR REPLACE INTO langgraph_checkpoints
+       (thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [threadId, checkpointNs, checkpoint.id, parentId, type1, serializedCheckpoint, serializedMetadata],
+    );
+    return { configurable: { thread_id: threadId, checkpoint_ns: checkpointNs, checkpoint_id: checkpoint.id } };
+  }
+
+  async putWrites(config: RunnableConfig, writes: PendingWrite[], taskId: string, taskPath?: string): Promise<void> {
+    if (!config.configurable) throw new Error('Empty configuration supplied.');
+    const threadId = config.configurable.thread_id as string | undefined;
+    const checkpointNs = (config.configurable.checkpoint_ns as string | undefined) ?? '';
+    const checkpointId = config.configurable.checkpoint_id as string | undefined;
+    if (!threadId) throw new Error('Missing thread_id field in config.configurable.');
+    if (!checkpointId) throw new Error('Missing checkpoint_id field in config.configurable.');
+    const db = await this.#ensureTables();
+    const conflict = writes.every(([channel]) => channel in WRITES_IDX_MAP) ? 'OR REPLACE' : 'OR IGNORE';
+    const rows = await Promise.all(
       writes.map(async ([channel, value], idx): Promise<SqlValue[]> => {
-        const [type, stored] = await this.serde.dumpsTyped(value);
+        const [type, serialized] = await this.serde.dumpsTyped(value);
         return [
-          thread_id,
-          checkpoint_ns,
-          checkpoint_id,
+          threadId,
+          checkpointNs,
+          checkpointId,
           taskId,
+          taskPath ?? '',
           WRITES_IDX_MAP[channel] ?? idx,
           channel,
           type,
-          stored,
-          taskPath ?? null,
+          serialized,
         ];
       }),
     );
-    // Rejections are observed by whoever stores or awaits these; until then they are not unhandled.
-    rows.catch(() => {});
-    const stored = Promise.withResolvers<void>();
-    stored.promise.catch(() => {});
-    this.#pending.push({ verb, rows, stored });
-    // A `put` in this macrotask takes it, else it is stored on its own when the macrotask ends.
-    this.#timer ??= setImmediate(() => {
-      this.#timer = undefined;
-      this.#storePending();
+    await db.transaction(async (tx) => {
+      for (const row of rows) {
+        await tx.execute(
+          `INSERT ${conflict} INTO langgraph_writes
+           (thread_id, checkpoint_ns, checkpoint_id, task_id, task_path, idx, channel, type, value)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          row,
+        );
+      }
     });
-    return stored.promise;
   }
 
-  /**
-   * Deletes checkpoints of `threadIds`, as LangGraph's `prune`: all but the
-   * latest of each namespace (`keepLatest`, the default), or all (`delete`).
-   * The latest keeps its pending writes, so a paused run still resumes, and
-   * the ancestors its delta channels need (see `#kept`).
-   */
-  prune(threadIds: string[], { strategy = 'keepLatest' }: { strategy?: 'keepLatest' | 'delete' } = {}): Promise<void> {
-    this.#storePending();
-    return this.#serial(() =>
-      this.#writer.transaction(async (tx) => {
-        for (const threadId of threadIds) {
-          if (strategy === 'delete') {
-            for (const table of TABLES) await tx.execute(`DELETE FROM ${table} WHERE thread_id = ?`, [threadId]);
-            continue;
-          }
-          const latest = await tx.values(
-            'SELECT c.checkpoint_ns, c.checkpoint_id FROM restate_langgraph_checkpoints c WHERE c.thread_id = ? AND c.checkpoint_id = ' +
-              '(SELECT max(l.checkpoint_id) FROM restate_langgraph_checkpoints l WHERE l.thread_id = c.thread_id AND l.checkpoint_ns = c.checkpoint_ns)',
-            [threadId],
-          );
-          for (const [ns, id] of latest) {
-            const checkpoint = await this.#read(tx, threadId, String(ns), String(id));
-            if (!checkpoint) continue;
-            this.#needed.delete(JSON.stringify([threadId, String(ns)]));
-            await dropEarlier(tx, threadId, String(ns), await this.#kept(tx, threadId, String(ns), checkpoint));
-          }
-        }
-      }),
-    );
-  }
-
-  deleteThread(threadId: string): Promise<void> {
-    this.#storePending();
-    return this.#serial(() =>
-      this.#writer.transaction(async (tx) => {
-        for (const table of TABLES) await tx.execute(`DELETE FROM ${table} WHERE thread_id = ?`, [threadId]);
-      }),
-    );
+  async deleteThread(threadId: string): Promise<void> {
+    const db = this.#writer();
+    if (!(await this.#tablesExist())) return;
+    await db.transaction(async (tx) => {
+      await tx.execute('DELETE FROM langgraph_checkpoints WHERE thread_id = ?', [threadId]);
+      await tx.execute('DELETE FROM langgraph_writes WHERE thread_id = ?', [threadId]);
+    });
   }
 }

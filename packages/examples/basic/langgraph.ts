@@ -2,7 +2,7 @@
  * LangGraph on a session object: a tool-calling graph whose checkpoints are in
  * the key's database, with a `transfer` tool that moves money through another
  * session object, `books`. A retry resumes the run from its last step and runs a
- * cut-off tool call again under the same id. How: packages/agents/src/langgraph/index.ts.
+ * cut-off tool call again under the same id.
  *
  *   OPENAI_API_KEY=… node basic/langgraph.ts   # LangChain's OpenAI model reads its key from this process's environment
  *   # Restate, in another terminal, from its image: docs/getting-started.md, "Run it"
@@ -18,7 +18,7 @@ import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
-import { withLangGraph } from '@restatedev/agents/langgraph';
+import { ask, messages, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 
 const books = restate.sessionObject({
   name: 'books',
@@ -63,38 +63,34 @@ const transfer = (ctx: restate.SessionContext) =>
   );
 
 // The model, and the tools it calls, until it answers.
-const langgraph = withLangGraph({
-  app: (ctx, checkpointer) => {
-    const tools = [transfer(ctx)];
-    return new StateGraph(MessagesAnnotation)
-      .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
-      .addNode('tools', new ToolNode(tools))
-      .addEdge('__start__', 'model')
-      .addConditionalEdges('model', toolsCondition)
-      .addEdge('tools', 'model')
-      .compile({ checkpointer });
-  },
-});
+const app = (ctx: restate.SessionContext) => {
+  const tools = [transfer(ctx)];
+  return new StateGraph(MessagesAnnotation)
+    .addNode('model', async ({ messages: thread }) => ({ messages: [await model.bindTools(tools).invoke(thread)] }))
+    .addNode('tools', new ToolNode(tools))
+    .addEdge('__start__', 'model')
+    .addConditionalEdges('model', toolsCondition)
+    .addEdge('tools', 'model')
+    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
+};
 
 const teller = restate.sessionObject({
   name: 'langgraph_teller',
   handlers: {
     // The message's id is the request id: a retry finds it in the thread, and resumes its run or returns its answer.
-    chat: (ctx, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
+    chat: (ctx, message: string) => ask(ctx, app(ctx), message),
   },
   views: {
-    history: (ctx) =>
-      langgraph(ctx, async ({ messages }) =>
-        (await messages()).flatMap((m) => {
-          if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
-          // The tools' results are left out.
-          if (!AIMessage.isInstance(m)) return [];
-          const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
-          // One that only calls tools often has no text: its calls are its rows.
-          if (m.text !== '') rows.unshift({ role: 'assistant', text: m.text });
-          return rows;
-        }),
-      ),
+    history: async (ctx) =>
+      (await messages(ctx.db)).flatMap((m) => {
+        if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
+        // The tools' results are left out.
+        if (!AIMessage.isInstance(m)) return [];
+        const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
+        // One that only calls tools often has no text: its calls are its rows.
+        if (m.text !== '') rows.unshift({ role: 'assistant', text: m.text });
+        return rows;
+      }),
   },
 });
 

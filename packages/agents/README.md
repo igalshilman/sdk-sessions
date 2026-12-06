@@ -193,104 +193,39 @@ The pieces, for a need the factory does not cover: `openSqlKvStorage`,
 
 Example: [`basic/langgraph.ts`](../examples/basic/langgraph.ts).
 
-`withLangGraph(options)` is configured once, at module scope, and runs each
-invocation's closure, in a handler or a view:
+`@restatedev/agents/langgraph` exports four things: `SqlCheckpointSaver`, `ask`, `messages`, and `spans` (plus the `AskOptions` type).
 
 ```ts
-const langgraph = withLangGraph({
-  app: (ctx, checkpointer) => graph(ctx).compile({ checkpointer }), // or createReactAgent({ llm, tools, checkpointer })
-});
+const app = (ctx: restate.SessionContext) => graph(ctx).compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
 
-chat: (ctx, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
-history: (ctx) => langgraph(ctx, ({ messages }) => messages()), // a view
+handlers: { chat: (ctx, message: string) => ask(ctx, app(ctx), message) },
+views:    { history: (ctx) => messages(ctx.db) },
 ```
 
-`options` are `app`, which builds the invocation's app with the checkpointer
-it is given (LangGraph binds tools as the graph is built, so tools that need
-`ctx` are made there; an app compiled with another checkpointer, or none, is
-used as it is), and the `thread` (default `'main'`). The closure gets, fresh
-for each invocation:
+- `new SqlCheckpointSaver(ctx.db, serde?)`: LangGraph checkpointer backed by `ctx.db` (tables `langgraph_checkpoints` and `langgraph_writes`), ported from `@langchain/langgraph-checkpoint-sqlite`. Tables are created on first write in a handler; a view creates nothing and reads an unwritten thread as empty. Every checkpoint is kept; call `deleteThread(threadId)` to drop a thread.
+- `ask(ctx, app, message, { requestId?, thread? }?)`: runs one retry-safe turn inside one `ctx.stoppable` scope, with `durability: 'sync'`, the stop signal, and `spans(ctx, signal)`. `requestId` defaults to `ctx.request.id` and `thread` to `'main'`. On a retry, `ask` finds its message by id, resumes a cut-off last message (`invoke(null, …)`), or returns the stored answer without running. A new message goes in after an error answer to each tool call a cut-off turn left open. LangGraph's `GraphRecursionError`, `InvalidUpdateError`, `EmptyInputError`, LangChain's `ContextOverflowError`, and any error carrying an HTTP 4xx status other than 408, 409, 425 and 429 (on itself or along its `cause` chain) are rethrown as a `TerminalError` naming the error or status only.
+- `messages(ctx.db, thread?)`: reads the thread's latest checkpoint directly from the database in a handler or a view, returning its messages (`[]` for a thread never written) without writing or compiling a graph.
+- `spans(ctx, signal?)`: a callback handler that observes model requests (`model` with the provider and model name), tool calls (`tool <name>`), and nodes (`node <name>`) as `ctx.span`s, ending failed steps with the error (bounded to 1000 characters) or `aborted` when the stop signal aborted or the error is `CancelledError`. It opens no scope and keeps nothing alive.
 
-- `ask(message, { requestId })`: a run of the thread for a message whose id is `requestId` (default: the invocation
-  id); returns the text of the run's last message. Not in a view.
-- `messages()`: the thread's messages, `[]` for a new thread; runs nothing.
-- `app`: the invocation's app, built on first use.
-- `config`: the thread, `durability: 'sync'`, `callbacks` and `signal`, for your own `invoke` or `stream`.
+For your own `invoke` or `stream`, wrap it in `ctx.stoppable`:
 
-Exported types: `LangGraphOptions`, `LangGraph`, `LangGraphView`, `AskOptions`.
+```ts
+await ctx.stoppable((signal) =>
+  app.invoke(input, {
+    configurable: { thread_id: 'main' },
+    durability: 'sync',
+    signal,
+    callbacks: [spans(ctx, signal)],
+  }),
+);
+```
 
-On a retry `ask` finds its message in the thread by its id: the run of the
-thread's last message, cut off, is resumed from its last step, and a message
-whose run ended returns that run's answer without running. In one attempt, a
-second `ask` under an id the thread holds gets that answer and stores
-nothing, so a second turn in one invocation passes another `requestId`; an id
-of the caller's own makes a message idempotent across invocations. The id
-must be the same on every attempt: one made at random makes a retry a second
-turn. Ask one after the other: two asks at once are two runs of the thread
-from one checkpoint, and the thread keeps the one that stored last
-([LangGraph](../../docs/agents/langgraph.md#the-request-id)). A new message
-goes in with an error answer ahead of it for each tool call a cut-off turn
-(cancelled, or never retried) left open, since a model provider rejects a
-request with an unanswered call. `config` stores each step before the next,
-keeps each model request and each tool alive and shows each node, model
-request and tool call as a span (`KeepRunAlive` in its `callbacks`), and
-stops the run on a cancellation (its `signal`). An error a retry would meet
-again (LangGraph's own, or a model request the provider refused) ends the
-invocation (`terminalOf`), and the scopes are released when
-the closure ends. In a view the closure gets `messages()`, `app`, and a
-`config` with the thread only; `app` is given the view's context, and only
-reads. A graph that removes the message during the run is asked the message
-again on the retry.
-
-The pieces, for a need the factory does not cover: `SqlCheckpointSaver`,
-`KeepRunAlive`, `terminalOf`.
-
-- `compile({ checkpointer: new SqlCheckpointSaver(ctx.db) })`, and invoke with
-  `durability: 'sync'`.
-- `const kept = new KeepRunAlive(ctx)`, `callbacks: [kept]` in the run's
-  config, and `kept.releaseAll()` once the run has ended. A tool run by
-  `ToolNode`, or invoked from a node of your own, is covered; a tool's
-  function called directly, outside LangChain's runnable machinery, is not.
-  Each node's run, model request and tool call it sees is a span, side by
-  side: `node <name>`, `tool <name>`, and `model` with the provider and the
-  model's name; `releaseAll()` ends those still open, and the handler opens nothing after it.
-- A tool that awaits its call in `ctx.suspendable` lets the invocation
-  suspend on it. The callback opens the tool's scope apart from the tool's
-  function, so `KeepRunAlive` tells `ctx.suspendable` the scope by the tool
-  run LangChain carries to the function: a tool made with LangChain's `tool`
-  is found, and its scope stops counting while the call is pending. When the
-  call answers, the next attempt resumes the run from its last step, which
-  runs the tool again with the same tool call id, and its idempotency key
-  reaches the same invocation. A tool whose function LangChain runs another
-  way (a subclass's own `_call`), or a `ctx.suspendable` inside a run the
-  tool starts, finds no scope: nothing is stopped, and the tool is kept
-  alive for its whole length.
-- Give the run's `HumanMessage` the request's id. On a retry, if the thread
-  has it, resume with `invoke(null, config)`, or return the last message if
-  the run finished.
-  Your own `invoke` with a new message after a cut-off turn has to answer
-  the tool calls it left open itself (a `ToolMessage` for each, ahead of the
-  message).
-- `terminalOf(error)`: errors that a retry meets again as terminal errors:
-  LangGraph's own (the recursion limit, an invalid update, no input), and a
-  model request the provider refused, as `KeepRunAlive` in the run's
-  callbacks saw it fail (an HTTP status of 4xx but 408, 409, 425 and
-  429, or LangChain's `ContextOverflowError`), naming the status only; the
-  provider's message is on the model request's span.
-- A crash in a tool resumes the run without asking the model again.
-- History is read in a view (`getState` over the saver, given the view's
-  `ctx.db`), and writes and runs nothing.
-- **Stopping a turn:** `signal: kept.signal` in the run's config (a
-  callback cannot hand a request or a tool one). It aborts as a scope's stop
-  signal does while a request is out or a tool runs, and reaches a tool as
-  `config.signal`; LangGraph then stops the run, ends the step as aborted
-  and runs no node more. The run fails, which ends the invocation as
-  cancelled. The history holds the cancelled message with no reply.
+A tool that awaits a call in `ctx.suspendable` pauses `ask`'s (or your `ctx.stoppable`'s) scope so the invocation may suspend on the call. While one tool waits in `ctx.suspendable`, a concurrent tool's own work is not kept alive by the paused run scope; wrap such work in `ctx.working`.
 
 ## Tables
 
 The integrations' tables are in `ctx.db`: `restate_pi_*` (pi's) and `restate_withpi_writer` (which invocation last
-wrote pi's storage), and `restate_langgraph_*` (LangGraph's checkpoints, schema `restate_langgraph`). Give yours other
+wrote pi's storage), and `langgraph_checkpoints` and `langgraph_writes` (LangGraph's checkpoints). Give yours other
 names: a table of yours named `restate_withpi_writer` with another shape fails every pi turn.
 
 ## Tests
