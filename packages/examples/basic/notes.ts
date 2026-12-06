@@ -1,5 +1,5 @@
 /**
- * SQL in a virtual object: every key has its own SQLite database, stored in
+ * SQL in a session object: every key has its own SQLite database, stored in
  * Restate with the object's state. No database to run.
  *
  *   node basic/notes.ts

@@ -1,6 +1,6 @@
-// Session objects: Restate virtual objects whose state is a SQL database per
-// key. Handlers run one at a time per key, and views run beside them. Each gets
-// a context with the key, the request, the database and calls.
+// Session objects on Restate: the state of each key is a SQL database. Handlers
+// run one at a time per key, and views run beside them. Each gets a context
+// with the key, the request, the database and calls.
 import * as restate from '@restatedev/restate-sdk';
 import {
   type Duration,
@@ -433,7 +433,7 @@ function handlerOf(
 }
 
 /**
- * A virtual object whose state is a SQL database per key.
+ * A session object: the state of each key is a SQL database.
  *
  * - `schema`: the steps that make each key's database, in order, applied
  *   once per key. A step that ran never changes: a change is a new step.

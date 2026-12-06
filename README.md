@@ -1,10 +1,10 @@
 # Session objects on Restate
 
-A _session object_ is a [Restate](https://restate.dev) virtual object in which every key (`alice`, `bob`, …) has its
-own SQL database, `ctx.db`. The database is stored in Restate with the object's state, so there is no database server
-to run. Handlers run one at a time per key, and only they write. Views read what has been committed, at any time, even
-while a handler runs. Nothing is replayed after a failure: Restate runs the handler again from its first line, against
-what the database committed, so a handler must be safe to run twice.
+A _session object_ is a kind of [Restate](https://restate.dev) service of its own, in which every key (`alice`, `bob`,
+…) has its own SQL database, `ctx.db`. The database is stored in Restate with the object's state, so there is no
+database server to run. Handlers run one at a time per key, and only they write. Views read what has been committed, at
+any time, even while a handler runs. Nothing is replayed after a failure: Restate runs the handler again from its first
+line, against what the database committed, so a handler must be safe to run twice.
 
 This repository has two libraries:
 
@@ -129,8 +129,8 @@ chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
 
 - [`docs/README.md`](docs/README.md): the map of the documentation, by question.
 - [Getting started](docs/getting-started.md), then [concepts](docs/concepts.md): the model in one page.
-- [The tutorial](packages/template/README.md): a wallet built one idea per file, from a virtual object to an assistant
-  on pi.
+- [The tutorial](packages/template/README.md): a wallet built one idea per file, from a session object with one handler
+  to an assistant on pi.
 - Session objects: [the database](docs/sessions/database.md), [retries](docs/sessions/retries.md),
   [calls and sends](docs/sessions/calls-and-sends.md), [long work](docs/sessions/long-work.md),
   [cancellation](docs/sessions/cancellation.md), [views](docs/sessions/views.md),

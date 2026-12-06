@@ -19,8 +19,8 @@ flowchart LR
     H2["handler add, key bob"] -- "writes" --> B
 ```
 
-- A **session object** is a Restate virtual object defined with `restate.sessionObject`. It sits beside the SDK's
-  services, virtual objects and workflows, in the same program.
+- A **session object** is defined with `restate.sessionObject`. It is a kind of its own, beside the SDK's services,
+  virtual objects and workflows, in the same program.
 - Each **key** (`alice`, `bob`) has its own SQLite-compatible **database**, `ctx.db`. It is stored in Restate with the
   object's state, so there is no database server to run. The database is the key's only state.
 - `schema` lists the statements that create each key's tables, applied once per key.
