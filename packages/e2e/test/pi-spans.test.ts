@@ -1,8 +1,9 @@
 // The spans of a pi turn in Restate's attempt record, against a real Restate
 // server: each model request and each tool call of a turn run through
 // `withPi` is a span, named for what it is, with what a tool does nested under
-// its call's span; one that fails ends with its error. The model is scripted
-// (no key): what it asks for depends on the turn's message.
+// its call's span (its call to another object, its statement's commit), and
+// pi's own commits under none; one that fails ends with its error. The model
+// is scripted (no key): what it asks for depends on the turn's message.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
@@ -76,6 +77,8 @@ const pi = withPi({
       replay: 'safe',
       execute: async ({ sku }) => {
         await sleep(300);
+        // A statement of the tool's own, on the object's database.
+        await ctx.db.execute('INSERT INTO notes (sku) VALUES (?)', [sku]);
         return text(`noted ${sku}`);
       },
     }),
@@ -110,6 +113,7 @@ const pi = withPi({
 
 const spans = restate.sessionObject({
   name: 'Spans',
+  schema: ['CREATE TABLE notes (sku TEXT NOT NULL)'],
   handlers: {
     chat: async (ctx: restate.SessionContext, message: string) => pi(ctx, ({ ask }) => ask(message)),
   },
@@ -186,7 +190,7 @@ describe.skipIf(skip)("the spans of a pi turn in Restate's record, against a Res
     await close?.();
   });
 
-  it('[T-39] a turn of two tool rounds: a span per model request and per tool call, in order, the tool call to another object nested under its tool span', async () => {
+  it("[T-39] a turn of two tool rounds: a span per model request and per tool call, in order, the tool's call to another object and its statement's commit nested under its tool span, pi's commits under none", async () => {
     const id = await send('Spans/seq/chat', 'sequence');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'answered after 2 tool results' });
     const { shown, nested, late } = await spansOf(id);
@@ -197,16 +201,22 @@ describe.skipIf(skip)("the spans of a pi turn in Restate's record, against a Res
       ['tool note', '-', 'ok'],
       ['model scripted/spans', '-', 'ok'],
     ]);
-    // The tool's call is under its span; pi's commits are under none.
-    expect(nested).toEqual([['SpanStock/count', 'tool lookup']]);
+    // The tool's call and the commit of the tool's statement are under its span; pi's commits are under none.
+    expect(nested).toEqual([
+      ['SpanStock/count', 'tool lookup'],
+      ['commit', 'tool note'],
+    ]);
     expect(late).toEqual([]);
   });
 
-  it('[T-39] two tool calls of one reply: a span each, both under no span, the model request before and after', async () => {
+  it('[T-39] two tool calls of one reply: a span each, both under no span, each with what its tool does under it, the model request before and after', async () => {
     const id = await send('Spans/par/chat', 'parallel');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'answered after 2 tool results' });
     const { shown, nested, late } = await spansOf(id);
-    expect(nested).toEqual([['SpanStock/count', 'tool lookup']]);
+    expect(nested.toSorted(([a], [b]) => a.localeCompare(b))).toEqual([
+      ['commit', 'tool note'],
+      ['SpanStock/count', 'tool lookup'],
+    ]);
     expect(shown[0]!.name).toBe('model scripted/spans');
     expect(
       shown
@@ -240,6 +250,7 @@ describe.skipIf(skip)("the spans of a pi turn in Restate's record, against a Res
   it('[T-39] a turn that suspends in a tool: the tool span is left open, with no end in the record; the next attempt opens it again, then the model request', async () => {
     const id = await send('Spans/wait/chat', 'wait');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
+    await until('the awakeable of SpanHeld/wait', () => held.has('SpanHeld/wait'));
     await resolveAwakeable(held.get('SpanHeld/wait')!, 'answered');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'answered after 1 tool results' });
     expect(await outcomes(id)).toEqual(['suspended', 'returned']);

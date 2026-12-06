@@ -155,7 +155,8 @@ export interface Store {
 
 /** An addon session. A call that needs nothing from the store returns its value or throws. */
 export interface NativeSession {
-  queryColumns(sql: string, params?: SqlParam[]): Answer<SqlQueryResult>;
+  /** On the VM, the commit of SQL run outside a transaction is inside `parentSpan`, if given. */
+  queryColumns(sql: string, params?: SqlParam[], parentSpan?: number): Answer<SqlQueryResult>;
   begin(): Answer<void>;
   /**
    * On the VM, `withCommit` is what commits with the transaction: its sends,
@@ -410,16 +411,17 @@ export class Connection extends Sql {
     this.inflight--;
   };
 
-  queryColumnsNow(sql: string, params?: SqlParam[]): Answer<SqlQueryResult> {
+  /** On the VM, a commit the SQL makes is inside `parentSpan`, if given (see `Attempt`'s `ctx.db` in session.ts). */
+  queryColumnsNow(sql: string, params?: SqlParam[], parentSpan?: number): Answer<SqlQueryResult> {
     if (this.inflight === 0 && this.running.getStore()?.open !== true) {
-      const result = this.requestNow(() => this.native.queryColumns(sql, params));
+      const result = this.requestNow(() => this.native.queryColumns(sql, params, parentSpan));
       if (!(result instanceof Promise)) return result;
       // Not ready: later calls queue behind it.
       this.inflight++;
       this.queue = result.then(this.release, this.release);
       return result;
     }
-    return this.serial(() => this.request(() => this.native.queryColumns(sql, params)));
+    return this.serial(() => this.request(() => this.native.queryColumns(sql, params, parentSpan)));
   }
 
   /**

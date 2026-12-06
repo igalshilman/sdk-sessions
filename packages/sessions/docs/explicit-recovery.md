@@ -396,13 +396,14 @@ Run the suites on Node 24, which this repository requires.
   `SessionContext` has no `run`, and neither has `AttemptHost`.
 - **`asTerminalError` is honoured** (the handler option): an error it names
   ends the invocation instead of being retried, as the SDK does.
-- **A failed attempt logs nothing locally.** The SDK logs the error that failed
-  an invocation before writing it to Restate; this path only writes it. The
-  error reaches Restate either way, but `docker logs` is quieter.
+- **A failed attempt logs one warning locally**, with its invocation and the
+  error's name and message (`handler.ts`), and an attempt that suspends logs
+  nothing, whatever the function throws after it.
 - **Heartbeats only inside `ctx.working` and `ctx.stoppable`, and while a
   database call waits** (`Stop.keepAlive`), whatever is outstanding,
   including a call nobody awaits, and not while every open scope is paused
   by a `ctx.suspendable` and no database call waits. Outside them, a shutdown is the default:
   Restate starts a new attempt when a call answers, or at once if none is
   outstanding, so work of the handler's own that outlasts the timeout without
-  a scope is done again by every attempt (see 6).
+  a scope is done again by every attempt (see 6), and each such attempt logs
+  a warning that says so as it ends (`AttemptDriver.endedUnkept`).

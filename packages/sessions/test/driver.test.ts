@@ -1,12 +1,13 @@
 // The driver of an attempt (`src/driver.ts`) over a VM of the test's: which
 // waits a cancellation rejects or refuses, the heartbeat interval as the
-// attempt starts, and what a timer can hold. The VM here makes handles and
+// attempt starts, what a timer can hold, and when an attempt Restate shut down
+// counts as one nothing kept alive. The VM here makes handles and
 // hands back the notifications the test queues; everything on the wire is in
 // packages/e2e/test.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CancelledError } from '@restatedev/restate-sdk';
 import { AttemptDriver, heartbeatMs, MAX_TIMER_MS } from '../src/driver.ts';
-import type { Vm, VmNotification } from '../src/vm.ts';
+import { Vm, type VmNotification } from '../src/vm.ts';
 
 /** A VM that records the actions made, numbers their handles, and returns the notifications queued. */
 class TestVm {
@@ -23,13 +24,20 @@ class TestVm {
     return handle;
   }
 
+  /** Restate closed the input, the process shut the attempt down, or its end was written. */
+  closed = false;
+
   cancelHandle = () => 1;
   takeOutput = () => Buffer.alloc(0);
   shouldCloseOutput = () => false;
   takeAborted = (): number[] => [];
   takeNotification = () => this.queued.shift() ?? null;
   isCancelled = () => false;
-  state = () => 'running';
+  state = () => (this.closed ? 'closed' : 'running');
+  notifyInputClosed = () => void (this.closed = true);
+  shutdown = () => void (this.closed = true);
+  endSuccess = () => void (this.closed = true);
+  notifyError = () => void (this.closed = true);
   endStateWaits = () => {};
   clearScheduler = () => {};
   heartbeat = () => void this.beats++;
@@ -153,5 +161,194 @@ describe('the heartbeat interval', () => {
     scope.release();
     expect(armed.length).toBeGreaterThan(0);
     expect(Math.max(...armed)).toBeLessThanOrEqual(MAX_TIMER_MS);
+  });
+});
+
+/** Restate closes the request body, and the driver ticks. */
+const shutDown = async (vm: TestVm, driver: AttemptDriver) => {
+  driver.notifyInputClosed();
+  await tick(driver);
+  expect(driver.over?.name).toBe('AttemptShutDown');
+  expect(vm.closed).toBe(true);
+};
+
+describe('an attempt Restate shut down with nothing keeping it alive', () => {
+  it('[S-40] counts when no scope is open, no database call waits, and no result is outstanding; a call already answered is not', async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    const answered = driver.call({ service: 'S', handler: 'quick', input: new Uint8Array() });
+    vm.answer('id quick', { kind: 'invocationId', id: 'inv_1' });
+    vm.answer('call quick', { kind: 'success', bytes: Buffer.from('"ok"') });
+    await tick(driver);
+    await answered.result;
+    // A scope that closed before the shutdown counts no more.
+    await driver.stop.working(async () => {});
+    await shutDown(vm, driver);
+    expect(driver.endedUnkept).toBe(true);
+  });
+
+  it('[S-40] does not count with a call outstanding, awaited or not: Restate suspends the invocation on it', async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    void driver.call({ service: 'S', handler: 'slow', input: new Uint8Array() }).result.catch(() => {});
+    await shutDown(vm, driver);
+    expect(driver.endedUnkept).toBe(false);
+  });
+
+  it('[S-40] does not count with a signal read outstanding', async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    void driver.signalRead('go', 0).catch(() => {});
+    await shutDown(vm, driver);
+    expect(driver.endedUnkept).toBe(false);
+  });
+
+  it('[S-40] does not count while a scope counts, or a database call waits (the keep-alive)', async () => {
+    for (const keep of ['scope', 'database'] as const) {
+      const vm = new TestVm();
+      const driver = attemptOn(vm);
+      const held = Promise.withResolvers<void>();
+      const kept =
+        keep === 'scope' ? driver.stop.working(() => held.promise) : driver.stop.keepAlive(() => held.promise);
+      await shutDown(vm, driver);
+      expect(driver.endedUnkept).toBe(false);
+      held.resolve();
+      await kept;
+    }
+  });
+
+  it('[S-40] does not count when the process ends the attempt (goAway), even with the body closed in the same turn', async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    // The close is delivered, and the end runs in goAway's own tick, before the close's.
+    driver.notifyInputClosed();
+    driver.goAway();
+    expect(driver.over?.name).toBe('AttemptShutDown');
+    expect(driver.endedUnkept).toBe(false);
+  });
+
+  it('[S-40] does not count when the VM failed the attempt as the body closed', async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    vm.takeNotification = () => {
+      throw new Error('protocol violation');
+    };
+    driver.notifyInputClosed();
+    await tick(driver);
+    expect(driver.over?.name).toBe('AttemptFailed');
+    expect(driver.endedUnkept).toBe(false);
+  });
+
+  it('[S-40] does not count when the VM closed without Restate closing the body', async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    vm.closed = true;
+    await tick(driver);
+    expect(driver.over?.name).toBe('AttemptShutDown');
+    expect(driver.endedUnkept).toBe(false);
+  });
+
+  it("[S-40] does not count after the attempt's end was written: a value, or a retryable failure", async () => {
+    for (const end of ['value', 'failure'] as const) {
+      const vm = new TestVm();
+      const driver = attemptOn(vm);
+      if (end === 'value') driver.endSuccess(new Uint8Array());
+      else driver.fail('boom');
+      // Restate closes the body before the tick that ends the attempt runs.
+      driver.notifyInputClosed();
+      await tick(driver);
+      expect(driver.over).toBeDefined();
+      expect(driver.endedUnkept).toBe(false);
+    }
+  });
+
+  it('[S-40] does not count once the attempt knew of a cancellation', async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    vm.cancel();
+    await tick(driver);
+    await shutDown(vm, driver);
+    expect(driver.endedUnkept).toBe(false);
+  });
+});
+
+// The same on shared-core's VM, fed the protocol's bytes as Restate sends them.
+
+/** `n` as a protobuf varint. */
+const varint = (n: number): number[] => {
+  const out: number[] = [];
+  for (; n > 0x7f; n >>>= 7) out.push((n & 0x7f) | 0x80);
+  out.push(n);
+  return out;
+};
+const bytesField = (no: number, value: Uint8Array | number[]) => [
+  ...varint((no << 3) | 2),
+  ...varint(value.length),
+  ...value,
+];
+const uintField = (no: number, value: number) => [...varint(no << 3), ...varint(value)];
+
+/** A message of the explicit recovery protocol: its 8-byte header (type, flags, length), then its body. */
+function frame(type: number, body: number[]): Uint8Array {
+  const out = Buffer.alloc(8 + body.length);
+  out.writeUInt16BE(type, 0);
+  out.writeUInt32BE(body.length, 4);
+  out.set(body, 8);
+  return out;
+}
+
+const utf8 = (text: string) => [...Buffer.from(text)];
+/** StartMessage (0x0000): an invocation's first attempt, on key `k`, with the input `{}`. */
+const START = frame(0x0000, [
+  ...bytesField(
+    1,
+    Array.from({ length: 16 }, (_, i) => i + 1),
+  ),
+  ...bytesField(2, utf8('inv_1aZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ')),
+  ...bytesField(3, utf8('k')),
+  ...bytesField(5, bytesField(1, utf8('{}'))),
+  ...uintField(16, 1),
+  ...uintField(17, 1),
+]);
+/** SignalNotificationMessage (0x8001) of the built-in signal CANCEL (1). */
+const CANCEL = frame(0x8001, uintField(2, 1));
+
+/** A driver over a new VM of shared-core's, with the invocation started. */
+async function startedOnSharedCore(): Promise<AttemptDriver> {
+  const vm = new Vm([{ key: 'content-type', value: 'application/vnd.restate.invocation.explicitrecovery.v1' }]);
+  const driver = new AttemptDriver(vm, () => {}, { service: 'S', handler: 'h' });
+  vm.setScheduler(() => driver.scheduleTick());
+  driver.notifyInput(START);
+  await tick(driver);
+  expect(driver.isReadyToExecute()).toBe(true);
+  return driver;
+}
+
+describe("an attempt Restate shut down with nothing keeping it alive, on shared-core's VM", () => {
+  it('[S-40] counts when Restate closes the body with nothing outstanding', async () => {
+    const driver = await startedOnSharedCore();
+    driver.notifyInputClosed();
+    await tick(driver);
+    expect(driver.over?.name).toBe('AttemptShutDown');
+    expect(driver.endedUnkept).toBe(true);
+  });
+
+  it('[S-40] does not count when the cancel signal was taken before the body closed', async () => {
+    const driver = await startedOnSharedCore();
+    driver.notifyInput(CANCEL);
+    await tick(driver);
+    driver.notifyInputClosed();
+    await tick(driver);
+    expect(driver.over?.name).toBe('AttemptShutDown');
+    expect(driver.endedUnkept).toBe(false);
+  });
+
+  it('[S-40] does not count when the cancel signal arrived and the body closed before a tick took it', async () => {
+    const driver = await startedOnSharedCore();
+    driver.notifyInput(CANCEL);
+    driver.notifyInputClosed();
+    await tick(driver);
+    expect(driver.over?.name).toBe('AttemptShutDown');
+    expect(driver.endedUnkept).toBe(false);
   });
 });
