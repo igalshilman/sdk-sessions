@@ -3,10 +3,14 @@
 // MemorySaver stores each `putWrites` on its own. `pnpm --filter @restatedev/agents test langgraph`.
 import { Annotation, START, StateGraph } from '@langchain/langgraph';
 import { JsonPlusSerializer, type SerializerProtocol } from '@langchain/langgraph-checkpoint';
-import { asDatabase, open } from '@restatedev/sessions/internal';
+import { asDatabase, AttemptShutDown, open } from '@restatedev/sessions/internal';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { memoryStore } from '@restatedev/sessions/test/support';
+import * as restate from '@restatedev/sessions';
 import { SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { objectOf } from '../attempt.ts';
+
+const bank = restate.sessionObject({ name: 'langgraph_writes', handlers: {} });
 
 let n = 0;
 const database = async () => {
@@ -74,5 +78,98 @@ describe('pending writes', () => {
     await expect(put).rejects.toThrow('cannot serialize this value');
     await expect(written).resolves.toBeUndefined();
     expect(await db.values(`SELECT task_id, channel FROM restate_langgraph_writes`)).toEqual([['task-a', 'a']]);
+  });
+
+  it("[T-23] held for a put whose transaction fails on the checkpoint's own row: they are stored on their own", async () => {
+    const db = await database();
+    const saver = new SqlCheckpointSaver(db);
+    await saver.getTuple({ configurable: { thread_id: 't' } });
+    // An SQL error of the checkpoint's own row, in the put's transaction.
+    await db.execute(
+      "CREATE TRIGGER refuse BEFORE INSERT ON restate_langgraph_checkpoints BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    );
+    const parent = { configurable: { thread_id: 't', checkpoint_ns: '', checkpoint_id: 'c1' } };
+    const written = saver.putWrites(parent, [['a', 'done']], 'task-a');
+    const put = saver.put(
+      { configurable: { thread_id: 't', checkpoint_ns: '' } },
+      { v: 4, id: 'c2', ts: '', channel_values: { a: 'done' }, channel_versions: { a: 1 }, versions_seen: {} },
+      { source: 'loop', step: 1, parents: {} },
+      { a: 1 },
+    );
+    await expect(put).rejects.toThrow('refused');
+    await expect(written).resolves.toBeUndefined();
+    expect(await db.values('SELECT task_id, channel FROM restate_langgraph_writes')).toEqual([['task-a', 'a']]);
+    expect(await db.values('SELECT COUNT(*) FROM restate_langgraph_checkpoints')).toEqual([[0]]);
+  });
+
+  it('[T-23][A-38] held for a put whose transaction takes an owed cancellation: no write follows it, and they fail with the CancelledError', async () => {
+    const object = objectOf(bank, async () => undefined);
+    const ready = Promise.withResolvers<void>();
+    const cancelled = Promise.withResolvers<void>();
+    const run = object.run('inv1', async (ctx) => {
+      const saver = new SqlCheckpointSaver(ctx.db);
+      // The schema ensured, and nothing open: the cancellation is owed to the next database call.
+      await saver.getTuple({ configurable: { thread_id: 't' } });
+      ready.resolve();
+      await cancelled.promise;
+      const parent = { configurable: { thread_id: 't', checkpoint_ns: '', checkpoint_id: 'c1' } };
+      const outcomes = await Promise.allSettled([
+        saver.putWrites(parent, [['a', 'done']], 'task-a'),
+        saver.put(
+          { configurable: { thread_id: 't', checkpoint_ns: '' } },
+          { v: 4, id: 'c2', ts: '', channel_values: { a: 'done' }, channel_versions: { a: 1 }, versions_seen: {} },
+          { source: 'loop', step: 1, parents: {} },
+          { a: 1 },
+        ),
+      ]);
+      const rows = await ctx.db.values('SELECT COUNT(*) FROM restate_langgraph_writes');
+      return { outcomes: outcomes.map((o) => (o.status === 'rejected' ? (o.reason as Error).name : o.status)), rows };
+    });
+    await ready.promise;
+    run.cancel();
+    cancelled.resolve();
+    const { outcomes, rows } = await run.result;
+    expect(outcomes).toEqual(['CancelledError', 'CancelledError']);
+    expect(rows).toEqual([[0]]);
+  });
+
+  it('[T-23][A-38] held for a put whose transaction fails as the attempt ends: no write follows it, and they fail with AttemptShutDown', async () => {
+    const db = await database();
+    let transactions = 0;
+    let ended = false;
+    // The attempt's database, once the attempt has ended: its transactions fail with AttemptShutDown.
+    const ending = new Proxy(db, {
+      get(target, property, receiver) {
+        if (property !== 'transaction') {
+          const member = Reflect.get(target, property, receiver) as unknown;
+          // Methods bound to the database; a symbol's value (the schema's hook) as it is.
+          return typeof member === 'function' && typeof property === 'string' ? member.bind(target) : member;
+        }
+        return (body: Parameters<typeof db.transaction>[0]) => {
+          transactions++;
+          return ended ? Promise.reject(new AttemptShutDown()) : target.transaction(body);
+        };
+      },
+    });
+    const saver = new SqlCheckpointSaver(ending);
+    await saver.getTuple({ configurable: { thread_id: 't' } });
+    ended = true;
+    const before = transactions;
+    const parent = { configurable: { thread_id: 't', checkpoint_ns: '', checkpoint_id: 'c1' } };
+    const outcomes = await Promise.allSettled([
+      saver.putWrites(parent, [['a', 'done']], 'task-a'),
+      saver.put(
+        { configurable: { thread_id: 't', checkpoint_ns: '' } },
+        { v: 4, id: 'c2', ts: '', channel_values: { a: 'done' }, channel_versions: { a: 1 }, versions_seen: {} },
+        { source: 'loop', step: 1, parents: {} },
+        { a: 1 },
+      ),
+    ]);
+    expect(outcomes.map((o) => o.status === 'rejected' && (o.reason as Error).name)).toEqual([
+      'AttemptShutDown',
+      'AttemptShutDown',
+    ]);
+    // The put's own transaction, and no other.
+    expect(transactions - before).toBe(1);
   });
 });

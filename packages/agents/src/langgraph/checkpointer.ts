@@ -20,7 +20,9 @@
 // and `deleteThread` store what is pending first. Each `putWrites` succeeds or
 // fails on its own, as with LangGraph's savers that store each call apart: one
 // whose values the serializer refuses fails alone, and the writes a `put` took
-// are stored on their own when the `put` fails. A failed commit of writes
+// are stored on their own when the `put` fails for a reason of its own; when
+// it failed because the attempt was cancelled or has ended, they fail with it
+// and nothing more is written. A failed commit of writes
 // rejects their promises, nothing is stored again, and the retry goes on from
 // what is stored.
 //
@@ -45,8 +47,14 @@ import {
   type PendingWrite,
   type SerializerProtocol,
 } from '@langchain/langgraph-checkpoint';
-import type { DatabaseReader, DatabaseWriter, Database, SqlValue } from '@restatedev/sessions';
-import { Schema } from '@restatedev/sessions/internal';
+import {
+  CancelledError,
+  type DatabaseReader,
+  type DatabaseWriter,
+  type Database,
+  type SqlValue,
+} from '@restatedev/sessions';
+import { AttemptShutDown, Schema } from '@restatedev/sessions/internal';
 
 const SCHEMA = new Schema('restate_langgraph', [
   `CREATE TABLE restate_langgraph_checkpoints (
@@ -183,6 +191,9 @@ function settle(writes: Serialized, error?: { error: unknown }) {
     else stored.resolve();
   }
 }
+
+/** Whether `error` says the attempt was cancelled (an owed cancellation a database call took) or has ended. */
+const stopped = (error: unknown) => error instanceof CancelledError || error instanceof AttemptShutDown;
 
 /** The writes whose rows serialized, in order; each of the others fails with its own error, alone. */
 async function serialized(writes: PendingWrites[]): Promise<Serialized> {
@@ -511,8 +522,10 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
           await dropEarlier(tx, thread_id, checkpoint_ns, kept);
         });
       } catch (error) {
-        // The transaction stored nothing: its writes go on their own, as a saver that stores each call apart has them.
-        await this.#storeAlone(writes);
+        // The attempt was cancelled or has ended: no write of ours follows, and the writes fail with it.
+        if (stopped(error)) settle(writes, { error });
+        // Else the transaction stored nothing: its writes go on their own, as a saver that stores each call apart has them.
+        else await this.#storeAlone(writes);
         throw error;
       }
       settle(writes);
