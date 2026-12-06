@@ -7,7 +7,6 @@
 // Restate, and carried into the attempt from its start.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
-import { readSignal } from '@restatedev/sessions/internal';
 import {
   admin,
   attach,
@@ -47,7 +46,7 @@ const echo = (ctx: restate.SessionContext) => ctx.rpc({ service: 'TxCallee', key
 
 /** The first attempt waits for a signal that never comes, so it suspends: a cancel then wakes the next, cancelled from its start. */
 const suspendFirst = async (ctx: restate.SessionContext) => {
-  if (ctx.request.attempt === 1) await readSignal(ctx, 'never');
+  if (ctx.request.attempt === 1) await ctx.invocation.signal('never').next(0);
 };
 
 const store = restate.sessionObject({

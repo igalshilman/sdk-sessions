@@ -1,13 +1,15 @@
 // The driver of an attempt (`src/driver.ts`) over a VM of the test's: which
 // waits a cancellation rejects or refuses, the heartbeat interval as the
-// attempt starts, what a timer can hold, and when an attempt Restate shut down
-// counts as one nothing kept alive. The VM here makes handles and
-// hands back the notifications the test queues; everything on the wire is in
-// packages/e2e/test.
+// attempt starts, what a timer can hold, when an attempt Restate shut down
+// counts as one nothing kept alive, and a handler's `ctx.invocation` over it.
+// The VM here makes handles and hands back the notifications the test queues;
+// everything on the wire is in packages/e2e/test.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CancelledError } from '@restatedev/restate-sdk';
+import * as restate from '@restatedev/sessions';
+import { contextOf, type AttemptHost } from '@restatedev/sessions/internal';
 import { AttemptDriver, heartbeatMs, MAX_TIMER_MS } from '../src/driver.ts';
 import { Vm, type VmNotification } from '../src/vm.ts';
+import { memoryDatabase } from './support.ts';
 
 /** A VM that records the actions made, numbers their handles, and returns the notifications queued. */
 class TestVm {
@@ -42,8 +44,10 @@ class TestVm {
   clearScheduler = () => {};
   heartbeat = () => void this.beats++;
   getState = (_scope: string, key: string) => this.#make(`get ${key}`);
-  getStateKeys = () => this.#make('keys');
-  signalRead = (name: string) => this.#make(`signal ${name}`);
+  setState = (_scope: string, key: string, bytes: Uint8Array) =>
+    void this.made.push(`set ${key} ${Buffer.from(bytes).toString()}`);
+  clearState = (_scope: string, key: string) => void this.made.push(`clear ${key}`);
+  signalRead = (name: string, index: number) => this.#make(`signal ${name}#${index}`);
   flush = () => this.#make('flush');
   call = (target: { handler: string }) => ({
     invocationId: this.#make(`id ${target.handler}`),
@@ -77,12 +81,11 @@ const outcome = (promise: Promise<unknown>) =>
   );
 
 describe('which waits a cancellation takes', () => {
-  it('[S-18][S-20] a cancellation rejects a signal read that waits, and leaves an invocation-state read, a key listing and a flush waiting', async () => {
+  it('[S-18][S-20] a cancellation rejects a signal read that waits, and leaves an invocation-state read and a flush waiting', async () => {
     const vm = new TestVm();
     const driver = attemptOn(vm);
     const signal = outcome(driver.signalRead('go', 0));
-    const read = outcome(driver.stateGet('invocation', 'k'));
-    const keys = outcome(driver.stateKeys('invocation'));
+    const read = outcome(driver.stateGet('k'));
     const flushed = outcome(driver.flushActions());
     vm.cancel();
     await tick(driver);
@@ -90,11 +93,9 @@ describe('which waits a cancellation takes', () => {
     // The rejected signal read was the delivery.
     expect(driver.stop.cancelled).toBe(true);
     vm.answer('get k', { kind: 'success', bytes: Buffer.from('v') });
-    vm.answer('keys', { kind: 'stateKeys', keys: ['k'] });
     vm.answer('flush', { kind: 'void' });
     await tick(driver);
     expect(await read).toEqual({ value: Buffer.from('v') });
-    expect(await keys).toEqual({ value: ['k'] });
     expect(await flushed).toEqual({ value: undefined });
   });
 
@@ -105,7 +106,7 @@ describe('which waits a cancellation takes', () => {
     await tick(driver);
     // Nothing waited, and no stoppable scope is open: owed.
     expect(driver.stop.cancelled).toBe(false);
-    const read = outcome(driver.stateGet('invocation', 'k'));
+    const read = outcome(driver.stateGet('k'));
     const flushed = outcome(driver.flushActions());
     expect(vm.made).toEqual(['get k', 'flush']);
     expect(driver.stop.cancelled).toBe(false);
@@ -114,9 +115,65 @@ describe('which waits a cancellation takes', () => {
     await tick(driver);
     expect(await read).toEqual({ value: Buffer.from('v') });
     expect(await flushed).toEqual({ value: undefined });
-    await expect(driver.signalRead('go', 0)).rejects.toBeInstanceOf(CancelledError);
+    await expect(driver.signalRead('go', 0)).rejects.toBeInstanceOf(restate.CancelledError);
     expect(vm.made).toEqual(['get k', 'flush']);
     expect(driver.stop.cancelled).toBe(true);
+  });
+});
+
+const unused = () => {
+  throw new Error('not in this test');
+};
+
+/** A handler's context over `driver`, as an attempt served by Restate has; `serde` is the handler's. */
+function contextOn(driver: AttemptDriver, serde?: restate.Serde<unknown>): restate.SessionContext {
+  const request = {} as restate.SessionRequest;
+  const host: AttemptHost = {
+    key: 'k',
+    request,
+    stop: driver.stop,
+    driver,
+    call: unused,
+    send: unused,
+    cancel: unused,
+  };
+  return contextOf(host, memoryDatabase(), { serde });
+}
+
+describe("a handler's ctx.invocation", () => {
+  it("[S-41] storage writes and reads the invocation's state through the handler's serde; a key with no value reads null", async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    const { storage } = contextOn(driver).invocation;
+    storage.set('next', 3);
+    storage.clear('done');
+    const next = storage.get<number>('next');
+    const none = storage.get('none');
+    expect(vm.made).toEqual(['set next 3', 'clear done', 'get next', 'get none']);
+    vm.answer('get next', { kind: 'success', bytes: Buffer.from('3') });
+    vm.answer('get none', { kind: 'void' });
+    await tick(driver);
+    expect(await next).toBe(3);
+    expect(await none).toBeNull();
+    contextOn(driver, restate.serde.binary).invocation.storage.set('raw', new Uint8Array([104, 105]));
+    expect(vm.made.at(-1)).toBe('set raw hi');
+  });
+
+  it('[S-42] signal(name).next(index) reads that signal, every call anew: its payload through the serde, nothing as the serde reads no bytes, a failure as its TerminalError', async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    const approvals = contextOn(driver).invocation.signal<string>('approval');
+    const [first, empty, failed] = [0, 1, 2].map((i) => approvals.next(i));
+    vm.answer('signal approval#0', { kind: 'success', bytes: Buffer.from('"yes"') });
+    vm.answer('signal approval#1', { kind: 'void' });
+    vm.answer('signal approval#2', { kind: 'failure', failure: { code: 403, message: 'no', metadata: [] } });
+    await tick(driver);
+    expect(await first).toBe('yes');
+    expect(await empty).toBeUndefined();
+    await expect(failed).rejects.toMatchObject({ name: 'TerminalError', code: 403, message: 'no' });
+    // The receiver keeps nothing: the same index again is a read of its own.
+    void approvals.next(0);
+    expect(vm.made).toEqual(['signal approval#0', 'signal approval#1', 'signal approval#2', 'signal approval#0']);
   });
 });
 

@@ -44,7 +44,6 @@ import {
   type VmFailure,
   type VmInput,
   type VmNotification,
-  type VmScope,
 } from './vm.ts';
 
 /** Restate's inactivity timeout when neither the handler nor its object sets one: the server's default. */
@@ -617,40 +616,33 @@ export class AttemptDriver {
   // finds, and which ends with it. Bytes only. Its reads are the session's
   // own waits: a cancellation neither refuses nor rejects them.
 
-  stateGet(scope: VmScope, key: string): Promise<Uint8Array | null> {
+  /** `null` for a key with no value. */
+  stateGet(key: string): Promise<Uint8Array | null> {
     return quiet(
-      this.ask((vm) => vm.getState(scope, key, this.optionsOf(key))).then((value) =>
+      this.ask((vm) => vm.getState('invocation', key, this.optionsOf(key))).then((value) =>
         value === undefined ? null : (value as Uint8Array),
       ),
     );
   }
 
-  stateKeys(scope: VmScope): Promise<string[]> {
-    return quiet(this.ask((vm) => vm.getStateKeys(scope, this.optionsOf())).then((keys) => keys as string[]));
+  stateSet(key: string, value: Uint8Array): void {
+    this.act((vm) => vm.setState('invocation', key, value, false, this.optionsOf(key)));
   }
 
-  stateSet(scope: VmScope, key: string, value: Uint8Array): void {
-    this.act((vm) => vm.setState(scope, key, value, false, this.optionsOf(key)));
-  }
-
-  stateClear(scope: VmScope, key: string): void {
-    this.act((vm) => vm.clearState(scope, key, false, this.optionsOf(key)));
-  }
-
-  stateClearAll(scope: VmScope): void {
-    this.act((vm) => vm.clearAllState(scope, false, this.optionsOf()));
+  stateClear(key: string): void {
+    this.act((vm) => vm.clearState('invocation', key, false, this.optionsOf(key)));
   }
 
   // --- Signals: addressed to an invocation, by name
 
   /**
    * The signal `index` (from 0) of `name` this invocation received: its
-   * payload, `null` if it carries nothing, or a TerminalError if a failure.
+   * payload, no bytes if it carries nothing, or a TerminalError if a failure.
    */
-  signalRead(name: string, index: number): Promise<Uint8Array | null> {
+  signalRead(name: string, index: number): Promise<Uint8Array> {
     return quiet(
-      this.issue((vm) => vm.signalRead(name, index, this.optionsOf(`${name}#${index}`))).then((value) =>
-        value === undefined ? null : (value as Uint8Array),
+      this.issue((vm) => vm.signalRead(name, index, this.optionsOf(`${name}#${index}`))).then(
+        (value) => (value as Uint8Array | undefined) ?? new Uint8Array(),
       ),
     );
   }
