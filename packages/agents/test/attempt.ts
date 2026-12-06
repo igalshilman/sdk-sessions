@@ -6,6 +6,7 @@
 // The driver also cancels their invocations, which no driver here does (the
 // sessions package's wire tests observe it): what an attempt asks to cancel
 // itself (`ctx.cancel`) is recorded.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import * as restate from '@restatedev/sessions';
 import { type AttemptHost, contextOf } from '@restatedev/sessions/internal';
@@ -20,21 +21,28 @@ export async function until(condition: () => boolean, what: string, ms = 4_000) 
   }
 }
 
-/** A span an attempt opened (`ctx.span`): its name, and its function's failure's message if it threw. */
+/**
+ * A span an attempt opened (`ctx.span`), in the order they opened: its name, the name of the span it is inside of
+ * (`parent`), as the driver nests it (the span the code that opens it is in), and its function's failure's message if
+ * it threw.
+ */
 export interface Span {
   name: string;
+  parent?: string;
   failure?: string;
 }
 
 /** A driver that only records the spans opened (`ctx.span`) in `spans`, and runs each one's function. */
 function recordingSpans(spans: Span[]) {
+  const inside = new AsyncLocalStorage<Span>();
   const driver = {
     currentSpan: undefined,
     inSpan: async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
-      const span: Span = { name };
+      const parent = inside.getStore();
+      const span: Span = { name, ...(parent === undefined ? {} : { parent: parent.name }) };
       spans.push(span);
       try {
-        return await fn();
+        return await inside.run(span, fn);
       } catch (error) {
         span.failure = error instanceof Error ? error.message : String(error);
         throw error;

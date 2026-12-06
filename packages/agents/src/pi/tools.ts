@@ -8,6 +8,12 @@
 // after the tool runs outside the scope. On a cancellation pi records a
 // stopped call as failed, and the next model request, aborted as it starts,
 // ends the run. A tool that ignores the signal runs to its end.
+//
+// Each call is also a span of the invocation (`ctx.span`), named
+// `tool <name>`, inside the scope and around the tool's `execute` alone: what
+// the tool does (its calls, sends and commits) is nested under it, and it ends
+// with the tool's error if the tool throws. The tool's value or error reaches
+// pi as without it.
 import { withAbortSignal } from '@earendil-works/chord/context';
 import type { Extension, RegistryReader, RegistrySnapshot, ToolRegistration } from '@earendil-works/pi-durable';
 import type * as restate from '@restatedev/sessions';
@@ -34,7 +40,9 @@ export function keptTools<Tool extends ToolRegistration>(
       kept = {
         ...tool,
         execute: (args, api, context) =>
-          ctx.stoppable((signal) => tool.execute(args, api, withAbortSignal(signal, context))),
+          ctx.stoppable((signal) =>
+            ctx.span(`tool ${tool.name}`, async () => tool.execute(args, api, withAbortSignal(signal, context))),
+          ),
       };
       tools.set(tool, kept);
     }

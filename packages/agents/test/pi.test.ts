@@ -250,6 +250,18 @@ const historyOn = (pi: ReturnType<typeof withPi>) => (ctx: restate.SessionContex
     (await messages()).flatMap((m) => (m.role === 'system' ? [] : [`${m.role}: ${textOf(m.content)}`])),
   );
 
+/** An `audit` tool that opens a span `ledger` of its own. */
+const ledger = (ctx: restate.SessionContext) =>
+  defineTool({
+    name: 'audit',
+    description: 'Audit the books.',
+    parameters: obj({}),
+    execute: async () => {
+      await ctx.span('ledger', async () => undefined);
+      return { output: [{ type: 'text', text: 'audited' }] };
+    },
+  });
+
 /** A tool `name` whose `execute` throws `error`. */
 const throwing = (name: string, error: Error) =>
   defineTool({
@@ -742,6 +754,7 @@ describe('withPi', () => {
     expect(error).toBeInstanceOf(restate.TerminalError);
     expect(error.message).toBe('unanswered: model_error');
     expect(spans).toEqual([
+      { name: 'model teller/teller', failure: '401 Incorrect API key provided' },
       {
         name: 'withPi.ask',
         failure: expect.stringMatching(/^unanswered: model_error: .*401 Incorrect API key provided/),
@@ -760,17 +773,133 @@ describe('withPi', () => {
       .run('inv1', (ctx) => chat(ctx, 'Hello'), { spans })
       .result.catch((e: unknown) => e)) as Error;
     expect(error.message).toBe('unanswered: model_error');
-    expect(spans).toHaveLength(1);
-    expect(spans[0]!.failure).toMatch(/^unanswered: model_error: 500 x+…$/);
-    expect(spans[0]!.failure!.length).toBe('unanswered: model_error: '.length + 1000 + 1);
+    expect(spans.map((s) => s.name)).toEqual(['model teller/teller', 'withPi.ask']);
+    expect(spans[1]!.failure).toMatch(/^unanswered: model_error: 500 x+…$/);
+    expect(spans[1]!.failure!.length).toBe('unanswered: model_error: '.length + 1000 + 1);
   });
 
-  it('[T-11] opens no span for a turn that is answered', async () => {
+  it('[T-11] opens no span `withPi.ask` for a turn that is answered', async () => {
     const { models } = tellerModels();
     const object = objectOf(bank, async () => 'moved 5');
     const spans: Span[] = [];
     await object.run('inv1', (ctx) => chatOn(withPi({ models, agent: { model } }))(ctx, 'Hello'), { spans }).result;
-    expect(spans).toEqual([]);
+    expect(spans).toEqual([{ name: 'model teller/teller' }]);
+  });
+
+  it('[T-39] makes each model request a span `model <provider>/<model id>` and each tool call a span `tool <name>`, in the order pi makes them; the turn is the same', async () => {
+    const { models, asked } = tellerModels();
+    const { object, calls } = bankDyingIn(bank, []);
+    const spans: Span[] = [];
+    const answer = await object.run(
+      'inv1',
+      (ctx) => chatOn(withPi({ models, agent: { model } }))(ctx, 'Please move 5 from 1 to 2'),
+      {
+        spans,
+      },
+    ).result;
+    expect(spans).toEqual([
+      { name: 'model teller/teller' },
+      { name: 'tool transfer' },
+      { name: 'model teller/teller' },
+    ]);
+    expect(answer).toBe('Done: moved 5');
+    expect(asked).toEqual(['Please move 5 from 1 to 2', 'moved 5']);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("[T-39] nests the spans a tool opens under its call's span, and a turn's spans under the span the closure runs in", async () => {
+    const { models } = tellerModels();
+    const object = objectOf(bank, async () => 'moved 5');
+    const pi = withPi({ models, agent: { model }, tools: (ctx) => [ledger(ctx)] });
+    const spans: Span[] = [];
+    const answer = await object.run('inv1', (ctx) => ctx.span('outer', () => pi(ctx, ({ ask }) => ask('audit'))), {
+      spans,
+    }).result;
+    expect(answer).toBe('Done: audited');
+    expect(spans).toEqual([
+      { name: 'outer' },
+      { name: 'model teller/teller', parent: 'outer' },
+      { name: 'tool audit', parent: 'outer' },
+      { name: 'ledger', parent: 'tool audit' },
+      { name: 'model teller/teller', parent: 'outer' },
+    ]);
+  });
+
+  it('[T-39] two tool calls of one reply, at work at once: a span each, and what each opens is under its own', async () => {
+    const models = createModels();
+    models.setProvider(
+      fakeProvider('teller', 'teller', (context) =>
+        context.messages.at(-1)!.role === 'user'
+          ? callTools([
+              ['first', {}],
+              ['second', {}],
+            ])
+          : say('both done'),
+      ),
+    );
+    const object = objectOf(bank, async () => 'moved 5');
+    let atWork = 0;
+    let most = 0;
+    const working = (ctx: restate.SessionContext, name: string) =>
+      defineTool({
+        name,
+        description: 'Works a while.',
+        parameters: obj({}),
+        execute: async () => {
+          most = Math.max(most, ++atWork);
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          await ctx.span(`inner ${name}`, async () => undefined);
+          atWork--;
+          return { output: [{ type: 'text', text: `${name} done` }] };
+        },
+      });
+    const pi = withPi({ models, agent: { model }, tools: (ctx) => [working(ctx, 'first'), working(ctx, 'second')] });
+    const spans: Span[] = [];
+    expect(await object.run('inv1', (ctx) => pi(ctx, ({ ask }) => ask('Do both')), { spans }).result).toBe('both done');
+    expect(most).toBe(2);
+    expect(spans).toEqual([
+      { name: 'model teller/teller' },
+      { name: 'tool first' },
+      { name: 'tool second' },
+      { name: 'inner first', parent: 'tool first' },
+      { name: 'inner second', parent: 'tool second' },
+      { name: 'model teller/teller' },
+    ]);
+  });
+
+  it("[T-39] a tool that throws: its span ends with the tool's error, and the model gets the error result as without spans", async () => {
+    const models = createModels();
+    const results: string[] = [];
+    models.setProvider(
+      fakeProvider('teller', 'teller', (context) => {
+        const last = context.messages.at(-1)!;
+        if (last.role === 'user') return callTools([['broken', {}]]);
+        results.push(textOf(last.content));
+        return say('it broke');
+      }),
+    );
+    const object = objectOf(bank, async () => 'moved 5');
+    const pi = withPi({ models, agent: { model }, tools: () => [throwing('broken', new Error('the tool broke'))] });
+    const spans: Span[] = [];
+    expect(await object.run('inv1', (ctx) => pi(ctx, ({ ask }) => ask('Break it')), { spans }).result).toBe('it broke');
+    expect(results).toEqual(['<harness>\n[error] the tool broke\n</harness>']);
+    expect(spans).toEqual([
+      { name: 'model teller/teller' },
+      { name: 'tool broken', failure: 'the tool broke' },
+      { name: 'model teller/teller' },
+    ]);
+  });
+
+  it("[T-39] a model request that fails: its span ends with the provider's error, bounded to 1000 characters", async () => {
+    const models = createModels();
+    const long = `500 ${'y'.repeat(5000)}`;
+    models.setProvider(fakeProvider('teller', 'teller', () => unavailable(long)));
+    const object = objectOf(bank, async () => 'moved 5');
+    const chat = chatOn(withPi({ models, agent: { model }, settings: { retry: { enabled: false } } }));
+    const spans: Span[] = [];
+    await object.run('inv1', (ctx) => chat(ctx, 'Hello'), { spans }).result.catch(() => undefined);
+    expect(spans[0]!.name).toBe('model teller/teller');
+    expect(spans[0]!.failure).toBe(`${long.slice(0, 1000)}…`);
   });
 
   it("[T-11] returns the text of the submission's answer: a round whose tool ends the run answers with that reply's text", async () => {
@@ -1107,6 +1236,7 @@ describe('keptModels', () => {
           working = false;
         }
       },
+      span: <T>(_name: string, fn: () => Promise<T>) => fn(),
     } as unknown as restate.SessionContext;
     const caller = new AbortController();
     const model = models.getModel('teller', 'teller')!;

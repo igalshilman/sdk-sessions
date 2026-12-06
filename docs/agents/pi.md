@@ -76,7 +76,20 @@ stored, such as the provider's error message, can echo what the request
 carried, so it does not go to the caller: it is on a span `withPi.ask` of
 the invocation, in Restate's UI, which ends with the error
 `unanswered: <reason>: <detail>` (the detail up to 1000 characters). A turn
-that is answered opens no span.
+that is answered opens no span `withPi.ask`.
+
+In Restate's UI (the invocation's page, Waterfall tab) each step of a turn is
+a span of its own: each model request is `model <provider>/<model id>`
+(`model openai/gpt-6-sol`), from the request until its response ends, and
+each tool call is `tool <name>` (`tool transfer`), around the tool's
+`execute`, with what the tool does (a call to another service, a commit)
+nested under it. Two tool calls at work at once are two spans side by side.
+A step that fails ends its span with the error: the tool's, or the
+provider's (up to 1000 characters). pi's own commits, which store each step,
+are shown between the spans, not under them. A span left open when the
+attempt ends (a tool that suspends, a crash) has no end in that attempt; the
+next attempt opens a new one when it runs the step again. The spans only
+show the turn: pi makes the same requests and commits with them.
 
 ### The request id
 
