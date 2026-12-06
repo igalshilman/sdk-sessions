@@ -11,7 +11,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
 import * as restate from '@restatedev/sessions';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ask, messages, openStorage, type PiOptions } from '@restatedev/agents/pi';
 import { bankDyingIn, objectOf, type Span, until } from './attempt.ts';
 import { callTools, fakeProvider, say, teller, textOf, unavailable } from './fakes/pi.ts';
@@ -413,6 +413,66 @@ describe('cancellation, shutdown, timers, and unhandled rejections', () => {
 
     expect(await object.run('inv2', (ctx) => ask(ctx, piOf(ctx, models), 'Hello')).result).toContain('Ask me');
     expect(asked).toEqual(['Please move 5 from 1 to 2', 'Hello']);
+  });
+
+  it('[C-7][C-8][T-12] an owed cancellation taken by a ctx.db call before ask leaves pi un-aborted, so the next message finishes the run first', async () => {
+    const { models, asked } = tellerModels();
+    const { object, calls, inTool } = bankDyingIn(bank, [2]);
+    await object.run('init', (ctx) => ctx.db.execute('CREATE TABLE turns (id TEXT PRIMARY KEY)')).result;
+    const chat = async (ctx: restate.SessionContext, message: string) => {
+      await ctx.db.execute('INSERT OR IGNORE INTO turns (id) VALUES (?)', [ctx.request.id]);
+      return ask(ctx, piOf(ctx, models), message);
+    };
+
+    const attempt1 = object.run('inv1', (ctx) => chat(ctx, 'Please move 5 from 1 to 2'));
+    await inTool(2);
+    attempt1.kill();
+
+    const attempt2 = object.run('inv1', (ctx) => chat(ctx, 'Please move 5 from 1 to 2'), { cancelled: true });
+    await expect(attempt2.result).rejects.toBeInstanceOf(restate.CancelledError);
+
+    expect(await object.run('inv2', (ctx) => chat(ctx, 'Hello')).result).toContain('Ask me');
+    expect(asked).toEqual(['Please move 5 from 1 to 2', 'moved 5', 'Hello']);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]![1].idempotencyKey).toBe(calls[0]![1].idempotencyKey);
+  });
+
+  it('[C-1] a rejection from pi abort during cancellation still closes the Harness and ends with CancelledError', async () => {
+    const timers = timerTracker();
+    const inModel = Promise.withResolvers<void>();
+    const { models } = scripted((_context, signal) => {
+      inModel.resolve();
+      return waitAbort(signal);
+    });
+    const realOpen = Harness.open.bind(Harness);
+    let closeCalls = 0;
+    const openSpy = vi.spyOn(Harness, 'open').mockImplementationOnce(async (...args) => {
+      const harness = await realOpen(...args);
+      const realClose = harness.close.bind(harness);
+      vi.spyOn(harness, 'close').mockImplementation((ctx) => {
+        closeCalls++;
+        return realClose(ctx);
+      });
+      const realConversation = harness.conversation.bind(harness);
+      vi.spyOn(harness, 'conversation').mockImplementation(async (id, ctx) => {
+        const conv = await realConversation(id, ctx);
+        if (conv) vi.spyOn(conv, 'abort').mockRejectedValueOnce(new Error('abort failed'));
+        return conv;
+      });
+      return harness;
+    });
+    try {
+      const run = objectOf(bank, async () => undefined).run('inv1', (ctx) =>
+        ask(ctx, piOf(ctx, models, [], { settings: FAST_RETRY, setTimer: timers.setTimer }), 'Hello'),
+      );
+      await inModel.promise;
+      run.cancel();
+      await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+      expect(closeCalls).toBe(1);
+      expect(timers.live()).toBe(0);
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 
   it('[C-9] cancellation after ask returned is owed to the handler next ctx.db call', async () => {

@@ -156,7 +156,10 @@ export function ask<Tool extends ToolRegistration = ToolRegistration>(
       }
       if (signal.reason instanceof restate.CancelledError) {
         // Cancellation: store pi's abort so no later invocation resumes the turn.
-        await (await harness.conversation(ROOT_CONVERSATION_ID, context))?.abort(context);
+        await harness
+          .conversation(ROOT_CONVERSATION_ID, context)
+          .then((root) => root?.abort(context))
+          .catch(() => undefined);
         await harness.close(context).catch(() => undefined);
       } else {
         // Attempt ended: store nothing, close without waiting, reject at once.
