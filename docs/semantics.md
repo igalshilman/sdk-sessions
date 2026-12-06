@@ -759,17 +759,22 @@ invocation (`ctx.span`), shown in Restate's UI; the spans observe only. A
 model request (a request through the models `keptModels` wraps) is a span
 `model <provider>/<model id>`, opened once the request is made, and also
 when its method throws as it is called: the span then ends with the throw,
-and the caller gets it as without the span (from a stream method a throw,
-from a request method a rejection, as `ctx.stoppable` makes it). It ends
+before the caller gets it as without the span (from a stream method a throw,
+the span ended first; from a request method a rejection, as `ctx.stoppable`
+makes it). It ends
 when its response ends (a stream's `result()`, a request's promise), with an
 error when the response ended in one (`stopReason` `error` or `aborted`: its
 `errorMessage`) or the request rejected (its message); either is cut to 1000
 characters. A stream's span ends sooner when its keep-alive ends before its
 result settles: with the error `abandoned` when its consumer stops reading,
-`aborted` when the stop signal or the caller's signal aborts it. The caller
+`aborted` when the stop signal or the caller's signal aborts it (a signal
+already aborted when the stream is made included). A result that has
+settled when that happens, in the same turn or before, still ends the span
+with its own outcome. The caller
 gets the request's value or error one step after the span's function
 settles, so the span ends before a span of the caller that awaits the
-request, and a rejection the caller leaves unhandled is reported as without
+request or lets its throw through, and a rejection the caller leaves
+unhandled is reported as without
 the span (a stream's `result()` makes that promise when first asked). Nothing
 runs inside it, so pi's commits around the request are not under it. A tool
 call is a span `tool <name>` inside the tool's scope and around its `execute`
