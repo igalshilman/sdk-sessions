@@ -1,7 +1,7 @@
 /**
  * A tool that works itself, with nothing to write: `read_page` fetches a web
- * page of the hosts it allows, in pi, stopped by the signal pi hands it.
- * docs/agents/tools.md.
+ * page of the hosts it allows, in pi and LangGraph, each stopped by the signal
+ * its framework hands it. docs/agents/tools.md.
  *
  *   OPENAI_API_KEY=… node docs/tools-work.ts
  */
@@ -10,12 +10,18 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
+import { tool } from '@langchain/core/tools';
+import { createReactAgent } from '@langchain/langgraph/prebuilt';
+import { ChatOpenAI } from '@langchain/openai';
+import { z } from 'zod';
 import { withPi } from '@restatedev/agents/pi';
+import { withLangGraph } from '@restatedev/agents/langgraph';
 
 const LIMIT = 10_000;
-// #region pi
-// The model picks the URL: the tool fetches only from the hosts it names.
+// The model picks the URL: the tools fetch only from the hosts they name.
 const HOSTS = new Set(['docs.restate.dev', 'en.wikipedia.org']);
+
+// #region pi
 
 const piReadPage = defineTool({
   name: 'read_page',
@@ -33,6 +39,20 @@ const piReadPage = defineTool({
 });
 // #endregion
 
+// #region langgraph
+const langGraphReadPage = tool(
+  async ({ url }, { signal }) => {
+    const target = URL.parse(url);
+    if (target?.protocol !== 'https:' || !HOSTS.has(target.hostname)) {
+      return `Only https pages of ${[...HOSTS].join(', ')}.`;
+    }
+    const page = await fetch(target, { signal, redirect: 'error' });
+    return (await page.text()).slice(0, LIMIT);
+  },
+  { name: 'read_page', description: 'Read a web page.', schema: z.object({ url: z.string() }) },
+);
+// #endregion
+
 const models = createModels();
 models.setProvider(openaiProvider());
 const pi = withPi({
@@ -41,8 +61,17 @@ const pi = withPi({
   tools: () => [piReadPage],
 });
 
+const llm = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
+const langgraph = withLangGraph({
+  app: (_ctx, checkpointer) => createReactAgent({ llm, tools: [langGraphReadPage], checkpointer }),
+});
+
 const piReader = restate.sessionObject({
   name: 'pi_reader',
   handlers: { chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)) },
 });
-await restate.serve(piReader);
+const langGraphReader = restate.sessionObject({
+  name: 'langgraph_reader',
+  handlers: { chat: (ctx, message: string) => langgraph(ctx, ({ ask }) => ask(message)) },
+});
+await restate.serve(piReader, langGraphReader);

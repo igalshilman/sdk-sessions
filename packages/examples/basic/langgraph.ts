@@ -2,13 +2,14 @@
  * LangGraph on a session object: a tool-calling graph whose checkpoints are in
  * the key's database, with a `transfer` tool that moves money through another
  * session object, `books`. A retry resumes the run from its last step and runs a
- * cut-off tool call again under the same id. How: packages/ai/src/langgraph/index.ts.
+ * cut-off tool call again under the same id. How: packages/agents/src/langgraph/index.ts.
  *
- *   OPENAI_API_KEY=… node basic/langgraph.ts
- *   npx @restatedev/restate-server   # Restate, in another terminal
- *   npx @restatedev/restate deployments register http://localhost:9080
+ *   OPENAI_API_KEY=… node basic/langgraph.ts   # LangChain's OpenAI model reads its key from this process's environment
+ *   # Restate, in another terminal, from its image: docs/getting-started.md, "Run it"
+ *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/langgraph_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
- *   curl localhost:8080/langgraph_teller/alice/history
+ *   curl localhost:8080/langgraph_teller/alice/history    # a view: reads the thread as stored, beside a running turn
+ *   curl localhost:8080/books/main/moves                  # the transfer, recorded once however often the turn was retried
  */
 import * as restate from '@restatedev/sessions';
 import { tool } from '@langchain/core/tools';
@@ -16,7 +17,7 @@ import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
-import { withLangGraph } from '@restatedev/ai/langgraph';
+import { withLangGraph } from '@restatedev/agents/langgraph';
 
 const books = restate.sessionObject({
   name: 'books',
@@ -32,6 +33,10 @@ const books = restate.sessionObject({
       ]);
       return `moved ${move.amount} from account ${move.from} to account ${move.to}`;
     },
+  },
+  views: {
+    // Reads only, beside the handlers: the moves recorded, one per invocation of `transfer`.
+    moves: (ctx) => ctx.db.query('SELECT id, from_account, to_account, amount FROM moves ORDER BY rowid'),
   },
 });
 
