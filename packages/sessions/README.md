@@ -138,7 +138,7 @@ interface SessionContext {
   working<T>(fn: () => T | Promise<T>): Promise<T>; // keep the attempt alive while fn runs
   stoppable<T>(fn: (signal: AbortSignal) => T | Promise<T>): Promise<T>; // the same, with a stop signal
   suspendable<T>(fn: () => T | Promise<T>): Promise<T>; // the scopes around fn stop keeping the attempt alive
-  span<T>(name: string, fn: () => Promise<T>): Promise<T>; // fn's calls, sends and ctx.db commits nested in a span of Restate's UI
+  span<T>(name: string, fn: () => Promise<T>): Promise<T>; // fn's calls, sends and commits nested in a span of Restate's UI
 }
 
 interface ViewContext {
