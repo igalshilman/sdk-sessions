@@ -1,19 +1,43 @@
 # Known limits
 
-This page lists what a pi agent on a session object does today that you may
-not expect, and what you can do about each now. An item with an id is stated
+This page lists what an agent on a session object does today that you may
+not expect, grouped by framework, and what you can do about each now. An item with an id is stated
 exactly by that rule or assumption of the specification; the specification's
 [known limits](../semantics.md#7-known-limits-and-open-decisions) name the
 alternative under consideration for the limits that have one.
 
-## Turns
+## Across the frameworks
 
 **A cancellation of an invocation suspended in a turn does not cancel the
-call it was suspended on** (S-24, C-7). The turn ends cancelled; the tool's call runs to
+call it was suspended on** (S-24, C-7), in pi and LangGraph alike. The turn ends cancelled; the tool's call runs to
 its end. Today: if the callee must stop with the turn, do not await its call
 in `ctx.suspendable`. A call awaited while the attempt is kept alive is
 cancelled with the turn (C-6), at the cost of holding the process while it
 waits.
+
+**A cancellation of an invocation waiting for its retry takes effect only
+when the retry is due** (A-13, C-8). Today: keep Restate's retry delays
+short.
+
+**A failed model request ends the turn in pi, and is retried by Restate in
+LangGraph** (T-15, T-24). pi retries inside the attempt under
+`settings.retry`. Today, in LangGraph: to end the turn on a provider error
+you choose, catch it around `ask` and throw a `TerminalError`
+(`withLangGraph` passes it through unchanged). Otherwise Restate retries as
+its retry policy says; this package sets no limit.
+
+**`messages()` can write** (T-6). On a key whose framework tables are
+missing, reading the history creates them: pi's tables, and LangGraph's
+schema in a handler (a LangGraph view writes nothing). In an invocation
+whose earlier closure opened pi for writing and wrote nothing, pi's
+`messages()` records the writer row (T-16). Today: nothing to do; expect
+such a history read to make a commit.
+
+**Using the closure's objects after it ended is a plain `Error`** (T-4),
+which Restate retries. Today: await everything that uses `ask`,
+`messages()`, `harness()`, `app` or `config` before the closure returns.
+
+## pi
 
 **A tool call cut off by a kill reads as aborted, even when its effect
 landed** (T-16). When the process dies during a tool call and the
@@ -28,23 +52,6 @@ call id, and its keyed call gets the callee's result (T-14, A-9). When you must
 kill it, look at the callee: `books`'s view `moves`
 ([tools](tools.md#calling-another-service)) lists every transfer, and a
 tool that reads it lets the model see whether the move landed.
-
-**A cancellation of an invocation waiting for its retry takes effect only
-when the retry is due** (A-13, C-8). Today: keep Restate's retry delays
-short.
-
-**`messages()` can write** (T-6). On a key whose framework tables are
-missing, reading the history creates them (pi's tables). In an invocation
-whose earlier closure opened pi for writing and wrote nothing, it records
-the writer row (T-16). Today: nothing to do; expect such a history read to
-make a commit.
-
-**Using the closure's objects after it ended is a plain `Error`** (T-4),
-which Restate retries. Today: await everything that uses `ask`,
-`messages()` or `harness()` before the closure
-returns.
-
-## pi
 
 **The second of two asks made at once never settles if the first fails**
 (T-3). pi keeps an input queued behind a run that failed
@@ -108,6 +115,43 @@ tools of every extension, and `keptModels` the model requests, but an
 extension's own durable tasks (`tasks`) run as pi runs them: their work
 outside a model request keeps the attempt alive no more than any other code,
 and does not get the stop signal. Today: do long work in a tool.
+
+## LangGraph
+
+**A graph that removes the request's message asks it again on a retry**
+(T-21). `ask` finds its retry by a message whose id is the request id. Today:
+do not remove that message from the state during the run.
+
+**A request id made at random makes a retry a second turn** (T-3, T-21). The
+retry does not find the message: it puts the message in again, after an
+error answer to the tool calls the cut-off run left open, and a tool the
+model calls runs in each turn. Today: use an id the same on every attempt.
+
+**Two asks at once on one thread are two runs at once** (T-3). `ask` does
+not queue: each reads the thread and runs the graph, as two `invoke`s of
+one thread would on any host. Today: make the asks one after the other.
+
+**A left turn's open tool calls are answered as cancelled, even when their
+effect landed** (T-26). A turn whose invocation was cancelled or killed in a
+tool call leaves the call open; the next message goes in after an error
+answer to it ("This tool call was cancelled before it finished."), whatever
+the tool had done. Today: let Restate retry the invocation rather than kill
+it; when you must, look at the callee.
+
+**Open tool calls are answered out of position** (T-26). For a call before
+the thread's last message, the error answer goes after that message, not
+after the call. Today: nothing to do.
+
+**A history view can fail for good on a key that has never had a LangGraph
+turn** (T-37). If a failure reopens the view's database session, its next
+read fails with a `TerminalError` ("no such table:
+restate_langgraph_checkpoints"). Today: a key that has had a turn, or a
+`messages()` call in a handler, has the tables and is not affected.
+
+**What a tool does is beside its span, not under it** (T-40). LangChain's
+callbacks open the spans, and nothing runs inside them, so in Restate's UI a
+tool's calls and commits are shown beside the tool's span. Today: to have a
+tool's work under a span of its own, wrap it in `ctx.span` in the tool.
 
 ## Exactly
 

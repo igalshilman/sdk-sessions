@@ -148,7 +148,7 @@ breaks where a turn leaves the window (summaries limit it); thinking blocks must
 ### The checkpointer
 
 `SqlCheckpointSaver` (`checkpointer.ts`, schema `restate-agents.langgraph`; moved to the first-release tree's `@restatedev/ai`,
-whose LangGraph is last at `fd258642`, see [integrations.md](integrations.md)):
+whose LangGraph left at `fd258642` and is back in `packages/agents/src/langgraph`, see [integrations.md](integrations.md)):
 checkpoints, channel values by version, and pending writes in three tables; a step stores only the channels it changed.
 Its queries match lists of rows, `(channel, version) IN (VALUES (?, ?), ...)` (the database refuses expressions more
 than 100 deep: a graph of about 95 channels could not be read or pruned before; mutants `langgraph-values-or-chain`,

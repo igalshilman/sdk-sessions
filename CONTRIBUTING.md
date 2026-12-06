@@ -38,7 +38,7 @@ pnpm --filter e2e versions            # ~15 s: an object across deployments, a r
 pnpm --filter e2e crash               # ~4 min: the sessions through crashes
 pnpm --filter e2e explicit-recovery   # session objects on the explicit recovery protocol
 pnpm --filter e2e leak                # an attempt's VM freed once the attempt ends (no server)
-pnpm --filter e2e turns               # ~1.5 min: pi's turns as docs/semantics.md says
+pnpm --filter e2e turns               # ~2 min: pi's and LangGraph's turns as docs/semantics.md says
 ```
 
 `real-model` runs the turns with a real model, and is not in CI: `OPENAI_API_KEY=… pnpm --filter e2e real-model`.
@@ -68,8 +68,8 @@ JavaScript with type declarations in `dist/` (`pnpm --filter <package> build:ts`
 The addon ships as one npm package per platform (`@restatedev/sessions-<platform>`, in `packages/sessions/npm`), and
 `@restatedev/sessions` lists them as optional dependencies, so a package manager installs only the one for its machine.
 CI builds them for Linux (x64 and arm64, glibc 2.35 or later) and macOS on Apple silicon, and installs the packed
-packages on each ([`packages.yml`](.github/workflows/packages.yml)). `@restatedev/agents` lists pi's packages as peer
-dependencies, at the versions it was tested with.
+packages on each ([`packages.yml`](.github/workflows/packages.yml)). `@restatedev/agents` lists each framework's packages as
+optional peer dependencies, at the versions it was tested with.
 
 ```sh
 pnpm --filter @restatedev/sessions build:dist   # the addon as published: smaller and fully optimized (takes minutes)

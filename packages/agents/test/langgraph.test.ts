@@ -596,7 +596,7 @@ describe('withLangGraph', () => {
     expect(unanswered(request)).toEqual([]);
   });
 
-  it("[T-26] a model that reuses a cut-off call's id in the next turn: LangGraph's ToolNode does not run the call, which the error answer already answers", async () => {
+  it("[T-26][A-49] a model that reuses a cut-off call's id in the next turn: LangGraph's ToolNode does not run the call, which the error answer already answers", async () => {
     /** A teller whose tool calls all have the one id `call_same`, as no provider's would. */
     class SameIds extends CountingTeller {
       override reply(messages: BaseMessage[]) {

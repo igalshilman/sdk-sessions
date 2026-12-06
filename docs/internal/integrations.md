@@ -1,5 +1,10 @@
 # The integrations that left `@restatedev/ai`: LangGraph, OpenCode, DeepSeek
 
+> **LangGraph is back.** After the 0.12.0 release `withLangGraph` returned to this tree as
+> `@restatedev/agents/langgraph` (`packages/agents/src/langgraph`, page `docs/agents/langgraph.md`, its rules in
+> `docs/semantics.md` under their old ids). What changed from `fd258642` on the way back is
+> [below](#langgraph-brought-back). This page stays the record for OpenCode and DeepSeek, and for LangGraph's history.
+
 > **A design record, not documentation.** This describes code that is no longer in this tree. A path written
 > `<hash>:<path>` is at that commit (`git show <hash>:<path>`). Read [ground.md](ground.md) first. How the agents
 > layer fitted the same frameworks to its conversation of turns is [frameworks.md](frameworks.md); this page is about
@@ -10,7 +15,7 @@ Each framework had two lineages. The agents layer's (`@restatedev/agents/langgra
 `@restatedev/ai` put only the framework's own storage in the key's database, behind one factory per framework, with
 the user writing a plain session object; their adapter files are the layer's, moved (see the adapter table of
 [sessions-seams.md](sessions-seams.md#what-the-layers-frameworks-imported-from-the-adapter-files)). This branch keeps
-pi alone (`withPi`).
+pi (`withPi`) and, since its return, LangGraph (`withLangGraph`).
 
 ## LangGraph and OpenCode
 
@@ -164,6 +169,34 @@ From the doc pages, the tests' findings and the rules' limits at `fd258642`:
    `coverage.md` from `fd258642`.
 7. Run `pnpm --filter ./packages/agents test` and `pnpm --filter e2e turns`; the two `it.fails` above should still
    fail as recorded, or be fixed and turned into tests.
+
+### LangGraph brought back
+
+The checklist above was followed for LangGraph alone (OpenCode's code, rules, tests and peers stay out). The code,
+tests, examples and page came back from `fd258642` under `packages/agents` and `docs/agents`, and were brought up to
+what changed since:
+
+- **Names.** `@restatedev/agents/langgraph`; the checkpointer's schema is `restate_langgraph` (was
+  `restate-ai.langgraph`; nothing was released with it, so no compatibility). pi keeps no named `Schema`, so the name
+  follows the tables' prefix, `restate_langgraph_`, as pi's tables are `restate_pi_`.
+- **`ask(message, { requestId })`**, as pi's: the `HumanMessage`'s id is the request id, by default `ctx.request.id`.
+  The lookup is per id: the run of the thread's last human message, with tasks pending, is resumed; any other message
+  found returns its run's answer (the message before the next human message). `fd258642` returned the thread's last
+  message and resumed whatever was pending whenever the id was found, which with several ids in one invocation would
+  give the first `ask` of a retry the second's run.
+- **Guards removed**, as none of them is LangGraph's own: the one-`ask`-per-closure `TerminalError` (T-3 today), the
+  `TerminalError` for `ask` in a view (a view's closure has no `ask` now, as its type said), and the `TerminalError`
+  for an app compiled with another checkpointer or none (the app is used as it is; without one LangGraph's own
+  `No checkpointer set` is what fails, retried). The use-after-end `Error` (T-4) stays, as pi's does.
+- **Spans** (T-40): `KeepRunAlive` shows each node's run, model request and tool call as a span, from LangChain's
+  callbacks; side by side, since nothing runs inside a span opened from a callback. Shown to observe only by comparing
+  Restate's records of `test/langgraph-spans.test.ts` with the spans and without them, span events stripped.
+- **Peers**: every framework's peers optional again (`peerDependenciesMeta`), pi's included, at `fd258642`'s
+  LangGraph versions.
+- **LangGraph's own behaviour, newly recorded:** LangGraph's `ToolNode` runs no tool call whose id a tool message of the thread answers
+  (A-49), so a model that reuses a cut-off call's id has that call skipped; the slow test model's fixed call id did
+  that in the e2e suite, and now gives each call an id of its own. Two `ask`s at once on one thread are two runs from
+  one checkpoint, and the thread keeps the one stored last (T-3).
 
 ## DeepSeek
 

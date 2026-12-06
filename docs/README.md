@@ -1,7 +1,7 @@
 # Documentation
 
-These pages tell you how to build on session objects (`@restatedev/sessions`) and how to run pi on them
-(`@restatedev/agents`). Find the question you have below, and read that page.
+These pages tell you how to build on session objects (`@restatedev/sessions`) and how to run an agent framework on
+them, pi or LangGraph (`@restatedev/agents`). Find the question you have below, and read that page.
 
 ## Start
 
@@ -24,15 +24,16 @@ These pages tell you how to build on session objects (`@restatedev/sessions`) an
 | [Operations](sessions/operations.md)           | serve, configure the cache and the object store, know the limits                  |
 | [Testing](sessions/testing.md)                 | test a session object without Restate, and against a real Restate                 |
 
-## pi
+## Agent frameworks
 
-| Page                         | Read it to                                                                   |
-| ---------------------------- | ---------------------------------------------------------------------------- |
-| [Overview](agents/README.md) | see the layers a turn passes through, and choose the factory or the pieces   |
-| [pi](agents/pi.md)           | run pi with `withPi`                                                         |
-| [Turns](agents/turns.md)     | know what a turn is, and how it ends                                         |
-| [Tools](agents/tools.md)     | write a tool that survives a retry, does long work, or waits on a service    |
-| [Limits](agents/limits.md)   | know what the integration does that you may not expect, and what to do today |
+| Page                             | Read it to                                                                  |
+| -------------------------------- | --------------------------------------------------------------------------- |
+| [Overview](agents/README.md)     | see the layers a turn passes through, and choose the factory or the pieces  |
+| [pi](agents/pi.md)               | run pi with `withPi`                                                        |
+| [LangGraph](agents/langgraph.md) | run LangGraph with `withLangGraph`                                          |
+| [Turns](agents/turns.md)         | know what a turn is, how it ends, and where the frameworks differ           |
+| [Tools](agents/tools.md)         | write a tool that survives a retry, does long work, or waits on a service   |
+| [Limits](agents/limits.md)       | know what the integrations do that you may not expect, and what to do today |
 
 ## Reference
 
