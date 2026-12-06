@@ -197,6 +197,14 @@ export class AttemptDriver {
   readonly completed: AbortSignal = this.aborter.signal;
   /** Read once: taking the input copies the body across the addon. */
   private theInput: VmInput | undefined;
+  /** Restate closed the request body. */
+  private inputClosed = false;
+  /** The process ends the attempt itself (`goAway`). */
+  private wentAway = false;
+  /** The attempt's end was written: the function's value or terminal error, or a retryable failure. */
+  private finished = false;
+  /** See {@link endedUnkept}. */
+  private unkept = false;
 
   constructor(vm: Vm, write: (chunk: Uint8Array) => void, options: AttemptOptions) {
     this.vm = vm;
@@ -215,6 +223,7 @@ export class AttemptDriver {
 
   /** The end of the request body. While the handler runs, this means Restate shut the attempt down. */
   notifyInputClosed(): void {
+    this.inputClosed = true;
     this.vm.notifyInputClosed();
     this.schedule();
   }
@@ -271,6 +280,7 @@ export class AttemptDriver {
    * elsewhere, and write it. The caller closes the response.
    */
   goAway(): void {
+    this.wentAway = true;
     if (this.vm.state() !== 'closed') this.vm.shutdown();
     this.tick();
     this.end(this.ended ?? new AttemptShutDown());
@@ -320,6 +330,15 @@ export class AttemptDriver {
   private end(reason: Error): void {
     if (this.ended !== undefined) return;
     this.ended = reason;
+    this.unkept =
+      reason instanceof AttemptShutDown &&
+      this.inputClosed &&
+      !this.wentAway &&
+      !this.finished &&
+      !this.cancellationIn &&
+      this.stop.alive === 0 &&
+      this.waiting.size === 0 &&
+      [...this.calls.values()].every((call) => call.done);
     const waiting = [...this.waiting.values()];
     this.waiting.clear();
     for (const one of waiting) one.reject(reason);
@@ -336,6 +355,20 @@ export class AttemptDriver {
 
   get over(): Error | undefined {
     return this.ended;
+  }
+
+  /**
+   * Whether Restate shut the attempt down while nothing kept it alive and it
+   * waited on nothing of Restate's: it closed the request body, the attempt
+   * had written no end of its own and knew of no cancellation, no scope
+   * counted and no database call waited (`Stop.alive` 0), and no action's
+   * result was outstanding, a call's answer included. Restate then starts the
+   * next attempt at once (S-11). Set as the attempt ends; `serveSession` logs
+   * a line for it. The driver cannot tell why Restate closed the body: see
+   * S-40 for what the line can get wrong.
+   */
+  get endedUnkept(): boolean {
+    return this.unkept;
   }
 
   // --- Cancellation
@@ -768,12 +801,14 @@ export class AttemptDriver {
   /** Fail the attempt; Restate retries it. */
   fail(message: string, stacktrace?: string, retryAfterMs?: number): void {
     if (this.ended !== undefined) return;
+    this.finished = true;
     this.vm.notifyError(message, stacktrace, retryAfterMs);
     this.schedule();
   }
 
   private last(act: (vm: Vm) => void): void {
     if (this.ended !== undefined) return;
+    this.finished = true;
     try {
       act(this.vm);
     } catch {

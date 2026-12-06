@@ -41,6 +41,14 @@ function vmHeaders(headers: Readonly<Record<string, string | string[] | undefine
   );
 }
 
+/**
+ * The line for an attempt Restate ended with nothing keeping it alive
+ * (`AttemptDriver.endedUnkept`): Restate runs the handler again at once, and
+ * would do so without end.
+ */
+export const UNKEPT =
+  "Restate ended the attempt after hearing nothing from it for its inactivity timeout, and runs the handler again from its first line: nothing kept the attempt alive. Work of the handler's own (a timer, a fetch) keeps it alive in ctx.working or ctx.stoppable; a wait on Restate inside them goes in ctx.suspendable";
+
 /** The attempts this process is serving, with what closes each one's response: a SIGTERM ends them (`goAway`). */
 const live = new Map<AttemptDriver, () => void>();
 
@@ -65,7 +73,9 @@ export function goAway(): number {
  * line for that refusal, for an attempt that fails and is retried, and for
  * one the VM failed (a protocol failure): the error's message, never the
  * input or a header. A function that settles after its attempt ended (a
- * suspension) gets none, whatever it throws.
+ * suspension) gets none, whatever it throws. A handler's attempt that Restate
+ * ended with nothing keeping it alive, and that waited on nothing of
+ * Restate's, gets one warning ({@link UNKEPT}) as it ends.
  */
 export async function serveSession(
   definition: { name: string },
@@ -127,12 +137,15 @@ export async function serveSession(
   // body ends, beside the handler.
   const ready = Promise.withResolvers<void>();
   ready.promise.catch(() => {});
+  // The body ended, rather than broke off (a reset of the stream).
+  let bodyEnded = false;
   const pump = (async () => {
     try {
       for await (const chunk of stream.body) {
         driver.notifyInput(chunk);
         if (driver.isReadyToExecute()) ready.resolve();
       }
+      bodyEnded = true;
     } catch {
       // The peer went away; the end of the body says the same.
     } finally {
@@ -152,6 +165,17 @@ export async function serveSession(
     // does the same for input its journal codec cannot decode.
     const request = driver.request(new Map(Object.entries(stream.headers)));
     invocation = { id: request.id, service: definition.name, handler: name };
+    if (!entry.view) {
+      const restarted = invocation;
+      // As the attempt ends, which may be long before the function settles. A view has no scope to keep it alive.
+      request.attemptCompletedSignal.addEventListener(
+        'abort',
+        () => {
+          if (bodyEnded && driver.endedUnkept) log('warn', UNKEPT, restarted);
+        },
+        { once: true },
+      );
+    }
     let output: Uint8Array | undefined;
     // The hooks' handler interceptors wrap all of it, as the SDK's do.
     await intercepted(

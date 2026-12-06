@@ -1,6 +1,7 @@
 // The driver of an attempt (`src/driver.ts`) over a VM of the test's: which
 // waits a cancellation rejects or refuses, the heartbeat interval as the
-// attempt starts, and what a timer can hold. The VM here makes handles and
+// attempt starts, what a timer can hold, and when an attempt Restate shut down
+// counts as one nothing kept alive. The VM here makes handles and
 // hands back the notifications the test queues; everything on the wire is in
 // packages/e2e/test.
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -23,13 +24,20 @@ class TestVm {
     return handle;
   }
 
+  /** Restate closed the input, the process shut the attempt down, or its end was written. */
+  closed = false;
+
   cancelHandle = () => 1;
   takeOutput = () => Buffer.alloc(0);
   shouldCloseOutput = () => false;
   takeAborted = (): number[] => [];
   takeNotification = () => this.queued.shift() ?? null;
   isCancelled = () => false;
-  state = () => 'running';
+  state = () => (this.closed ? 'closed' : 'running');
+  notifyInputClosed = () => void (this.closed = true);
+  shutdown = () => void (this.closed = true);
+  endSuccess = () => void (this.closed = true);
+  notifyError = () => void (this.closed = true);
   endStateWaits = () => {};
   clearScheduler = () => {};
   heartbeat = () => void this.beats++;
@@ -153,5 +161,90 @@ describe('the heartbeat interval', () => {
     scope.release();
     expect(armed.length).toBeGreaterThan(0);
     expect(Math.max(...armed)).toBeLessThanOrEqual(MAX_TIMER_MS);
+  });
+});
+
+describe('an attempt Restate shut down with nothing keeping it alive', () => {
+  /** Restate closes the request body, and the driver ticks. */
+  const shutDown = async (vm: TestVm, driver: AttemptDriver) => {
+    driver.notifyInputClosed();
+    await tick(driver);
+    expect(driver.over?.name).toBe('AttemptShutDown');
+    expect(vm.closed).toBe(true);
+  };
+
+  it('[S-40] counts when no scope is open, no database call waits, and no result is outstanding; a call already answered is not', async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    const answered = driver.call({ service: 'S', handler: 'quick', input: new Uint8Array() });
+    vm.answer('id quick', { kind: 'invocationId', id: 'inv_1' });
+    vm.answer('call quick', { kind: 'success', bytes: Buffer.from('"ok"') });
+    await tick(driver);
+    await answered.result;
+    // A scope that closed before the shutdown counts no more.
+    await driver.stop.working(async () => {});
+    await shutDown(vm, driver);
+    expect(driver.endedUnkept).toBe(true);
+  });
+
+  it('[S-40] does not count with a call outstanding, awaited or not: Restate suspends the invocation on it', async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    void driver.call({ service: 'S', handler: 'slow', input: new Uint8Array() }).result.catch(() => {});
+    await shutDown(vm, driver);
+    expect(driver.endedUnkept).toBe(false);
+  });
+
+  it('[S-40] does not count with a signal read outstanding', async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    void driver.signalRead('go', 0).catch(() => {});
+    await shutDown(vm, driver);
+    expect(driver.endedUnkept).toBe(false);
+  });
+
+  it('[S-40] does not count while a scope counts, or a database call waits (the keep-alive)', async () => {
+    for (const keep of ['scope', 'database'] as const) {
+      const vm = new TestVm();
+      const driver = attemptOn(vm);
+      const held = Promise.withResolvers<void>();
+      const kept =
+        keep === 'scope' ? driver.stop.working(() => held.promise) : driver.stop.keepAlive(() => held.promise);
+      await shutDown(vm, driver);
+      expect(driver.endedUnkept).toBe(false);
+      held.resolve();
+      await kept;
+    }
+  });
+
+  it('[S-40] does not count when the process ends the attempt (goAway)', async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    driver.goAway();
+    expect(driver.over?.name).toBe('AttemptShutDown');
+    expect(driver.endedUnkept).toBe(false);
+  });
+
+  it("[S-40] does not count after the attempt's end was written: a value, or a retryable failure", async () => {
+    for (const end of ['value', 'failure'] as const) {
+      const vm = new TestVm();
+      const driver = attemptOn(vm);
+      if (end === 'value') driver.endSuccess(new Uint8Array());
+      else driver.fail('boom');
+      await tick(driver);
+      driver.notifyInputClosed();
+      await tick(driver);
+      expect(driver.over).toBeDefined();
+      expect(driver.endedUnkept).toBe(false);
+    }
+  });
+
+  it('[S-40] does not count once the attempt knew of a cancellation', async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    vm.cancel();
+    await tick(driver);
+    await shutDown(vm, driver);
+    expect(driver.endedUnkept).toBe(false);
   });
 });
