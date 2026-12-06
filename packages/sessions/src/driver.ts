@@ -141,8 +141,8 @@ interface Call {
 
 /**
  * `spared` marks a wait a cancellation does not reject: a call's invocation
- * id, which cancelling the call needs, and the session's own waits (an
- * invocation-state read, a flush).
+ * id, which cancelling the call needs, the session's own waits (an
+ * invocation-state read), and a signal send.
  */
 interface Waiting {
   resolve: (value: unknown) => void;
@@ -651,8 +651,12 @@ export class AttemptDriver {
     );
   }
 
-  /** A signal `name` to invocation `invocationId`, with `value`, a failure, or nothing. */
-  signalSend(invocationId: string, name: string, value?: Uint8Array | restate.TerminalError): void {
+  /**
+   * A signal `name` to invocation `invocationId`, with `value` or a failure:
+   * resolves once Restate applied it. A send, which a cancellation neither
+   * refuses nor rejects: an applied send cannot be taken back.
+   */
+  signalSend(invocationId: string, name: string, value: Uint8Array | restate.TerminalError): Promise<void> {
     const failure =
       value instanceof restate.TerminalError
         ? {
@@ -662,12 +666,9 @@ export class AttemptDriver {
           }
         : null;
     const bytes = value instanceof Uint8Array ? value : null;
-    this.act((vm) => vm.signalSend(invocationId, name, bytes, failure, false, this.optionsOf(name)));
-  }
-
-  /** Resolves once every action made before it is applied. A cancellation neither refuses nor rejects it. */
-  flushActions(): Promise<void> {
-    return quiet(this.ask((vm) => vm.flush(this.optionsOf())).then(() => undefined));
+    // Its result wanted, the VM returns a handle.
+    const send = (vm: Vm) => vm.signalSend(invocationId, name, bytes, failure, true, this.optionsOf(name)) as number;
+    return quiet(this.ask(send).then(() => undefined));
   }
 
   // --- Spans, shown in Restate's UI: the actions made inside one are nested

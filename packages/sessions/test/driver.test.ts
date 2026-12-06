@@ -49,7 +49,15 @@ class TestVm {
   setState = (_scope: string, key: string, bytes: Uint8Array) =>
     void this.made.push(`set ${key} ${Buffer.from(bytes).toString()}`);
   signalRead = (name: string, index: number) => this.#make(`signal ${name}#${index}`);
-  flush = () => this.#make('flush');
+  signalSend = (
+    id: string,
+    name: string,
+    bytes: Uint8Array | null,
+    failure: { code: number; message: string } | null,
+  ) =>
+    this.#make(
+      `send ${id} ${name} ${failure === null ? Buffer.from(bytes!).toString() : `${failure.code} ${failure.message}`}`,
+    );
   call = (target: { handler: string }) => ({
     invocationId: this.#make(`id ${target.handler}`),
     result: this.#make(`call ${target.handler}`),
@@ -82,13 +90,13 @@ const outcome = (promise: Promise<unknown>) =>
   );
 
 describe('which waits a cancellation takes', () => {
-  it('[S-18][S-20] a cancellation rejects a signal read that waits, and leaves an invocation-state read, a key listing and a flush waiting', async () => {
+  it('[S-18][S-20] a cancellation rejects a signal read that waits, and leaves an invocation-state read, a key listing and a signal send waiting', async () => {
     const vm = new TestVm();
     const driver = attemptOn(vm);
     const signal = outcome(driver.signalRead('go', 0));
     const read = outcome(driver.stateGet('k'));
     const keys = outcome(driver.stateKeys());
-    const flushed = outcome(driver.flushActions());
+    const sent = outcome(driver.signalSend('inv_1', 'go', Buffer.from('1')));
     vm.cancel();
     await tick(driver);
     expect(await signal).toEqual({ error: 'CancelledError' });
@@ -96,14 +104,14 @@ describe('which waits a cancellation takes', () => {
     expect(driver.stop.cancelled).toBe(true);
     vm.answer('get k', { kind: 'success', bytes: Buffer.from('v') });
     vm.answer('keys', { kind: 'stateKeys', keys: ['k'] });
-    vm.answer('flush', { kind: 'void' });
+    vm.answer('send inv_1 go 1', { kind: 'void' });
     await tick(driver);
     expect(await read).toEqual({ value: Buffer.from('v') });
     expect(await keys).toEqual({ value: ['k'] });
-    expect(await flushed).toEqual({ value: undefined });
+    expect(await sent).toEqual({ value: undefined });
   });
 
-  it('[S-19][S-20] an owed cancellation refuses a signal read before it is made, and not an invocation-state read or a flush, which leave it owed', async () => {
+  it('[S-19][S-20] an owed cancellation refuses a signal read before it is made, and not an invocation-state read or a signal send, which leave it owed', async () => {
     const vm = new TestVm();
     const driver = attemptOn(vm);
     vm.cancel();
@@ -111,16 +119,16 @@ describe('which waits a cancellation takes', () => {
     // Nothing waited, and no stoppable scope is open: owed.
     expect(driver.stop.cancelled).toBe(false);
     const read = outcome(driver.stateGet('k'));
-    const flushed = outcome(driver.flushActions());
-    expect(vm.made).toEqual(['get k', 'flush']);
+    const sent = outcome(driver.signalSend('inv_1', 'go', Buffer.from('1')));
+    expect(vm.made).toEqual(['get k', 'send inv_1 go 1']);
     expect(driver.stop.cancelled).toBe(false);
     vm.answer('get k', { kind: 'success', bytes: Buffer.from('v') });
-    vm.answer('flush', { kind: 'void' });
+    vm.answer('send inv_1 go 1', { kind: 'void' });
     await tick(driver);
     expect(await read).toEqual({ value: Buffer.from('v') });
-    expect(await flushed).toEqual({ value: undefined });
+    expect(await sent).toEqual({ value: undefined });
     await expect(driver.signalRead('go', 0)).rejects.toBeInstanceOf(restate.CancelledError);
-    expect(vm.made).toEqual(['get k', 'flush']);
+    expect(vm.made).toEqual(['get k', 'send inv_1 go 1']);
     expect(driver.stop.cancelled).toBe(true);
   });
 });
@@ -129,7 +137,7 @@ const unused = () => {
   throw new Error('not in this test');
 };
 
-it("[S-41][S-42] a handler's ctx.invocation over the driver: storage and signals in JSON whatever the handler's serde, a key never set read as null, a signal read anew at every call, one with nothing as undefined, a failure as its TerminalError", async () => {
+it("[S-41][S-42][S-43] a handler's ctx.invocation over the driver: storage and signals in JSON whatever the handler's serde, a key never set read as null, a signal read anew at every call, one with nothing as undefined, a failure as its TerminalError; a send resolves once applied, a string rejection a TerminalError of code 500", async () => {
   const vm = new TestVm();
   const driver = attemptOn(vm);
   const request = {} as restate.SessionRequest;
@@ -152,6 +160,12 @@ it("[S-41][S-42] a handler's ctx.invocation over the driver: storage and signals
   const keys = storage.keys();
   const approvals = invocation.signal<string>('approval');
   const [first, empty, failed] = [0, 1, 2].map((i) => approvals.readAt(i));
+  const target = invocation('inv_1').signal('approval');
+  const sends = [
+    target.resolve({ ok: true }),
+    target.reject('no'),
+    target.reject(new restate.TerminalError('denied', { errorCode: 403 })),
+  ];
   vm.answer('get next', { kind: 'success', bytes: Buffer.from('3') });
   vm.answer('get order', { kind: 'success', bytes: Buffer.from('{"sku":"a","qty":2}') });
   vm.answer('get none', { kind: 'void' });
@@ -159,7 +173,10 @@ it("[S-41][S-42] a handler's ctx.invocation over the driver: storage and signals
   vm.answer('signal approval#0', { kind: 'success', bytes: Buffer.from('"yes"') });
   vm.answer('signal approval#1', { kind: 'void' });
   vm.answer('signal approval#2', { kind: 'failure', failure: { code: 403, message: 'no', metadata: [] } });
+  for (const sent of ['{"ok":true}', '500 no', '403 denied'])
+    vm.answer(`send inv_1 approval ${sent}`, { kind: 'void' });
   await tick(driver);
+  expect(await Promise.all(sends)).toEqual([undefined, undefined, undefined]);
   expect(await next).toBe(3);
   expect(await order).toEqual({ sku: 'a', qty: 2 });
   expect(await none).toBeNull();
@@ -180,6 +197,9 @@ it("[S-41][S-42] a handler's ctx.invocation over the driver: storage and signals
     'signal approval#0',
     'signal approval#1',
     'signal approval#2',
+    'send inv_1 approval {"ok":true}',
+    'send inv_1 approval 500 no',
+    'send inv_1 approval 403 denied',
     'signal approval#0',
   ]);
 });
