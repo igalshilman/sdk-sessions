@@ -26,6 +26,7 @@
 // `ask` returned (`Turn.holds`), and the view `history` reads the thread
 // through the factory's `messages()`, as `{ role, text }` (`user`,
 // `assistant`, `tool`), beside a running turn.
+import { createHash } from 'node:crypto';
 import * as restate from '@restatedev/sessions';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
@@ -99,12 +100,16 @@ class SlowModel extends BaseChatModel {
     const last = messages.at(-1)!;
     const text = await slowAnswer({ text: last.text, users, key: this.#key }, this.#seconds, options.signal);
     if (this.#fails) throw new Error(FAILS);
+    // A tool call id unique in the thread, as a provider's, and the same when the request is made again: of the
+    // request. LangGraph's ToolNode runs no call whose id a tool message of the thread already answers.
+    const asked = JSON.stringify(messages.map((m) => [m.getType(), m.text]));
+    const id = `call_nap_${createHash('sha256').update(asked).digest('hex').slice(0, 12)}`;
     const message =
       last.getType() === 'human' && callsTool(last.text, this.#toolSeconds)
         ? new AIMessage({
             content: '',
             tool_calls: Array.from({ length: this.#naps }, (_, i) => ({
-              id: i === 0 ? 'call_nap' : `call_nap_${i}`,
+              id: i === 0 ? id : `${id}_${i}`,
               name: 'nap',
               args: {},
             })),

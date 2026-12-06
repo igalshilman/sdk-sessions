@@ -6,7 +6,7 @@
 import { type AIMessage, type BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import type { StateSnapshot } from '@langchain/langgraph';
-import * as restate from '@restatedev/sessions';
+import type * as restate from '@restatedev/sessions';
 import { SqlCheckpointSaver } from './checkpointer.ts';
 import { terminalOf } from './errors.ts';
 import { KeepRunAlive } from './keepalive.ts';

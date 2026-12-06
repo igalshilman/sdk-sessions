@@ -57,9 +57,10 @@ const classOf = (serialized: Serialized | undefined) => serialized?.id?.at(-1);
  * model's class when it gives no provider.
  */
 function modelSpan(llm: Serialized | undefined, metadata: Metadata | undefined): string {
-  const provider = metadata?.ls_provider ?? classOf(llm) ?? 'unknown';
+  const given = metadata?.ls_provider;
+  const provider = typeof given === 'string' ? given : (classOf(llm) ?? 'unknown');
   const name = metadata?.ls_model_name;
-  return name === undefined ? `model ${String(provider)}` : `model ${String(provider)}/${String(name)}`;
+  return typeof name === 'string' ? `model ${provider}/${name}` : `model ${provider}`;
 }
 
 /**
@@ -197,7 +198,8 @@ export class KeepRunAlive extends BaseCallbackHandler {
   ) {
     const node = metadata?.langgraph_node;
     if (typeof node !== 'string' || runName !== node) return;
-    if (!tags?.includes(`graph:step:${String(metadata?.langgraph_step)}`) || tags.includes('langsmith:hidden')) return;
+    const step = metadata?.langgraph_step;
+    if (typeof step !== 'number' || !tags?.includes(`graph:step:${step}`) || tags.includes('langsmith:hidden')) return;
     this.#show(runId, `node ${node}`);
   }
 

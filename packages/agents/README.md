@@ -1,26 +1,37 @@
 # @restatedev/agents
 
-pi on [`@restatedev/sessions`](../sessions/README.md). The integration is
-pi-durable's own storage moved into a session object's database (`ctx.db`),
-plus the little a turn needs to survive a crash in a handler and to stop when
-it is cancelled. You write a plain `restate.sessionObject`, open pi over
-`ctx.db` with the integration, and use pi as its own docs describe. pi keeps
-its own history.
+Agent frameworks on [`@restatedev/sessions`](../sessions/README.md): pi and
+LangGraph. An integration here is a framework's own storage moved into a
+session object's database (`ctx.db`), plus the little a turn needs to
+survive a crash in a handler and to stop when it is cancelled. You write a
+plain `restate.sessionObject`, open the framework over `ctx.db` with the
+integration, and use the framework as its own docs describe. The framework
+keeps its own history.
 
-The guide to the integration, page by page, starts at [`docs/README.md`](../../docs/README.md).
+The guide to these integrations, page by page, starts at [`docs/README.md`](../../docs/README.md).
 
-The entry is `@restatedev/agents/pi`. pi's packages are peer dependencies:
-install `@earendil-works/pi-durable` `~1.7.0`, `@earendil-works/pi-ai`
-`~1.7.0` and `@earendil-works/chord` `~1.7.0` beside `@restatedev/sessions`,
-so that your code and the integration share them.
+Each framework is an entry of its own. Every framework package is an
+optional peer dependency, so nothing is installed for you: install the
+packages of the entry you use beside `@restatedev/sessions`, so that your
+code and the integration share them.
 
-pi's providers read the model's key from the environment of the process that
-serves the session object, not from Restate: `openaiProvider()` reads
-`OPENAI_API_KEY`, and each other provider of `@earendil-works/pi-ai` its own
-variable ([the model's key](../../docs/agents/pi.md#the-models-key)).
+| Entry                          | Framework  | Packages to install                                                                                       |
+| ------------------------------ | ---------- | --------------------------------------------------------------------------------------------------------- |
+| `@restatedev/agents/pi`        | pi-durable | `@earendil-works/pi-durable` `~1.7.0`, `@earendil-works/pi-ai` `~1.7.0`, `@earendil-works/chord` `~1.7.0` |
+| `@restatedev/agents/langgraph` | LangGraph  | `@langchain/langgraph` `^1.7.3`, `@langchain/langgraph-checkpoint` `^1.2.2`, `@langchain/core` `^1.4.0`   |
+
+The released 0.12.0 has the pi entry alone; the LangGraph entry is in this
+repository's `main` until the next release
+([install](../../docs/agents/langgraph.md#install) says how to get it today).
+
+The model's key is read from the environment of the process that serves the
+session object, not from Restate: pi's `openaiProvider()` and LangChain's
+`ChatOpenAI` read `OPENAI_API_KEY`, and each other provider its own variable
+([the model's key](../../docs/agents/pi.md#the-models-key)).
 
 A handler is not replayed: a retried attempt runs from its first line,
-against what the database holds. What the integration settles:
+against what the database holds. What every integration has to settle is
+the same:
 
 - **The attempt is kept alive while a model answers or a tool runs.** Each
   model request and each tool call, a call of Restate's (`ctx.rpc`) the tool
@@ -46,11 +57,15 @@ against what the database holds. What the integration settles:
   that call's invocation and ends the turn the same way; no model request is
   answered after it. The next message takes one model request, which holds
   the cancelled message. A tool that ignores the signal runs to its end: pi
-  waits for it, then ends the turn as cancelled.
+  waits for it, then ends the turn as cancelled; LangGraph ends the turn at
+  once and leaves the tool's function running.
 - **An attempt that ends mid-request stops too:** its request is aborted,
   and the retried attempt asks again. pi counts each such cut-off with the
   model's errors against its retry policy: a request cut off four times ends
-  the turn unanswered.
+  the turn unanswered. LangGraph asks again with no limit.
+- **Each step of a turn is a span** in Restate's UI, which only shows it:
+  pi's model requests and tool calls; LangGraph's nodes, model requests and
+  tool calls.
 
 So a tool's call to another object does not suspend the invocation, unless
 the tool awaits it in `ctx.suspendable`. A call outside a
@@ -60,7 +75,7 @@ holding no process; a cancellation then ends the turn but not that call (a
 [known limit](../sessions/README.md#known-limits)).
 
 What a turn does, rule by rule, what the tests show of it and what it
-assumes of Restate, pi and you is specified in
+assumes of Restate, the frameworks and you is specified in
 [`docs/semantics.md`](../../docs/semantics.md).
 
 ## pi
@@ -178,21 +193,116 @@ The pieces, for a need the factory does not cover: `openSqlKvStorage`,
   default `ctx.db`: give it the database you gave `openSqlKvStorage` (the
   same object, not a wrapper of it).
 
+## LangGraph
+
+Example: [`basic/langgraph.ts`](../examples/basic/langgraph.ts).
+
+`withLangGraph(options)` is configured once, at module scope, and runs each
+invocation's closure, in a handler or a view:
+
+```ts
+const langgraph = withLangGraph({
+  app: (ctx, checkpointer) => graph(ctx).compile({ checkpointer }), // or createReactAgent({ llm, tools, checkpointer })
+});
+
+chat: (ctx, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
+history: (ctx) => langgraph(ctx, ({ messages }) => messages()), // a view
+```
+
+`options` are `app`, which builds the invocation's app with the checkpointer
+it is given (LangGraph binds tools as the graph is built, so tools that need
+`ctx` are made there; an app compiled with another checkpointer, or none, is
+used as it is), and the `thread` (default `'main'`). The closure gets, fresh
+for each invocation:
+
+- `ask(message, { requestId })`: a run of the thread for a message whose id is `requestId` (default: the invocation
+  id); returns the text of the run's last message. Not in a view.
+- `messages()`: the thread's messages, `[]` for a new thread; runs nothing.
+- `app`: the invocation's app, built on first use.
+- `config`: the thread, `durability: 'sync'`, `callbacks` and `signal`, for your own `invoke` or `stream`.
+
+Exported types: `LangGraphOptions`, `LangGraph`, `LangGraphView`, `AskOptions`.
+
+On a retry `ask` finds its message in the thread by its id: the run of the
+thread's last message, cut off, is resumed from its last step, and a message
+whose run ended returns that run's answer without running. In one attempt, a
+second `ask` under an id the thread holds gets that answer and stores
+nothing, so a second turn in one invocation passes another `requestId`; an id
+of the caller's own makes a message idempotent across invocations. The id
+must be the same on every attempt: one made at random makes a retry a second
+turn. Ask one after the other: two asks at once are two runs of the thread
+from one checkpoint, and the thread keeps the one that stored last
+([LangGraph](../../docs/agents/langgraph.md#the-request-id)). A new message
+goes in with an error answer ahead of it for each tool call a cut-off turn
+(cancelled, or never retried) left open, since a model provider rejects a
+request with an unanswered call. `config` stores each step before the next,
+keeps each model request and each tool alive and shows each node, model
+request and tool call as a span (`KeepRunAlive` in its `callbacks`), and
+stops the run on a cancellation (its `signal`). An error a retry would meet
+again ends the invocation (`terminalOf`), and the scopes are released when
+the closure ends. In a view the closure gets `messages()`, `app`, and a
+`config` with the thread only; `app` is given the view's context, and only
+reads. A graph that removes the message during the run is asked the message
+again on the retry.
+
+The pieces, for a need the factory does not cover: `SqlCheckpointSaver`,
+`KeepRunAlive`, `terminalOf`.
+
+- `compile({ checkpointer: new SqlCheckpointSaver(ctx.db) })`, and invoke with
+  `durability: 'sync'`.
+- `const kept = new KeepRunAlive(ctx)`, `callbacks: [kept]` in the run's
+  config, and `kept.releaseAll()` once the run has ended. A tool run by
+  `ToolNode`, or invoked from a node of your own, is covered; a tool's
+  function called directly, outside LangChain's runnable machinery, is not.
+  Each node's run, model request and tool call it sees is a span
+  (`node <name>`, `model <provider>/<model name>`, `tool <name>`), side by
+  side; `releaseAll()` ends those still open.
+- A tool that awaits its call in `ctx.suspendable` lets the invocation
+  suspend on it. The callback opens the tool's scope apart from the tool's
+  function, so `KeepRunAlive` tells `ctx.suspendable` the scope by the tool
+  run LangChain carries to the function: a tool made with LangChain's `tool`
+  is found, and its scope stops counting while the call is pending. When the
+  call answers, the next attempt resumes the run from its last step, which
+  runs the tool again with the same tool call id, and its idempotency key
+  reaches the same invocation. A tool whose function LangChain runs another
+  way (a subclass's own `_call`), or a `ctx.suspendable` inside a run the
+  tool starts, finds no scope: nothing is stopped, and the tool is kept
+  alive for its whole length.
+- Give the run's `HumanMessage` the request's id. On a retry, if the thread
+  has it, resume with `invoke(null, config)`, or return the last message if
+  the run finished.
+  Your own `invoke` with a new message after a cut-off turn has to answer
+  the tool calls it left open itself (a `ToolMessage` for each, ahead of the
+  message).
+- `terminalOf(error)`: LangGraph's own errors that a retry meets again (the
+  recursion limit, an invalid update, no input) as terminal errors.
+- A crash in a tool resumes the run without asking the model again.
+- History is read in a view (`getState` over the saver, given the view's
+  `ctx.db`), and writes and runs nothing.
+- **Stopping a turn:** `signal: kept.signal` in the run's config (a
+  callback cannot hand a request or a tool one). It aborts as a scope's stop
+  signal does while a request is out or a tool runs, and reaches a tool as
+  `config.signal`; LangGraph then stops the run, ends the step as aborted
+  and runs no node more. The run fails, which ends the invocation as
+  cancelled. The history holds the cancelled message with no reply.
+
 ## Tables
 
-The integration's tables are `restate_pi_*` (pi's) and `restate_withpi_writer` (which invocation last wrote pi's
-storage) in `ctx.db`. Give yours other names: a table of yours named `restate_withpi_writer` with another shape fails every turn.
+The integrations' tables are in `ctx.db`: `restate_pi_*` (pi's) and `restate_withpi_writer` (which invocation last
+wrote pi's storage), and `restate_langgraph_*` (LangGraph's checkpoints, schema `restate_langgraph`). Give yours other
+names: a table of yours named `restate_withpi_writer` with another shape fails every pi turn.
 
 ## Tests
 
-`pnpm --filter @restatedev/agents test`: on scripted models (`test/fakes/`), a
-turn whose attempt dies in a tool call and is finished by the next attempt,
-turns stopped during a model request and a tool's call (`test/stop.test.ts`),
-a long tool kept alive and stopped (`test/tools.test.ts`), and a tool
-awaiting its call in `ctx.suspendable` (`test/suspendable.test.ts`);
-pi-durable's storage suite; and a check that the entry reaches only pi's
-packages. `test/slow.ts` is a session object whose model takes
+`pnpm --filter @restatedev/agents test`: for each framework, on scripted models
+(`test/fakes/`), a turn whose attempt dies in a tool call and is finished by
+the next attempt, turns stopped during a model request and a tool's call
+(`test/stop.test.ts`), a long tool kept alive and stopped
+(`test/tools.test.ts`), and a tool awaiting its call in `ctx.suspendable`
+(`test/suspendable.test.ts`); pi-durable's and LangGraph's storage suites;
+and a check that each entry reaches only its own framework. `test/slow.ts`
+(pi) and `test/slow-langgraph.ts` are session objects whose model takes
 `SLOW_SECONDS` (default 75) to answer, with a tool whose call takes
 `SLOW_TOOL_SECONDS` (in `ctx.suspendable` with `SLOW_TOOL_SUSPENDS=1`) or
 that works `SLOW_WORK_SECONDS`, for a real server (give `PORT`;
-`NO_KEEPALIVE=1` turns the keep-alive off).
+`NO_KEEPALIVE=1` turns pi's keep-alive off).

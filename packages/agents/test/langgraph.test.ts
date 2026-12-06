@@ -15,7 +15,13 @@ import { tool } from '@langchain/core/tools';
 import { Annotation, MessagesAnnotation, START, StateGraph } from '@langchain/langgraph';
 import { createReactAgent, ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { KeepRunAlive, type LangGraph, SqlCheckpointSaver, terminalOf, withLangGraph } from '@restatedev/agents/langgraph';
+import {
+  KeepRunAlive,
+  type LangGraph,
+  SqlCheckpointSaver,
+  terminalOf,
+  withLangGraph,
+} from '@restatedev/agents/langgraph';
 import { Teller } from './fakes/langgraph.ts';
 import { bankDyingIn, objectOf, type Span } from './attempt.ts';
 
@@ -284,6 +290,27 @@ describe('withLangGraph', () => {
     expect(model.asked).toEqual(['Hello', 'Please move 5 from 1 to 2', 'moved 5']);
     expect(calls).toHaveLength(2);
     expect(calls[1]![1].idempotencyKey).toBe(calls[0]![1].idempotencyKey);
+  });
+
+  it('[T-3] two asks made at once under different ids: two runs from the same checkpoint, each answered, and the thread keeps the run that stored last', async () => {
+    const model = new CountingTeller({});
+    const { object, calls } = bankDyingIn(bank, []);
+    const teller = tellerOf(model);
+    const answers = await object.run('inv1', (ctx) =>
+      teller(ctx, ({ ask }) =>
+        Promise.all([ask('Hello', { requestId: 'a' }), ask('Please move 5 from 1 to 2', { requestId: 'b' })]),
+      ),
+    ).result;
+    expect(answers).toEqual(['Ask me to "move 5 from 1 to 2", or to "audit" the books.', 'Done: moved 5']);
+    expect(model.asked).toEqual(['Hello', 'Please move 5 from 1 to 2', 'moved 5']);
+    expect(calls).toHaveLength(1);
+    // The first run's message and answer are not in the thread: the second run, from the same checkpoint, stored last.
+    expect(await object.read(historyOf(teller))).toEqual([
+      'human: Please move 5 from 1 to 2',
+      'ai: On it.',
+      'tool: moved 5',
+      'ai: Done: moved 5',
+    ]);
   });
 
   it('[T-3] an id that differs between attempts: the retry does not find the cut-off message and asks it again, after an error answer to its open call', async () => {
@@ -569,6 +596,28 @@ describe('withLangGraph', () => {
     expect(unanswered(request)).toEqual([]);
   });
 
+  it("[T-26] a model that reuses a cut-off call's id in the next turn: LangGraph's ToolNode does not run the call, which the error answer already answers", async () => {
+    /** A teller whose tool calls all have the one id `call_same`, as no provider's would. */
+    class SameIds extends CountingTeller {
+      override reply(messages: BaseMessage[]) {
+        const reply = super.reply(messages);
+        for (const call of reply.tool_calls ?? []) call.id = 'call_same';
+        return reply;
+      }
+    }
+    const model = new SameIds({});
+    const { object, calls, inTool } = bankDyingIn(bank, [1]);
+    const teller = tellerOf(model);
+    const left = object.run('inv1', (ctx) => teller(ctx, ({ ask }) => ask('Please move 5 from 1 to 2')));
+    await inTool(1);
+    left.kill();
+    const answer = await object.run('inv2', (ctx) => teller(ctx, ({ ask }) => ask('Please move 7 from 1 to 2'))).result;
+    // The second call has the id the error answer of T-26 answers: not run, and the model is asked again at once.
+    expect(calls).toHaveLength(1);
+    expect(answer).toBe('Ask me to "move 5 from 1 to 2", or to "audit" the books.');
+    expect(model.asked).toEqual(['Please move 5 from 1 to 2', 'Please move 7 from 1 to 2', 'On it.']);
+  });
+
   it('[T-26] adds no message ahead of the next one when no tool call is open', async () => {
     const model = new RecordingTeller({});
     const { object } = bankDyingIn(bank, []);
@@ -630,28 +679,59 @@ class BothTeller extends Teller {
         ],
       });
     }
-    return new AIMessage(`Done: ${messages.filter((m) => m.getType() === 'tool').map((m) => m.text).join(', ')}`);
+    return new AIMessage(
+      `Done: ${messages
+        .filter((m) => m.getType() === 'tool')
+        .map((m) => m.text)
+        .join(', ')}`,
+    );
   }
 }
 
 /** A graph of `model` and `tools`, until the model answers. */
-const toolGraph = (model: Teller, tools: ConstructorParameters<typeof ToolNode>[0]) => (checkpointer: SqlCheckpointSaver) =>
-  new StateGraph(MessagesAnnotation)
-    .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
-    .addNode('tools', new ToolNode(tools))
-    .addEdge('__start__', 'model')
-    .addConditionalEdges('model', toolsCondition)
-    .addEdge('tools', 'model')
-    .compile({ checkpointer });
+const toolGraph =
+  (model: Teller, tools: ConstructorParameters<typeof ToolNode>[0]) => (checkpointer: SqlCheckpointSaver) =>
+    new StateGraph(MessagesAnnotation)
+      .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
+      .addNode('tools', new ToolNode(tools))
+      .addEdge('__start__', 'model')
+      .addConditionalEdges('model', toolsCondition)
+      .addEdge('tools', 'model')
+      .compile({ checkpointer });
+
+/** A tool turn of the teller, with its spans recorded in `spans` if given: what it asked, called, kept and committed. */
+async function tellerTurn(spans?: Span[]) {
+  const model = new CountingTeller({});
+  const { object, calls, keptInTool } = bankDyingIn(bank, []);
+  model.open = () => object.open();
+  let commits = 0;
+  const answer = await object.run(
+    'inv1',
+    (ctx) => tellerOf(model)(ctx, ({ ask }) => ask('Please move 5 from 1 to 2')),
+    { spans, onSync: async () => void commits++ },
+  ).result;
+  return {
+    answer,
+    asked: model.asked,
+    kept: model.kept,
+    keptInTool,
+    calls: calls.map(([n, c]) => [n, c.idempotencyKey]),
+    commits,
+  };
+}
 
 describe('withLangGraph: spans', () => {
-  it('[T-40] makes each model request a span `model <provider>/<model name>`, each tool call `tool <name>` and each node\'s run `node <name>`, in the order LangGraph runs them', async () => {
+  it("[T-40] makes each model request a span `model <provider>/<model name>`, each tool call `tool <name>` and each node's run `node <name>`, in the order LangGraph runs them", async () => {
     const model = new CountingTeller({});
     const { object, calls } = bankDyingIn(bank, []);
     const spans: Span[] = [];
-    const answer = await object.run('inv1', (ctx) => tellerOf(model)(ctx, ({ ask }) => ask('Please move 5 from 1 to 2')), {
-      spans,
-    }).result;
+    const answer = await object.run(
+      'inv1',
+      (ctx) => tellerOf(model)(ctx, ({ ask }) => ask('Please move 5 from 1 to 2')),
+      {
+        spans,
+      },
+    ).result;
     expect(answer).toBe('Done: moved 5');
     expect(spans).toEqual([
       { name: 'node model' },
@@ -666,22 +746,10 @@ describe('withLangGraph: spans', () => {
   });
 
   it('[T-40] the turn is the same with the spans: the same model requests, calls, scopes and commits', async () => {
-    const run = async (spans?: Span[]) => {
-      const model = new CountingTeller({});
-      const { object, calls, keptInTool } = bankDyingIn(bank, []);
-      model.open = () => object.open();
-      let commits = 0;
-      const answer = await object.run(
-        'inv1',
-        (ctx) => tellerOf(model)(ctx, ({ ask }) => ask('Please move 5 from 1 to 2')),
-        { spans, onSync: async () => void commits++ },
-      ).result;
-      return { answer, asked: model.asked, kept: model.kept, keptInTool, calls: calls.map(([n, c]) => [n, c.idempotencyKey]), commits };
-    };
     const spans: Span[] = [];
-    const shown = await run(spans);
+    const shown = await tellerTurn(spans);
     expect(spans).toHaveLength(6);
-    expect(shown).toEqual(await run());
+    expect(shown).toEqual(await tellerTurn());
   });
 
   it('[T-40] puts the spans under the span the closure runs in; what a tool opens is beside its span, not under it', async () => {
@@ -693,9 +761,13 @@ describe('withLangGraph: spans', () => {
         toolGraph(model, [working(ctx, 'first', 50, atWork), working(ctx, 'second', 50, atWork)])(checkpointer),
     });
     const spans: Span[] = [];
-    const answer = await object.run('inv1', (ctx) => ctx.span('outer', () => teller(ctx, ({ ask }) => ask('Do both'))), {
-      spans,
-    }).result;
+    const answer = await object.run(
+      'inv1',
+      (ctx) => ctx.span('outer', () => teller(ctx, ({ ask }) => ask('Do both'))),
+      {
+        spans,
+      },
+    ).result;
     expect(answer).toBe('Done: first done, second done');
     // The two tool calls of one reply were at work at once: a span each.
     expect(atWork.most).toBe(2);
@@ -720,12 +792,17 @@ describe('withLangGraph: spans', () => {
       async () => {
         throw new Error('the tool broke');
       },
-      { name: 'transfer', description: 'Move money.', schema: z.object({ from: z.number(), to: z.number(), amount: z.number() }) },
+      {
+        name: 'transfer',
+        description: 'Move money.',
+        schema: z.object({ from: z.number(), to: z.number(), amount: z.number() }),
+      },
     );
     const teller = withLangGraph({ app: (_ctx, checkpointer) => toolGraph(model, [broken])(checkpointer) });
     const spans: Span[] = [];
-    const answer = await object.run('inv1', (ctx) => teller(ctx, ({ ask }) => ask('Please move 5 from 1 to 2')), { spans })
-      .result;
+    const answer = await object.run('inv1', (ctx) => teller(ctx, ({ ask }) => ask('Please move 5 from 1 to 2')), {
+      spans,
+    }).result;
     expect(answer).toMatch(/^Done: Error: the tool broke/);
     expect(spans).toEqual([
       { name: 'node model' },
