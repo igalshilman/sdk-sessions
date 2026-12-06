@@ -69,6 +69,14 @@ jobs:
             fi
           done
 
+          # The pages that tell a reader to copy the tutorial take it at this tag.
+          for doc in README.md packages/template/README.md; do
+            if ! grep -q "restatedev/sdk-sessions/packages/template#v$VERSION wallet" "$doc"; then
+              echo "::error::$doc does not copy the tutorial at v$VERSION. Create the release tag with .tools/prepare-release.sh"
+              exit 1
+            fi
+          done
+
           if [[ "$VERSION" == *-* ]]; then
             # A pre-release (0.3.0-rc.1, 0.3.0-alpha.0) must not be published under the
             # `latest` dist-tag (the default), or a plain install would get it: its
