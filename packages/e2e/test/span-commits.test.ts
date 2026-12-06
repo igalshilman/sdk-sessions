@@ -1,9 +1,9 @@
 // Where Restate's attempt record puts a handler's commits relative to its
 // spans (`ctx.span`), against a real Restate server: a statement on `ctx.db`
 // inside a span, a transaction inside a span, a read inside a span and a
-// statement after it, a statement a span starts and does not await, the same
-// on a database beside the object's own; and the commit of the object's schema
-// on a key's first invocation.
+// statement after it, a statement a span starts and does not await, a text of
+// several statements in one call, the same on a database beside the object's
+// own; and the commit of the object's schema on a key's first invocation.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
 import { database } from '@restatedev/sessions/internal';
@@ -38,6 +38,17 @@ const spanned = restate.sessionObject({
       });
       await statement;
       return 'late';
+    },
+    /** A text of two statements in one call, in a span `batch`: both rows land. */
+    batch: async (ctx: restate.SessionContext) => {
+      const id = ctx.request.id;
+      await ctx.span('batch', () =>
+        ctx.db.execute(
+          `INSERT INTO orders (id, status) VALUES ('${id}/a', 'batched'); INSERT INTO orders (id, status) VALUES ('${id}/b', 'batched')`,
+        ),
+      );
+      const rows = await ctx.db.query<{ n: number }>("SELECT count(*) AS n FROM orders WHERE id LIKE ? || '/%'", [id]);
+      return rows[0]!.n;
     },
     /** On the database `notes` beside the object's: a statement in no span, then one in `jot`, a transaction in `file`. */
     beside: async (ctx: restate.SessionContext) => {
@@ -108,6 +119,16 @@ describe.skipIf(skip)("a handler's commits and its spans in Restate's record, ag
   it('[S-39] a statement started in a span that ends before it commits is nested under that span, and the handler answers', async () => {
     expect((await call('SpanCommits/k1/late')).body).toBe('late');
     expect(await commitsOf(await invocationOf('SpanCommits', 'k1', 'late'))).toEqual(['span late', 'commit in late']);
+  });
+
+  it('[S-39] a text of several statements in one call, in a span, commits once, nested under the span', async () => {
+    // On a key's second invocation: its first also commits the schema.
+    expect((await call('SpanCommits/kb/batch')).body).toBe(2);
+    expect((await call('SpanCommits/kb/batch')).body).toBe(2);
+    expect(await commitsOf(await invocationOf('SpanCommits', 'kb', 'batch'))).toEqual([
+      'span batch',
+      'commit in batch',
+    ]);
   });
 
   it("[S-39] on a database beside the object's, a statement's and a transaction's commit are nested under the span they run in", async () => {
