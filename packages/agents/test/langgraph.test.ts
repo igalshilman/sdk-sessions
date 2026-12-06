@@ -23,6 +23,7 @@ import {
   terminalOf,
   withLangGraph,
 } from '@restatedev/agents/langgraph';
+import { markModelRequestError } from '../src/langgraph/errors.ts';
 import { Teller } from './fakes/langgraph.ts';
 import { bankDyingIn, objectOf, type Span } from './attempt.ts';
 
@@ -686,6 +687,23 @@ describe('withLangGraph', () => {
       expect(failed).not.toBeInstanceOf(restate.TerminalError);
       expect(await object.run('inv1', chat).result).toMatch(/^Ask me/);
       expect(model.requests).toHaveLength(2);
+    });
+
+    // Tested directly on `errors.ts`: LangGraph adds a property to a thrown error, so a frozen one fails inside LangGraph.
+    it('[T-24] a frozen error carrying a 400: terminal when marked (also through a cause chain), retryable when unmarked', () => {
+      const unmarked = Object.freeze(shaped('400 Frozen unmarked', { status: 400 }));
+      expect(terminalOf(unmarked)).toBeUndefined();
+
+      const marked = Object.freeze(shaped('400 Frozen marked', { status: 400 }));
+      markModelRequestError(marked);
+      expect(terminalOf(marked)).toBeInstanceOf(restate.TerminalError);
+      expect(terminalOf(marked)?.message).toBe(refused(400));
+      expect(terminalOf(new Error('wrapped', { cause: marked }))?.message).toBe(refused(400));
+
+      expect(() => markModelRequestError('not an object')).not.toThrow();
+      expect(() => markModelRequestError(undefined)).not.toThrow();
+      expect(terminalOf('not an object')).toBeUndefined();
+      expect(terminalOf(undefined)).toBeUndefined();
     });
   });
 

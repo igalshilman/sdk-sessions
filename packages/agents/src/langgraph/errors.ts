@@ -18,8 +18,8 @@ export function bounded(error: unknown): string {
 /** The client error statuses that say "try again later": timeout, conflict, too early, too many requests. */
 const LATER = new Set([408, 409, 425, 429]);
 
-/** How `KeepRunAlive` marks an error a model request failed with (a non-enumerable property, as LangChain's marks). */
-const MODEL_REQUEST = Symbol.for('restate.agents.langgraph.modelRequestError');
+/** Errors a model request of a run failed with, marked without mutating them (so frozen errors work too). */
+const modelRequestErrors = new WeakSet<object>();
 
 /**
  * Mark `error` as the error a model request of the run failed with: `KeepRunAlive.handleLLMError` does, for each
@@ -27,14 +27,10 @@ const MODEL_REQUEST = Symbol.for('restate.agents.langgraph.modelRequestError');
  */
 export function markModelRequestError(error: unknown): void {
   if (typeof error !== 'object' || error === null) return;
-  try {
-    Object.defineProperty(error, MODEL_REQUEST, { value: true, configurable: true });
-  } catch {
-    // A frozen error stays unmarked, and so retryable.
-  }
+  modelRequestErrors.add(error);
 }
 
-const marked = (error: object) => Object.getOwnPropertyDescriptor(error, MODEL_REQUEST)?.value === true;
+const marked = (error: object) => modelRequestErrors.has(error);
 
 /** `error` and the errors of its `cause` chain, in order: at most eight, each once. */
 function causes(error: unknown): object[] {
