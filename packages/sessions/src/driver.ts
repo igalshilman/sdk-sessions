@@ -630,11 +630,12 @@ export class AttemptDriver {
   }
 
   // --- Spans, shown in Restate's UI: the actions made inside one are nested
-  // under it
+  // under it (a database's commit only as a transaction's: see `commitSends`
+  // in session.ts)
 
   /**
-   * Run `fn` inside a span `name`: the actions it makes (calls, sends,
-   * commits) are inside it. It ends with `fn`: with its value (`output`
+   * Run `fn` inside a span `name`: the actions it makes (calls, sends, the
+   * commits of its transactions) are inside it. It ends with `fn`: with its value (`output`
    * serializes it, if given), or its failure. An attempt that ended leaves
    * it to Restate, which ends what an attempt left open.
    */
