@@ -123,10 +123,11 @@ the turn: `ask` rejects with a `TerminalError`, which Restate does not retry,
 and the caller gets that error. Its message names pi's reason only,
 `unanswered: model_error`; the provider's message, which can echo what the
 request carried, is on the turn's span (`withPi.ask`) in Restate's UI.
-In LangGraph a model request the provider refused as it would again (a 4xx
-status but 408, 409, 425 and 429) ends the turn with a `TerminalError` that
-names the status only ("the model request was refused (401)"), which Restate
-does not retry. Any other failure is
+In LangGraph an error in the run carrying an HTTP 4xx status other than 408,
+409, 425 and 429 (or LangChain's `ContextOverflowError`, or LangGraph's
+`GraphRecursionError`, `InvalidUpdateError` or `EmptyInputError`) ends the turn
+with a `TerminalError` that names the error or status only ("request refused
+(401)"), which Restate does not retry. Any other failure is
 retryable: the attempt fails, Restate retries the invocation as its retry
 policy says, and each retry resumes the run; this package sets no limit. The
 provider's message is on the model request's span.
@@ -148,7 +149,7 @@ is resumed, whatever its request id.
 | Cancelled in a tool that ignores it   | the turn ends after the tool                                                        | the turn ends at once                                                              |
 | Cancelled after the answer was stored | ends cancelled                                                                      | answers                                                                            |
 | A turn another invocation left        | aborted; its message stays, with no reply                                           | its open tool calls answered with an error message                                 |
-| `ctx.suspendable` in a tool           | suspends                                                                            | suspends, in a tool made with `tool`                                               |
+| `ctx.suspendable` in a tool           | suspends                                                                            | pauses the run's scope (put concurrent long work in `ctx.working`)                 |
 | A turn's spans in Restate's UI        | a model request, a tool call (what the tool does under it)                          | a node, a model request, a tool call, side by side                                 |
 
 ## A turn cut off in a tool call, and resumed

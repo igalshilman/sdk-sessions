@@ -107,7 +107,7 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   without a Restate server: packed, linted (publint, Are the Types Wrong?),
   and installed with npm into a project with pi, whose integration loads and
   type-checks in a session object, while the LangGraph entry names the
-  package it lacks; then LangGraph's packages, after which `withLangGraph`
+  package it lacks; then LangGraph's packages, after which `@restatedev/agents/langgraph`
   loads and type-checks too; then the tutorial, copied out of the tree
   and installed with npm from the same tarballs: its lessons type-check, and
   lesson 1 answers discovery (`pnpm --filter e2e packaging`).
