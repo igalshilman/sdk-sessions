@@ -19,7 +19,8 @@
 //   `fetch` adds. The host's base fetch must be `scriptedFetch`, which plays
 //   the provider's endpoint.
 //
-// `script.requests` keeps each request's prompt, title requests apart.
+// `script.requests` keeps each request's prompt, title requests apart, in
+// `script.titles`.
 // `teller` is a reply of the bank's teller, for the integration's tests.
 import { randomUUID } from 'node:crypto';
 import type {
@@ -92,6 +93,8 @@ export const script = {
     throw new Error('the model was asked, and no test expected it');
   },
   requests: [] as Request[],
+  /** OpenCode's title requests, which offer no tools. */
+  titles: [] as Request[],
   response: 'streams' as 'streams' | 'waits',
   signals: [] as (AbortSignal | undefined)[],
   ownFetch: undefined as typeof globalThis.fetch | undefined,
@@ -138,7 +141,7 @@ const modelWith = (fetch: typeof globalThis.fetch | undefined) =>
       if (!title) {
         script.requests.push(request);
         script.signals.push(options.abortSignal);
-      }
+      } else script.titles.push(request);
       if (!title && script.response === 'waits') return waiting(request, options, script.ownFetch ?? fetch);
       return streaming(request, options, title);
     },

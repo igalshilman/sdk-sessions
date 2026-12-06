@@ -1,12 +1,14 @@
 // What OpenCode, booted as `openOpenCode` boots it, takes from the machine it
-// runs on (docs/semantics.md A-46, A-47, T-38): a machine is a home directory,
+// runs on (docs/semantics.md A-50, A-51, T-38): a machine is a home directory,
 // the working directory and OpenCode's own directories, all made here under a
 // temporary directory of the test's own, with skills, `AGENTS.md`, an
 // `opencode.json` naming an instruction file, and a command line's `auth.json`
 // in them. The scripted model's first request shows what reached it, and the
 // key's database `opencode` what was stored. OpenCode's global paths are fixed
 // when its modules load (`@opencode/util` `global-roots`), so the environment
-// is set before they are imported, and restored after.
+// is set before they are imported, and restored after. A marker is in the
+// process's environment too, and every model request is read, OpenCode's
+// title requests included.
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +31,7 @@ const VARIABLES = [
   'AWS_CONFIG_FILE',
   'AWS_SHARED_CREDENTIALS_FILE',
   'CLOUDSDK_CONFIG',
+  'MACHINE_MARKER',
 ] as const;
 const saved = Object.fromEntries(VARIABLES.map((name) => [name, process.env[name]]));
 const cwd = process.cwd();
@@ -49,6 +52,9 @@ for (const name of [
 ] as const) {
   set(name, undefined);
 }
+
+// A variable of the process's environment, which no model request may carry.
+set('MACHINE_MARKER', 'MARKER_ENVIRONMENT_VARIABLE');
 
 /** The machine: its home, its working directory (a project in the home), and OpenCode's config directory. */
 const home = join(ROOT, 'home');
@@ -117,6 +123,7 @@ const text = (_key: string, value: unknown) =>
  */
 async function turn({ machine, instructions }: { machine?: boolean; instructions?: string[] } = {}) {
   script.requests.length = 0;
+  script.titles.length = 0;
   script.reply = () => ({ text: 'Answered' });
   const object = objectOf(bank, async () => undefined);
   const opencode = withOpenCode({
@@ -128,6 +135,9 @@ async function turn({ machine, instructions }: { machine?: boolean; instructions
   });
   expect(await object.run('inv1', (ctx) => opencode(ctx, ({ ask }) => ask('Hello'))).result).toBe('Answered');
   const request = JSON.stringify(script.requests[0]!);
+  // Every request the turn made, the title's included.
+  const all = JSON.stringify([...script.requests, ...script.titles]);
+  expect(script.titles.length).toBeGreaterThan(0);
   const { credentials, stored } = await object.run('inv2', async (ctx: restate.SessionContext) => {
     const db = database(ctx.db, 'opencode');
     const tables = await db.values("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name");
@@ -138,7 +148,7 @@ async function turn({ machine, instructions }: { machine?: boolean; instructions
       stored: JSON.stringify(rows, text),
     };
   }).result;
-  return { request, credentials, stored };
+  return { request, all, credentials, stored };
 }
 
 /** The markers in `json`, once each, sorted. */
@@ -153,9 +163,10 @@ const BUILT_IN = ['opencode', 'report'];
 const made = (variable: string, ...path: string[]) => existsSync(join(process.env[variable]!, 'opencode', ...path));
 
 describe('what OpenCode takes from the machine', () => {
-  it('[A-46][A-47][T-38] by default, no skill, AGENTS.md, opencode.json or instruction file of the machine reaches the model, its request names no path of the machine, and no login is stored; OpenCode makes its directories', async () => {
-    const { request, credentials, stored } = await turn();
-    expect(markersOf(request)).toEqual([]);
+  it('[A-50][A-51][T-38] by default, no skill, AGENTS.md, opencode.json, instruction file or environment variable of the machine reaches any model request, title requests included, none names a path of the machine, and no login is stored; OpenCode makes its directories', async () => {
+    const { request, all, credentials, stored } = await turn();
+    expect(markersOf(all)).toEqual([]);
+    expect(all).not.toContain(basename(ROOT));
     expect(skillsOf(request)).toEqual(BUILT_IN);
     expect(request).not.toMatch(/Instructions from:/);
     // No environment block: every path of the machine (home, working and OpenCode's directories) is under ROOT.
@@ -177,8 +188,10 @@ describe('what OpenCode takes from the machine', () => {
     ]).toEqual([true, true, true, true, true]);
   });
 
-  it('[A-46][A-47][T-38] machine: true reads skills, AGENTS.md and opencode.json of the home, the working directory and the config directory into the model’s request, CLAUDE.md not, with the environment block; and still stores no login', async () => {
-    const { request, credentials, stored } = await turn({ machine: true });
+  it('[A-50][A-51][T-38] machine: true reads skills, AGENTS.md and opencode.json of the home, the working directory and the config directory into the model’s request, CLAUDE.md not, with the environment block; and still stores no login', async () => {
+    const { request, all, credentials, stored } = await turn({ machine: true });
+    // The environment's variables are not among what OpenCode discovers.
+    expect(all).not.toContain('MARKER_ENVIRONMENT_VARIABLE');
     expect(markersOf(request)).toEqual([
       'MARKER_CONFIG_AGENTS_MD',
       'MARKER_CONFIG_SKILL',
