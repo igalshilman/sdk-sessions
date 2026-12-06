@@ -1,0 +1,100 @@
+// `spansOf`: each model request and each tool call of an OpenCode turn as a
+// span of the invocation (`ctx.span`), from what OpenCode itself gives a plugin:
+//
+// - a model request is OpenCode's step, from its `session.step.started` event
+//   (which names the model) to the end of its response: `session.step.streamed`
+//   when the step called a tool (OpenCode then runs the calls), else the
+//   step's `session.step.ended`, or `session.step.failed`, which OpenCode sends
+//   after `session.step.streamed` for a response that failed: `model
+//   <provider>/<model id>`;
+// - a tool call is from the tool's `execute.before` hook to its
+//   `execute.after` hook: `tool <name>`.
+//
+// They only observe: nothing runs inside a span, so what a tool does (its
+// calls) is beside its span, not under it, and OpenCode runs as without them.
+// A step or a call that reports no end (the attempt ended in it, or a
+// cancellation interrupted it) ends, failed with "not ended", when `end` is
+// called, as the closure ends. From then on nothing opens a span.
+import type { Plugin } from '@opencode/plugin';
+import type * as restate from '@restatedev/sessions';
+
+/** The longest error a failed step's or call's span carries, in characters (as pi's and LangGraph's). */
+const DETAIL = 1000;
+
+/** `text`, bounded. */
+const bounded = (text: string) => (text.length > DETAIL ? `${text.slice(0, DETAIL)}…` : text);
+
+/** What `spansOf` reads of OpenCode's events. */
+interface Event {
+  readonly type: string;
+  readonly data?: {
+    readonly assistantMessageID?: string;
+    readonly model?: { readonly providerID?: string; readonly id?: string };
+    readonly error?: { readonly message?: string };
+  };
+}
+
+/** The spans of the turns `ctx`'s host runs: the plugin that shows them, and `end`, for the closure's end. */
+export function spansOf(ctx: restate.SessionContext): { plugin: Plugin.Plugin; end: () => void } {
+  const open = new Map<string, (failure?: string) => void>();
+  /** The steps that called a tool: their response ended well once streamed. */
+  const calling = new Set<string>();
+  let ended = false;
+  const show = (key: string, name: string) => {
+    if (ended || open.has(key)) return;
+    const settled = Promise.withResolvers<void>();
+    open.set(key, (failure) => (failure === undefined ? settled.resolve() : settled.reject(new Error(failure))));
+    ctx.span(name, () => settled.promise).catch(() => undefined);
+  };
+  const close = (key: string, failure?: string) => {
+    open.get(key)?.(failure === undefined ? undefined : bounded(failure));
+    open.delete(key);
+  };
+  const plugin: Plugin.Plugin = {
+    id: 'restate.spans',
+    async setup(opencode) {
+      const events = opencode.event.subscribe()[Symbol.asyncIterator]();
+      void (async () => {
+        try {
+          for (let next = await events.next(); !next.done; next = await events.next()) {
+            const { type, data } = next.value as Event;
+            const step = data?.assistantMessageID;
+            if (step === undefined) continue;
+            if (type === 'session.step.started') {
+              const { providerID = 'unknown', id } = data?.model ?? {};
+              show(`step ${step}`, id === undefined ? `model ${providerID}` : `model ${providerID}/${id}`);
+            } else if (type === 'session.tool.called') {
+              calling.add(step);
+            } else if (type === 'session.step.streamed') {
+              if (calling.delete(step)) close(`step ${step}`);
+            } else if (type === 'session.step.ended') {
+              calling.delete(step);
+              close(`step ${step}`);
+            } else if (type === 'session.step.failed') {
+              calling.delete(step);
+              close(`step ${step}`, data?.error?.message ?? 'failed');
+            }
+          }
+        } catch {
+          // The host closed.
+        }
+      })();
+      const before = await opencode.tool.hook('execute.before', (call) => show(`call ${call.id}`, `tool ${call.tool}`));
+      const after = await opencode.tool.hook('execute.after', (call) =>
+        close(`call ${call.id}`, call.status === 'error' ? call.error.message || 'failed' : undefined),
+      );
+      return async () => {
+        // Not awaited: the iterator may be waiting for an event that never comes.
+        void events.return?.()?.catch(() => undefined);
+        await before.dispose();
+        await after.dispose();
+      };
+    },
+  };
+  const end = () => {
+    ended = true;
+    for (const settle of open.values()) settle('not ended');
+    open.clear();
+  };
+  return { plugin, end };
+}
