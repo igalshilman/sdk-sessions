@@ -32,8 +32,12 @@ export interface Span {
   failure?: string;
 }
 
-/** A driver that only records the spans opened (`ctx.span`) in `spans`, and runs each one's function. */
-function recordingSpans(spans: Span[]) {
+/**
+ * A driver that only records the spans opened (`ctx.span`) in `spans`, and runs each one's function, awaited once, as
+ * the attempt's driver does (`AttemptDriver.inSpan`). `events` gets `start <name>` and `end <name>` in the order the
+ * driver would write them.
+ */
+function recordingSpans(spans: Span[], events: string[] = []) {
   const inside = new AsyncLocalStorage<Span>();
   const driver = {
     currentSpan: undefined,
@@ -41,10 +45,14 @@ function recordingSpans(spans: Span[]) {
       const parent = inside.getStore();
       const span: Span = { name, ...(parent === undefined ? {} : { parent: parent.name }) };
       spans.push(span);
+      events.push(`start ${name}`);
       try {
-        return await inside.run(span, fn);
+        const value = await inside.run(span, fn);
+        events.push(`end ${name}`);
+        return value;
       } catch (error) {
         span.failure = error instanceof Error ? error.message : String(error);
+        events.push(`end ${name}`);
         throw error;
       }
     },
@@ -80,6 +88,8 @@ export function attempt(
     route?: (call: Call) => Promise<unknown>;
     /** Where the spans the attempt opens are recorded; without it, `ctx.span` just runs its function. */
     spans?: Span[];
+    /** Where each span's start and end are recorded, in order (`start <name>`, `end <name>`); with `spans` only. */
+    events?: string[];
   },
 ) {
   const base = sqlAttempt({ service: `${options.object.name}-${randomUUID()}`, ...options });
@@ -102,7 +112,7 @@ export function attempt(
   let over = false;
   const host: AttemptHost = {
     ...base.host,
-    ...(options.spans === undefined ? {} : { driver: recordingSpans(options.spans) }),
+    ...(options.spans === undefined ? {} : { driver: recordingSpans(options.spans, options.events) }),
     call: (c) => {
       // The call's invocation, as the SDK names it.
       const id = `inv_${c.service}_${c.key ?? ''}`;
@@ -209,9 +219,12 @@ export function objectOf(object: { readonly name: string }, route: (call: Call, 
         onSync,
         cancelled = false,
         spans,
+        events,
       }: Pick<AttemptOptions, 'onSync'> & {
         /** Where the spans the attempt opens are recorded (`ctx.span`). */
         spans?: Span[];
+        /** Where each span's start and end are recorded, in order; with `spans` only. */
+        events?: string[];
         /**
          * The attempt starts with a cancellation owed, as a retry of an invocation Restate cancelled between two
          * attempts, or while it was suspended, does (the driver takes it from the VM before the handler starts).
@@ -221,7 +234,7 @@ export function objectOf(object: { readonly name: string }, route: (call: Call, 
     ) {
       const n = ++attempts;
       const fence = { closed: false };
-      const sql = attempt({ map, fence, key: 'k', id, object, onSync, spans, route: (call) => route(call, n) });
+      const sql = attempt({ map, fence, key: 'k', id, object, onSync, spans, events, route: (call) => route(call, n) });
       latest = sql;
       if (cancelled) sql.cancel();
       const result = sql.end(() => handler(sql.ctx));
