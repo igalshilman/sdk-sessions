@@ -432,7 +432,7 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     expect(await entries('l')).toEqual([]);
   });
 
-  it('spans nest what is done inside them; a transaction opens none, and its commit is in the span it runs in', async () => {
+  it('[S-39] spans nest what is done inside them; a transaction opens none, and its commit is in the span it runs in', async () => {
     expect((await call('Ledger/m/spans')).body).toBe('42');
     expect(await entries('m')).toEqual(['42', 'outside']);
     const record = await events(await invocationOf('Ledger', 'm', 'spans'));

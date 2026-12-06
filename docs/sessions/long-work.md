@@ -61,10 +61,16 @@ async function order(ctx: restate.SessionContext, prompt: string) {
   work.
 - A handler that waits that way for longer than the inactivity timeout, on a timer or work of its own with no call
   outstanding, never ends: Restate shuts the attempt down at the timeout and starts the next at once, which runs the
-  handler from its first line and waits again, without end. Nothing is logged, and the invocation stays running. On
-  the invocation's page, the Attempts tab shows it: one attempt after another, each ended "Restarted" after the
-  inactivity timeout, the next started at once with the cause "Restart", none with an error. Put such work in
-  `ctx.working` or `ctx.stoppable`.
+  handler from its first line and waits again, without end, and the invocation stays running. The process logs a
+  warning as each such attempt ends: "Restate ended the attempt after hearing nothing from it for its inactivity
+  timeout, and runs the handler again from its first line: nothing kept the attempt alive. …". On the invocation's
+  page, the Attempts tab shows it: one attempt after another, each ended "Restarted" after the inactivity timeout, the
+  next started at once with the cause "Restart", none with an error. Put such work in `ctx.working` or
+  `ctx.stoppable`.
+- The warning is logged only when the attempt waited on nothing of Restate's: an attempt that suspends on a call or a
+  signal logs nothing, and neither does one the process ends (a SIGTERM), a cancelled, killed or paused one, or one a
+  scope keeps alive. A scope whose heartbeats are too slow for a timeout set only on the server is restarted
+  without the warning.
 - A `ctx.rpc` awaited inside a scope that counts holds the process for as long as the call takes. Wrap it in
   `ctx.suspendable` to let the invocation suspend instead.
 
@@ -123,6 +129,8 @@ sequenceDiagram
   the heartbeat, and what does not keep an attempt alive.
 - [S-11](../semantics.md#keep-alive), [S-12](../semantics.md#keep-alive), [S-13](../semantics.md#keep-alive): a
   shutdown, the end of an attempt, and the function after it.
+- [S-40](../semantics.md#how-an-attempt-ends): the warning for an attempt nothing kept alive, and what it can get
+  wrong.
 - [S-15](../semantics.md#the-stop-signal): the stop signal aborts once.
 - [S-25](../semantics.md#suspension), [S-26](../semantics.md#suspension), [S-27](../semantics.md#suspension),
   [S-28](../semantics.md#suspension): when an invocation suspends, what `ctx.suspendable` pauses, and the attempt that

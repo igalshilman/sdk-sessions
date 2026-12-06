@@ -197,6 +197,21 @@ export class AttemptDriver {
   readonly completed: AbortSignal = this.aborter.signal;
   /** Read once: taking the input copies the body across the addon. */
   private theInput: VmInput | undefined;
+  /** Restate closed the request body. */
+  private inputClosed = false;
+  /** Input reached the VM since a tick last took notifications: a notification may wait in it. */
+  private unread = false;
+  /**
+   * Restate closed the body with input unread: the VM then answers the shutdown first, and a
+   * notification that waited (a cancellation) is never taken.
+   */
+  private closedUnread = false;
+  /** The process ends the attempt itself (`goAway`). */
+  private wentAway = false;
+  /** The attempt's end was written: the function's value or terminal error, or a retryable failure. */
+  private finished = false;
+  /** See {@link endedUnkept}. */
+  private unkept = false;
 
   constructor(vm: Vm, write: (chunk: Uint8Array) => void, options: AttemptOptions) {
     this.vm = vm;
@@ -209,12 +224,15 @@ export class AttemptDriver {
   // --- Input and output
 
   notifyInput(chunk: Uint8Array): void {
+    this.unread = true;
     this.vm.notifyInput(chunk);
     this.schedule();
   }
 
   /** The end of the request body. While the handler runs, this means Restate shut the attempt down. */
   notifyInputClosed(): void {
+    this.inputClosed = true;
+    this.closedUnread = this.unread;
     this.vm.notifyInputClosed();
     this.schedule();
   }
@@ -271,6 +289,7 @@ export class AttemptDriver {
    * elsewhere, and write it. The caller closes the response.
    */
   goAway(): void {
+    this.wentAway = true;
     if (this.vm.state() !== 'closed') this.vm.shutdown();
     this.tick();
     this.end(this.ended ?? new AttemptShutDown());
@@ -288,6 +307,7 @@ export class AttemptDriver {
       this.waiting.delete(handle);
       waiting.reject(new Error('the atomic group of this action was aborted'));
     }
+    this.unread = false;
     let notification: VmNotification | null;
     try {
       while ((notification = this.vm.takeNotification()) !== null) {
@@ -320,6 +340,16 @@ export class AttemptDriver {
   private end(reason: Error): void {
     if (this.ended !== undefined) return;
     this.ended = reason;
+    this.unkept =
+      reason instanceof AttemptShutDown &&
+      this.inputClosed &&
+      !this.wentAway &&
+      !this.finished &&
+      !this.cancellationIn &&
+      !this.closedUnread &&
+      this.stop.alive === 0 &&
+      this.waiting.size === 0 &&
+      [...this.calls.values()].every((call) => call.done);
     const waiting = [...this.waiting.values()];
     this.waiting.clear();
     for (const one of waiting) one.reject(reason);
@@ -336,6 +366,21 @@ export class AttemptDriver {
 
   get over(): Error | undefined {
     return this.ended;
+  }
+
+  /**
+   * Whether Restate shut the attempt down while nothing kept it alive and it
+   * waited on nothing of Restate's: it closed the request body, the attempt
+   * had written no end of its own and knew of no cancellation (nor had input
+   * unread when the body closed, which may hold one), no scope
+   * counted and no database call waited (`Stop.alive` 0), and no action's
+   * result was outstanding, a call's answer included. Restate then starts the
+   * next attempt at once (S-11). Set as the attempt ends; `serveSession` logs
+   * a line for it. The driver cannot tell why Restate closed the body: see
+   * S-40 for what the line can get wrong.
+   */
+  get endedUnkept(): boolean {
+    return this.unkept;
   }
 
   // --- Cancellation
@@ -630,12 +675,12 @@ export class AttemptDriver {
   }
 
   // --- Spans, shown in Restate's UI: the actions made inside one are nested
-  // under it (a database's commit only as a transaction's: see `commitSends`
-  // in session.ts)
+  // under it (the object database's commits too: see `commitSends` and the
+  // `ctx.db` of `Attempt` in session.ts)
 
   /**
    * Run `fn` inside a span `name`: the actions it makes (calls, sends, the
-   * commits of its transactions) are inside it. It ends with `fn`: with its value (`output`
+   * commits of its statements and transactions) are inside it. It ends with `fn`: with its value (`output`
    * serializes it, if given), or its failure. An attempt that ended leaves
    * it to Restate, which ends what an attempt left open.
    */
@@ -768,12 +813,14 @@ export class AttemptDriver {
   /** Fail the attempt; Restate retries it. */
   fail(message: string, stacktrace?: string, retryAfterMs?: number): void {
     if (this.ended !== undefined) return;
+    this.finished = true;
     this.vm.notifyError(message, stacktrace, retryAfterMs);
     this.schedule();
   }
 
   private last(act: (vm: Vm) => void): void {
     if (this.ended !== undefined) return;
+    this.finished = true;
     try {
       act(this.vm);
     } catch {

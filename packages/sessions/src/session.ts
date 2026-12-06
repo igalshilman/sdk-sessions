@@ -359,10 +359,11 @@ export class Attempt {
     this.config = config;
     this.name = name;
     this.sends = !view && name === undefined;
-    const base = sqlOver(
-      (sql, params) => this.askedNow(() => this.callNow((db) => db.queryColumnsNow(sql, params))),
-      handlerError,
-    );
+    const base = sqlOver((sql, params) => {
+      // A statement's commit is inside the span it is called in, as a transaction's is (see `commitSends`).
+      const parentSpan = host.driver?.currentSpan;
+      return this.askedNow(() => this.callNow((db) => db.queryColumnsNow(sql, params, parentSpan)));
+    }, handlerError);
     this.db = {
       ...base,
       transaction: (body) => this.asked(() => this.transaction(body)),
@@ -432,13 +433,16 @@ export class Attempt {
         } finally {
           made = sends?.close() ?? [];
         }
-        if (this.sends) this.commitSends(handle, made);
+        this.commitSends(handle, made);
         return result;
       }),
     );
   }
 
-  /** Have the commit of `handle` make `sends`: in its atomic group on the VM, else through the host. */
+  /**
+   * Have the commit of `handle` make `sends` (none but in the object database of an exclusive handler): in its
+   * atomic group on the VM, inside the span the handler's code is in, else through the host.
+   */
   private commitSends(handle: ConnectionTransaction, sends: PendingSend[]) {
     const { host } = this;
     if (host.vm !== undefined) {
