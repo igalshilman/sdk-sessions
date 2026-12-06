@@ -6,7 +6,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
-import { type BaseMessage, HumanMessage } from '@langchain/core/messages';
+import { AIMessage, type BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, START, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
@@ -74,6 +74,38 @@ describe('withLangGraph: ask, on a thread with more than its own turns', () => {
     expect(await object.run('r4', (ctx) => langgraph(ctx, ({ ask }) => ask('Hello', { requestId: 'r2' }))).result).toBe(
       HELLO,
     );
+  });
+
+  it("[T-21] keeps a turn's real last message, a tool message answering an earlier turn's call (an approval split across turns), as its answer", async () => {
+    const object = objectOf(bank, async () => 'moved 5');
+    /** Turn 1 asks for an approval and ends with its call open; turn 2's node answers that call, and ends. */
+    const langgraph = withLangGraph({
+      app: (_ctx, checkpointer) =>
+        new StateGraph(MessagesAnnotation)
+          .addNode('step', async ({ messages }) => {
+            const open = messages.findLast((m) => m.getType() === 'ai') as AIMessage | undefined;
+            if (open?.tool_calls?.length && !messages.some((m) => m.getType() === 'tool')) {
+              return {
+                messages: [new ToolMessage({ tool_call_id: open.tool_calls[0]!.id!, content: 'approved result' })],
+              };
+            }
+            return {
+              messages: [new AIMessage({ content: '', tool_calls: [{ id: 'tc1', name: 'approve', args: {} }] })],
+            };
+          })
+          .addEdge(START, 'step')
+          .compile({ checkpointer }),
+    });
+    await object.run('t1', (ctx) => langgraph(ctx, ({ ask }) => ask('Move 5, once approved'))).result;
+    // Turn 2, through the author's own invoke: its node's tool message is its answer.
+    await object.run('t2', (ctx) =>
+      langgraph(ctx, ({ app, config }) =>
+        app.invoke({ messages: [new HumanMessage({ id: 't2', content: 'Approved' })] }, config),
+      ),
+    ).result;
+    expect(
+      await object.run('t3', (ctx) => langgraph(ctx, ({ ask }) => ask('Approved', { requestId: 't2' }))).result,
+    ).toBe('approved result');
   });
 
   it('[T-21] takes an id another kind of message of the thread holds for a new message: asks it', async () => {

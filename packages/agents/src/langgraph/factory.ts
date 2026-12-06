@@ -32,25 +32,24 @@ function answersToOpenCalls(messages: BaseMessage[]): ToolMessage[] {
     .map((call) => new ToolMessage({ tool_call_id: call.id!, status: 'error', content: CUT_OFF }));
 }
 
+/** Whether `m` is an answer `answersToOpenCalls` wrote: a tool message of status `error` whose content is `CUT_OFF`. */
+const isCutOff = (m: BaseMessage) => ToolMessage.isInstance(m) && m.status === 'error' && m.content === CUT_OFF;
+
 /**
  * The text of the answer to the message at `at` in `said`: the last message of its run, before the next human
- * message, or the thread's last. Tool messages just before the next human message that answer calls of no message
- * of this run are the answers `ask` put in ahead of that message (`answersToOpenCalls`), not this run's.
+ * message, or the thread's last. When a next human message follows, the cut-off answers just before it that answer
+ * calls of no message of this run are the ones `ask` put in ahead of that message (`answersToOpenCalls`), not this
+ * run's, and are left out; any other message, a tool message of the run's own included, stays.
  */
 function answerAt(said: BaseMessage[], at: number): string {
   const next = said.findIndex((m, i) => i > at && m.getType() === 'human');
-  let end = next < 0 ? said.length : next;
-  const calls = new Set(
-    said.slice(at + 1, end).flatMap((m) => (m.getType() === 'ai' ? ((m as AIMessage).tool_calls ?? []) : [])),
-  );
-  const ids = new Set([...calls].map((call) => call.id));
-  while (
-    end - 1 > at &&
-    ToolMessage.isInstance(said[end - 1]) &&
-    !ids.has((said[end - 1] as ToolMessage).tool_call_id)
-  ) {
-    end--;
-  }
+  if (next < 0) return said.at(-1)!.text;
+  let end = next;
+  const calls = said
+    .slice(at + 1, end)
+    .flatMap((m) => (m.getType() === 'ai' ? ((m as AIMessage).tool_calls ?? []) : []));
+  const ids = new Set(calls.map((call) => call.id));
+  while (end - 1 > at && isCutOff(said[end - 1]!) && !ids.has((said[end - 1] as ToolMessage).tool_call_id)) end--;
   return said[end - 1]!.text;
 }
 
