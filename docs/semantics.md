@@ -1151,8 +1151,11 @@ through `withOpenCode` is a span of the invocation (`ctx.span`), shown in
 Restate's UI; the spans observe only. They come from what OpenCode gives a
 plugin, through a plugin of the factory's own, booted after the closure's: a
 model request is OpenCode's step, a span `model <provider>/<model id>` named
-for the model OpenCode's `session.step.started` event names, from that event
-to the end of the response: OpenCode's `session.step.streamed` when the step
+for the model of OpenCode's `model.request` hook, which OpenCode runs as it
+makes a turn's request (not a title's or a summary's, which are not shown),
+and opened there; OpenCode's `session.step.started` event, which comes once
+the response has begun, ties it to its step (a step whose hook opened no span
+opens one at that event). It lasts to the end of the response: OpenCode's `session.step.streamed` when the step
 called a tool (OpenCode then runs the calls, and reports the response's end
 a moment after it starts the first), else the step's `session.step.ended`, or
 `session.step.failed`, which OpenCode sends after `session.step.streamed` for
@@ -1161,7 +1164,7 @@ message, cut to 1000 characters. A tool call is a span `tool <name>` from the
 tool's `execute.before` hook to its `execute.after` hook, failed with the
 tool's error message (cut to 1000) when it failed. OpenCode's events reach
 the plugin a moment after OpenCode sends them; its hooks run as the call
-runs. A title request is not a step and is not shown. Nothing runs inside a
+runs. Nothing runs inside a
 span, so the spans are side by side, and what a tool does (a `ctx.rpc`, a
 commit) is beside its span, under no span of the turn; all of them are inside
 the span the closure runs in, if any. When the closure ends, the spans still

@@ -98,8 +98,8 @@ outcome OpenCode stored (`failed`, `interrupted`).
 In Restate's UI (the invocation's page, Waterfall tab) each step of a turn is
 a span of its own: each model request `model <provider>/<model id>`
 (`model openai/gpt-6-sol`), named for the model OpenCode reports, and each
-tool call `tool <name>` (`tool transfer`). A model request lasts from its
-step's start to the end of its response; a tool call from OpenCode's hook
+tool call `tool <name>` (`tool transfer`). A model request lasts from the
+moment OpenCode makes it to the end of its response; a tool call from OpenCode's hook
 before it runs to the one after. A step that fails ends its span with
 OpenCode's error (up to 1000 characters); a tool call that fails, with the
 tool's. The spans are side by side, not nested: OpenCode's events and hooks
