@@ -262,7 +262,12 @@ const transfer = (ctx: restate.SessionContext) =>
   (`${ctx.key}:${callId}`), never the invocation id: if an invocation is killed
   mid-turn and never retried, pi finishes that run on the next message, running
   its `replay: 'safe'` tool call again under the same `callId` in the next
-  invocation.
+  invocation. That assumes the model provider does not reuse a `callId` on the
+  same key within Restate's idempotency retention (pi passes the provider's id
+  through, and an OpenAI-compatible server may emit an empty id or `call_0` per
+  response, which would return an earlier call's result). With a provider whose
+  call ids are not unique, include what makes the call unique in the key, such
+  as the turn's request id and the fields of the effect.
 - A tool receives pi's own abort signal as `context.abortSignal` (the third
   argument of `execute`), which pi aborts when the conversation is aborted.
 - `ctx.suspendable` pauses the turn's `ctx.stoppable` scope so the invocation
@@ -292,11 +297,16 @@ const transfer = (ctx: restate.SessionContext) =>
   (`unanswered: model_error`): the caller gets it, and Restate shows it as
   the invocation's failure. The provider's error is on the model request's
   span.
-- **The invocation is cancelled.** `ask` calls pi's `Conversation.abort()`,
-  which stops a model request or tool in flight at once and stores pi's abort
-  marks so the turn is not resumed later. A tool that ignores
-  `context.abortSignal` runs to its end first. The invocation ends with
-  `CancelledError`. The history holds the message with no reply, and the next
+- **The invocation is cancelled.** When `ask` takes the cancellation (in
+  flight, or as the first stoppable call of an attempt that starts cancelled),
+  it calls pi's `Conversation.abort()`, which stops a model request or tool in
+  flight at once and stores pi's abort marks so the turn is not resumed later.
+  If an earlier `ctx.db` or `ctx.rpc` call in the handler takes an owed
+  cancellation (while suspended or between attempts), `ask` does not run, pi
+  stores no abort, and the next message finishes the run first
+  ([known limits](limits.md#pi)). A tool that ignores `context.abortSignal`
+  runs to its end first. The invocation ends with `CancelledError`. When pi
+  stored the abort, the history holds the message with no reply, and the next
   message's first model request holds the cancelled message before the new one.
 - **A run left by a killed invocation** (killed and never retried): pi finishes
   that run when the next message is submitted, running any `replay: 'safe'`

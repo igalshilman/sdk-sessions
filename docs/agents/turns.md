@@ -76,7 +76,10 @@ and cancels it only if it is a turn of this key with no answer yet. The
 caller learns the id by sending `chat` with Restate's `/send`, which answers
 with it (`{"invocationId": "inv_…"}`), or from the `turns` view. A turn that
 ended without an answer (cancelled, or failed) keeps its row with no
-answer.
+answer. Because `chat` runs its `INSERT` before `ask`, if a pi turn is stopped
+while suspended on a tool's call, that `INSERT` takes the owed cancellation on
+the next attempt and the next message finishes the stopped run first
+([known limits](limits.md#pi)).
 
 ## How a turn ends
 
@@ -131,7 +134,10 @@ A turn another invocation left unfinished (killed and never retried): pi
 finishes it when the next message is submitted, running its `replay: 'safe'`
 tool calls again under the same call id (`${ctx.key}:${callId}`); LangGraph
 answers its open tool calls with an error message ahead of the next message. A
-cancelled turn is not resumed in either framework.
+cancelled turn is not resumed in LangGraph, nor in pi when `ask` takes the
+cancellation; in pi, if an earlier `ctx.db` or `ctx.rpc` call in the handler
+takes an owed cancellation instead, the next message finishes that run first
+([known limits](limits.md#pi)).
 
 ## Where the two differ
 

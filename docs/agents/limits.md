@@ -53,12 +53,21 @@ so on a key whose tables are missing, `messages` creates them; a view's
 read-only database refuses writes. Today: read history in a handler, or record
 what a view needs in a table of your own.
 
-**A run left by a killed invocation finishes on the next message** (T-12). If
-an invocation is killed mid-turn in Restate and never retried, pi finishes that
-run when the next message is submitted, running any `replay: 'safe'` tool call
-again under the same call id in the next invocation. Today: build tool
-idempotency keys from `${ctx.key}:${callId}` (not `ctx.request.id`) so the
-callee still runs once. A cancelled turn is not resumed: pi stores its abort.
+**A run left by a killed invocation, or by a cancellation `ask` did not take,
+finishes on the next message** (T-12, C-7, C-8). If an invocation is killed
+mid-turn in Restate and never retried, pi finishes that run when the next
+message is submitted, running any `replay: 'safe'` tool call again under the
+same call id in the next invocation. The same happens when a turn is cancelled
+while suspended on a tool's call or between two attempts and the handler makes
+a `ctx.db` or `ctx.rpc` call before `ask`: that earlier call takes the owed
+cancellation, `ask` never runs in that attempt, pi stores no abort, and the
+next message's `ask` finishes the cancelled run before answering its own
+message. A cancelled pi turn is not resumed only when `ask` is what takes the
+cancellation (in flight, or as the first stoppable call of the cancelled
+attempt). Today: build tool idempotency keys from `${ctx.key}:${callId}` (not
+`ctx.request.id`) so a rerun `replay: 'safe'` tool still reaches one callee
+invocation, and keep `ask` first in the handler if a turn cancelled while
+suspended must not finish on the next message.
 
 **A request id made at random makes a retry a second turn** (T-3). The retry
 does not find the earlier submission: it keeps the earlier run and submits the
