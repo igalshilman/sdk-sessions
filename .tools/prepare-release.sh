@@ -2,7 +2,9 @@
 set -euo pipefail
 
 # Prepare a release: bump every published package to <version>, and the
-# tutorial's (packages/template) dependencies on them, commit and tag.
+# tutorial's (packages/template) dependencies on them, make the pages that
+# copy the tutorial (README.md and the tutorial's) copy it at the tag, commit
+# and tag.
 # Nothing is pushed: push the commit and the tag yourself (the script
 # prints the command), which triggers .github/workflows/release.yml. That
 # workflow checks the tagged commit, builds the addon for every platform,
