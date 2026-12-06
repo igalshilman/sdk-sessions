@@ -27,5 +27,3 @@ export { configOf, contextOf, HEAD_KEY, invoke, openScope, withAttempt } from '.
 // goes away (endpoint.ts).
 export { goAway, CONTENT_TYPE } from './handler.ts';
 export { manifestV6 } from './endpoint.ts';
-// Sending a signal, and waiting for what the attempt did to be applied, for libraries (provisional).
-export { sendSignal, flush } from './object.ts';

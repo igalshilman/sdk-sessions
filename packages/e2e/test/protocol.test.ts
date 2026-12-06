@@ -5,7 +5,7 @@
 // What the runtime saw is read from the attempt record (`sys_journal_events`).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
-import { flush, goAway, sendSignal } from '@restatedev/sessions/internal';
+import { goAway } from '@restatedev/sessions/internal';
 import {
   admin,
   attach,
@@ -29,23 +29,8 @@ import {
   type Event,
 } from './restate.ts';
 
-const bytes = (text: string) => new TextEncoder().encode(text);
-
 /** Invocation ids Restate would refuse: user code that passes one gets a TerminalError (D65). */
 const MALFORMED_IDS = ['inv_garbage', 'inv_1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '', 'order-7'];
-
-/** How a step ended: `ok`, or the name and message of what it threw. */
-async function did(step: () => unknown): Promise<string> {
-  try {
-    await step();
-    return 'ok';
-  } catch (error) {
-    return `${(error as Error).name}: ${(error as Error).message}`;
-  }
-}
-
-/** What a view's signal throws. */
-const refused = `TerminalError: sendSignal takes a handler's context: a view writes and sends nothing`;
 
 const ledger = restate.sessionObject({
   name: 'Ledger',
@@ -100,14 +85,15 @@ const ledger = restate.sessionObject({
     },
     /** Signals `approval` to another invocation, and waits until Restate applied it. */
     notify: async (ctx: restate.SessionContext, target: string) => {
-      sendSignal(ctx, target, 'approval', bytes('"shipped"'));
-      await flush(ctx);
+      await ctx.invocation(target).signal('approval').resolve('shipped');
       return 'notified';
     },
     /** Signals `approval` to another invocation, carrying a failure. */
     reject: async (ctx: restate.SessionContext, target: string) => {
-      sendSignal(ctx, target, 'approval', new restate.TerminalError('rejected', { errorCode: 403 }));
-      await flush(ctx);
+      await ctx
+        .invocation(target)
+        .signal('approval')
+        .reject(new restate.TerminalError('rejected', { errorCode: 403 }));
       return 'rejected';
     },
     /** Cancels and signals each malformed id, catching what each throws; then cancels `other`. */
@@ -124,7 +110,7 @@ const ledger = restate.sessionObject({
           note(error);
         }
         try {
-          sendSignal(ctx, malformed, 'done', bytes('"x"'));
+          await ctx.invocation(malformed).signal('done').resolve('x');
         } catch (error) {
           note(error);
         }
@@ -138,7 +124,6 @@ const ledger = restate.sessionObject({
         }
         await tx.execute("INSERT INTO entries (body) VALUES ('after')");
       });
-      await flush(ctx);
       return caught;
     },
     /** A transaction whose send Restate would refuse (an empty idempotency key), with a row or not; then a row. */
@@ -178,11 +163,8 @@ const ledger = restate.sessionObject({
   views: {
     entries: async (ctx: restate.ViewContext) =>
       (await ctx.db.query<{ body: string }>('SELECT body FROM entries ORDER BY id')).map((r) => r.body),
-    /** Whether it has an invocation of its own, and what sending a signal did. */
-    writes: async (ctx: restate.ViewContext, target: string) => [
-      'invocation' in ctx,
-      await did(() => sendSignal(ctx, target, 'approval', bytes('"from a view"'))),
-    ],
+    /** Whether it has an invocation of its own. */
+    invocation: async (ctx: restate.ViewContext) => 'invocation' in ctx,
   },
 });
 
@@ -362,14 +344,8 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     }
   });
 
-  it('[S-5] a view has no invocation of its own, and a signal it sends throws a TerminalError: nothing is sent', async () => {
-    const target = await send('Ledger/v/approve');
-    await until('the signal read', async () => (await outcomes(target)).includes('suspended'));
-    expect((await call('Ledger/v/writes', target)).body).toEqual([false, refused]);
-    // The signal went nowhere: the reader waits on until one comes from a handler.
-    expect(await outcomes(target)).toEqual(['suspended']);
-    expect((await call('Ledger/v2/notify', target)).body).toBe('notified');
-    expect((await attach(target)).body).toMatch(/^shipped on attempt \d$/);
+  it('[S-5] a view has no invocation of its own: it neither reads nor sends signals', async () => {
+    expect((await call('Ledger/v/invocation')).body).toBe(false);
   });
 
   it('[S-18][S-23][A-7][A-8] a cancellation cancels the call under way and fails its await', async () => {

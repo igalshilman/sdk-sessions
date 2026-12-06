@@ -19,7 +19,7 @@ export interface AttemptHost {
   readonly store?: Store;
   /**
    * The attempt's driver, on the VM: spans, and what the protocol adds beyond
-   * calls and sends (invocation state, signals, flush). A test's has none.
+   * calls and sends (invocation state, signals). A test's has none.
    */
   readonly driver?: AttemptDriver;
   call(call: restate.GenericCall<unknown, unknown>): Promise<unknown> & { invocationId: Promise<string> };
