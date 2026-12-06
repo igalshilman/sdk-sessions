@@ -33,7 +33,7 @@ jobs:
       - run: pnpm build
       # The runtime with the explicit recovery protocol, at one build of its image
       # (.github/actions/restate-server): the scripts below start its binary
-      # (RESTATE_SERVER), the vitest e2e tests its image (RESTATE_IMAGE).
+      # (RESTATE_SERVER).
       - uses: ./.github/actions/restate-server
       - run: pnpm --filter e2e crash
         env:
@@ -108,7 +108,7 @@ jobs:
       - run: pnpm build
       # The runtime with the explicit recovery protocol, at one build of its image
       # (.github/actions/restate-server): the scripts below start its binary
-      # (RESTATE_SERVER), the vitest e2e tests its image (RESTATE_IMAGE).
+      # (RESTATE_SERVER).
       - uses: ./.github/actions/restate-server
       - run: mkdir -p "$RUNNER_TEMP/bench"
       - run: pnpm --filter e2e bench "$RUNNER_TEMP/bench/e2e.json"
