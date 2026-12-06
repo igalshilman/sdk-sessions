@@ -1,3 +1,4 @@
+import type { Bus } from '@opencode/core/bus';
 import type { Session } from '@opencode/core/session';
 import { SessionEvent } from '@opencode/core/session/event';
 import type { SessionMessage } from '@opencode/core/session/message';
@@ -36,6 +37,52 @@ export interface AskOptions {
 
 const isNotFound = (err: unknown) =>
   typeof err === 'object' && err !== null && Reflect.get(err, '_tag') === 'Session.NotFoundError';
+const isInboxConflict = (err: unknown) =>
+  typeof err === 'object' && err !== null && Reflect.get(err, '_tag') === 'Session.InboxConflictError';
+
+/**
+ * End a claimed-but-not-running turn in OpenCode's own terms: fail any in-flight tool parts and incomplete
+ * assistant steps, publish `Execution.Interrupted` (`reason: 'user'`), and release the session claim atomically
+ * without making any model request.
+ */
+async function interruptClaimed(host: BootedHost, id: SessionMessage.ID): Promise<void> {
+  try {
+    await host.run(host.session.cancelInbox({ sessionID: SESSION_ID, inboxID: id }));
+  } catch (err) {
+    if (!isNotFound(err) && !isInboxConflict(err)) throw err;
+  }
+  const suspended = await host.run(host.store.listSuspended());
+  if (!suspended.includes(SESSION_ID)) return;
+  const all = await host.run(host.session.messages({ sessionID: SESSION_ID, order: 'asc' }));
+  const events: Bus.PublishInput[] = [];
+  for (const m of all) {
+    if (m.type !== 'assistant' || m.time.completed !== undefined) continue;
+    for (const part of m.content) {
+      if (part.type !== 'tool') continue;
+      if (part.state.status !== 'streaming' && part.state.status !== 'running') continue;
+      events.push([
+        SessionEvent.Tool.Failed,
+        {
+          sessionID: SESSION_ID,
+          assistantMessageID: m.id,
+          id: part.id,
+          error: { type: 'aborted', message: `Tool execution interrupted: ${part.name}` },
+          executed: part.executed === true,
+        },
+      ]);
+    }
+    events.push([
+      SessionEvent.Step.Failed,
+      { sessionID: SESSION_ID, assistantMessageID: m.id, error: { type: 'aborted', message: 'Step interrupted' } },
+    ]);
+  }
+  events.push([
+    SessionEvent.Execution.Interrupted,
+    { sessionID: SESSION_ID, reason: 'user' },
+    { commit: (seq) => host.store.release(SESSION_ID, seq) },
+  ]);
+  await host.run(host.bus.publishAll(events as [Bus.PublishInput, ...Bus.PublishInput[]]));
+}
 
 /** Read the answer for prompt `id` by position: up to the next user or idle message. */
 function extractAnswer(all: readonly SessionMessage.Info[], id: string): string | undefined {
@@ -52,10 +99,18 @@ function extractAnswer(all: readonly SessionMessage.Info[], id: string): string 
   return reply ? reply.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('') : '';
 }
 
-async function interruptOnCancel(host: BootedHost, signal: AbortSignal, stop: (reason: unknown) => void) {
+async function interruptOnCancel(
+  host: BootedHost,
+  id: SessionMessage.ID,
+  signal: AbortSignal,
+  stop: (reason: unknown) => void,
+) {
   if (!(signal.reason instanceof restate.CancelledError)) return stop(signal.reason);
   try {
-    if (!(await host.run(host.session.interrupt(SESSION_ID)))) stop(signal.reason);
+    if (!(await host.run(host.session.interrupt(SESSION_ID)))) {
+      await interruptClaimed(host, id);
+      stop(signal.reason);
+    }
   } catch (err) {
     stop(err);
   }
@@ -70,7 +125,7 @@ function awaitTurn(host: BootedHost, id: SessionMessage.ID, signal: AbortSignal,
     aborted.reject(reason);
   };
   const onEnd = () => stop(ended.reason);
-  const onSignal = () => void interruptOnCancel(host, signal, stop);
+  const onSignal = () => void interruptOnCancel(host, id, signal, stop);
   if (ended.aborted) onEnd();
   else ended.addEventListener('abort', onEnd, { once: true });
   if (signal.aborted) onSignal();
@@ -149,17 +204,33 @@ export async function ask(
   askOptions?: AskOptions,
 ): Promise<string> {
   const id = `msg_${askOptions?.requestId ?? ctx.request.id}` as SessionMessage.ID;
-  const plugins = typeof options.plugins === 'function' ? options.plugins(ctx) : (options.plugins ?? []);
   return ctx.stoppable(async (signal) => {
-    if (signal.aborted) throw signal.reason;
+    if (signal.aborted) {
+      if (signal.reason instanceof restate.CancelledError) {
+        await withHost(ctx, { config: options.config, fetch: options.fetch }, (host) => interruptClaimed(host, id));
+      }
+      throw signal.reason;
+    }
+    const plugins = typeof options.plugins === 'function' ? options.plugins(ctx) : (options.plugins ?? []);
     const spans = new SpanTracker(ctx, signal);
     return withHost(
       ctx,
-      { config: options.config, plugins: [...plugins, spans.plugin()], fetch: options.fetch },
+      { config: options.config, plugins: [...plugins, spans.plugin()], fetch: options.fetch, signal },
       async (host) => {
         try {
+          if (signal.aborted) {
+            if (signal.reason instanceof restate.CancelledError) await interruptClaimed(host, id);
+            throw signal.reason;
+          }
           await host.sweep();
           await ensureSession(host, options);
+          if (signal.aborted) {
+            if (signal.reason instanceof restate.CancelledError) {
+              if (!(await host.run(host.session.interrupt(SESSION_ID)))) await interruptClaimed(host, id);
+              else await host.run(host.session.wait(SESSION_ID));
+            }
+            throw signal.reason;
+          }
           if ((await host.run(host.session.message({ sessionID: SESSION_ID, messageID: id }))) === undefined) {
             await host.run(
               host.session.prompt({ sessionID: SESSION_ID, id, text: message, delivery: 'queue', resume: true }),

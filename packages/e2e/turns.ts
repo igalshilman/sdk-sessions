@@ -611,9 +611,7 @@ async function cancelledSuspended(fw: Framework) {
       answerOf(await (await send(fw, 'c9', { text: 'Second c9', seconds: SHORT })).reply, 'the next message');
     },
   );
-  // OpenCode leaves a suspended-then-cancelled turn claimed (the owed cancellation ended attempt 2 before boot),
-  // so Second c9 resumes First c9 before answering Second c9 (T-48).
-  if (fw.name !== 'OpenCode') await cancelledHistory(fw, 'c9', 'First c9', 'Second c9', true);
+  await cancelledHistory(fw, 'c9', 'First c9', 'Second c9', true);
 }
 
 /** The retry found the turn's message and did not store it again (T-2): the history holds it once. */
@@ -1182,7 +1180,7 @@ async function leftWithRequestIds(fw: Framework) {
       LangGraph:
         "[C-7, C-10, T-26] a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request",
       OpenCode:
-        "[C-7, T-48, T-42] a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left turn resumes and the new message is answered after it",
+        "[C-7, C-10] a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request",
     }),
     async () => {
       const turn = { text: 'First c26', requestId: 'first-c26', seconds: SHORT, toolSeconds: LONG, suspends: true };
@@ -1195,13 +1193,6 @@ async function leftWithRequestIds(fw: Framework) {
       answerOf(await (await send(fw, 'c26', next)).reply, 'the next message');
       const requests = requestsOf(await asked(fw, 'c26'));
       const answered = requests.filter((r) => r.how === 'answered');
-      if (fw.name === 'OpenCode') {
-        assert.ok(
-          answered.some((r) => r.text.includes('Second c26')),
-          `the new message answered after the left turn resumed: ${brief(requests)}`,
-        );
-        return;
-      }
       assert.deepEqual(
         answered.map((r) => [r.text, r.users]),
         [
@@ -1212,7 +1203,7 @@ async function leftWithRequestIds(fw: Framework) {
       );
     },
   );
-  if (fw.name !== 'OpenCode') await cancelledHistory(fw, 'c26', 'First c26', 'Second c26', true);
+  await cancelledHistory(fw, 'c26', 'First c26', 'Second c26', true);
 }
 
 // 23.

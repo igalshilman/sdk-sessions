@@ -189,21 +189,24 @@ turn to end, after which the invocation ends with `CancelledError` and the
 tool's promise continues running in the process. Today: pass `signal` to slow
 work inside tools.
 
-**A turn left by another invocation (including one cancelled while suspended or
-between attempts) is resumed before the next message, and its tools run under
-the new invocation id** (C-7, T-48, U-10). When a turn is cancelled while
-suspended or between attempts, its retry starts with the cancellation already
-delivered and `ask` rejects at its first line without booting OpenCode, leaving
-the turn active in the `opencode` database. The next invocation's
-`SessionRestart.sweep()` resumes that left turn before answering the new
-message, marking any cut-off tool call interrupted and asking the model again
-inside the new invocation. Because the tool then runs under a new call id and
-the **new** invocation's `ctx.request.id`, a key built from `ctx.request.id`
+**A turn left by a killed invocation, or by a cancellation `ask` did not take,
+resumes on the next message under the new invocation id** (T-48, C-7, C-8). If
+an invocation is killed mid-turn in Restate and never retried — or if a turn is
+cancelled while suspended on a tool's call or between two attempts and an
+earlier `ctx.db` or `ctx.rpc` call in the handler takes the owed cancellation
+before `ask` runs — the turn stays claimed in the `opencode` database. The next
+invocation's `SessionRestart.sweep()` resumes that left turn before answering
+the new message, marking any cut-off tool call interrupted and asking the model
+again inside the new invocation. Because the tool then runs under a new call id
+and the **new** invocation's `ctx.request.id`, a key built from `ctx.request.id`
 (as in the examples) does not match the earlier invocation's callee call and
-invokes the callee a second time. Today: for an effect that must happen at most
-once even if its invocation is cancelled while suspended or killed, key it by a
-caller-supplied id independent of `ctx.request.id` or enforce idempotency at
-the callee.
+invokes the callee a second time. A cancelled OpenCode turn is not resumed when
+`ask` is what takes the cancellation (in flight, or as the first stoppable call
+of the cancelled attempt). Today: keep `ask` first in the handler if a turn
+cancelled while suspended must not resume on the next message, and for an effect
+that must happen at most once even if its invocation is killed, key it by a
+caller-supplied id independent of `ctx.request.id` or enforce idempotency at the
+callee.
 
 **Two asks at once (`Promise.all`) boot two hosts on one database** (T-3).
 Today: await each `ask` before starting the next.

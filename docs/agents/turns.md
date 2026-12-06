@@ -144,12 +144,11 @@ finishes it when the next message is submitted, running its `replay: 'safe'`
 tool calls again under the same call id (`${ctx.key}:${callId}`); LangGraph
 answers its open tool calls with an error message ahead of the next message;
 OpenCode's `SessionRestart` resumes the left turn before the next message is
-answered. A cancelled turn is not resumed in LangGraph, nor in pi when `ask`
-takes the cancellation; in pi, if an earlier `ctx.db` or `ctx.rpc` call in the
-handler takes an owed cancellation instead, the next message finishes that run
-first ([known limits](limits.md#pi)); in OpenCode, a turn cancelled while
-suspended or between attempts rejects before booting OpenCode and is resumed
-by the next message ([known limits](limits.md#opencode)).
+answered. A cancelled turn is not resumed in LangGraph, nor in pi or OpenCode
+when `ask` takes the cancellation; in pi and OpenCode, if an earlier `ctx.db`
+or `ctx.rpc` call in the handler takes an owed cancellation instead, the next
+message finishes or resumes that run first ([pi](limits.md#pi),
+[OpenCode](limits.md#opencode)).
 
 ## Where the frameworks differ
 

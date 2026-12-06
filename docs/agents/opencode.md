@@ -88,8 +88,7 @@ session to settle via OpenCode's event bus, and tears down the host before retur
 
 In Restate's UI (the invocation's page, Waterfall tab) each step and tool call of a turn is a span of its own:
 
-- **Model step:** `model <provider>/<model id>` (for example `model openai/gpt-6-sol`), or `request <sessionID>` if a
-  step fails before a model request is sent. OpenCode's `session.step.streamed` event carries no status and fires before
+- **Model step:** `model <provider>/<model id>` (for example `model openai/gpt-6-sol`). OpenCode's `session.step.streamed` event carries no status and fires before
   mid-stream failures, whereas `session.step.ended`, `session.step.failed` and `session.retry.scheduled` fire after the
   step's tool calls finish. Each `model` span therefore closes on the step's terminal event and overlaps its `tool`
   spans.
@@ -256,20 +255,26 @@ Observed under `strace` on Linux, OpenCode 2.4.5's runtime still performs these 
   with the error, and continues the turn. A `TerminalError` thrown out of the session layer itself (such as a bad SQL
   statement) passes through Effect wrappers unchanged (`unwrapTerminal`).
 - **The invocation is cancelled.** The `ctx.stoppable` stop signal aborts, interrupting the OpenCode session and aborting
-  any in-flight HTTP request through the abortable `fetch` wrapper. Pending `ctx.rpc` calls are cancelled by Restate.
-  The invocation ends with `CancelledError`, and open spans end as `aborted`. OpenCode batches streamed text deltas for
-  about 100 ms, so the last moments of streamed text can be lost at an interrupt. The next message's first model request
-  holds the cancelled user message before the new one.
-- **A turn cancelled while suspended or between attempts (or left by a killed invocation).** The retry of a turn
-  cancelled while suspended or between attempts starts with the cancellation already delivered, and `ask` rejects with
-  `CancelledError` at its first line without booting OpenCode, leaving the interrupted turn active in the `opencode`
-  database. When the next invocation calls `ask`, OpenCode's `SessionRestart.sweep()` resumes that left turn before
-  answering the new message: OpenCode marks any cut-off tool call interrupted, appends a synthetic restart notice, and
-  asks the model again, so the tool runs again under a new call id inside the **new** invocation. Because
-  `ctx.request.id` is now the new invocation's id, a tool keyed with `${ctx.request.id}:...` (as in the examples) builds
-  a different idempotency key and invokes its callee a second time. An effect that must run at most once across a
-  cancelled or killed invocation needs an idempotency key independent of `ctx.request.id` (such as a caller-supplied
-  transfer or order id) or an idempotency check of its own at the callee.
+  any in-flight HTTP request through the abortable `fetch` wrapper. Pending `ctx.rpc` calls are cancelled by Restate, and
+  `ask`'s tool guard keeps a tool from starting or feeding a cancellation error back to the model while the interrupt
+  lands. The invocation ends with `CancelledError`, and open spans end as `aborted`. OpenCode batches streamed text deltas
+  for about 100 ms, so the last moments of streamed text can be lost at an interrupt. The next message's first model
+  request holds the cancelled user message before the new one.
+- **A turn cancelled while suspended or between attempts.** When `ask` is what takes the owed cancellation, it boots
+  OpenCode without running `SessionRestart.sweep()`, cancels any undelivered inbox item for its request id, marks any
+  claimed turn's running tool parts and incomplete assistant steps failed, publishes OpenCode's `Execution.Interrupted`
+  event while releasing the session claim, and rejects with `CancelledError` without asking the model. The next message
+  does not resume the cancelled turn.
+- **A turn left by a killed invocation (or by a cancellation `ask` did not take).** If an invocation is killed mid-turn in
+  Restate and never retried — or if an earlier `ctx.db` or `ctx.rpc` call in the handler took an owed cancellation before
+  `ask` ran — the turn remains claimed in the `opencode` database. When the next invocation calls `ask`, OpenCode's
+  `SessionRestart.sweep()` resumes that left turn before answering the new message: OpenCode marks any cut-off tool call
+  interrupted, appends a synthetic restart notice, and asks the model again, so the tool runs again under a new call id
+  inside the **new** invocation. Because `ctx.request.id` is now the new invocation's id, a tool keyed with
+  `${ctx.request.id}:...` (as in the examples) builds a different idempotency key and invokes its callee a second time. An
+  effect that must run at most once across a killed invocation needs an idempotency key independent of `ctx.request.id`
+  (such as a caller-supplied transfer or order id) or an idempotency check of its own at the callee, and handlers that must
+  not leave a cancelled turn behind should keep `ask` first.
 
 [Turns](turns.md) compares these outcomes with pi and LangGraph.
 

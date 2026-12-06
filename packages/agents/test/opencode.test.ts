@@ -547,7 +547,7 @@ describe('cancellation', () => {
     expect(script.requests).toHaveLength(0);
   }, 30_000);
 
-  it('[C-7][C-12][T-48][U-10][A-56] a turn cancelled while suspended or between attempts is resumed by the next invocation, whose tool re-runs under a new call id and the new invocation id', async () => {
+  it('[C-7][C-12][A-54] an attempt that starts cancelled ends the claimed turn as interrupted without a model request so the next message does not resume it', async () => {
     const callIds: string[] = [];
     const opts = optionsOf([], (id) => callIds.push(id));
     const { object, inTool, calls } = bankDyingIn(bank, [1]);
@@ -560,15 +560,52 @@ describe('cancellation', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]![1].idempotencyKey).toBe('inv1:transfer:1:2:5');
 
-    // inv1 is cancelled while suspended / between attempts: its retry rejects at line 1 without booting OpenCode.
+    // Attempt 2 starts cancelled (suspended or between attempts): ends the claimed turn as interrupted without asking the model.
     const requestsBeforeCancel = script.requests.length;
     await expect(
       object.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'), { cancelled: true }).result,
     ).rejects.toBeInstanceOf(restate.CancelledError);
     expect(script.requests.length).toBe(requestsBeforeCancel);
 
+    // Next invocation inv2's message is answered alone: the cancelled turn is not resumed, its tool is not run again, callee reached once.
+    const ans2 = await object.run('inv2', (ctx) => ask(ctx, opts, 'Hello')).result;
+    expect(ans2).toBe('Ask me to "move 5 from 1 to 2", or to "audit" the books.');
+    expect(script.requests.length).toBe(requestsBeforeCancel + 1);
+    expect(callIds).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+
+    // History shows the cancelled turn ended as interrupted (with its cut-off tool call marked error) before inv2.
+    const stored = await object.run('read', (ctx) => messages(ctx, optionsOf())).result;
+    const inv1Idx = stored.findIndex((m) => m.id === 'msg_inv1');
+    const inv2Idx = stored.findIndex((m) => m.id === 'msg_inv2');
+    expect(inv1Idx).toBeGreaterThanOrEqual(0);
+    expect(inv2Idx).toBeGreaterThan(inv1Idx);
+    const inv1Slice = stored.slice(inv1Idx + 1, inv2Idx);
+    expect(inv1Slice.some((m) => m.type === 'idle' && m.outcome === 'interrupted')).toBe(true);
+    const cutTool = inv1Slice.flatMap((m) => (m.type === 'assistant' ? m.content : [])).find((p) => p.type === 'tool');
+    expect(cutTool?.type === 'tool' && cutTool.state.status).toBe('error');
+
+    // Re-asking under the cancelled turn's requestId rejects terminally as unanswered: interrupted.
+    await expect(
+      object.run('again', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2', { requestId: 'inv1' })).result,
+    ).rejects.toMatchObject({ message: 'unanswered: interrupted' });
+  }, 30_000);
+
+  it('[T-48][U-10][A-56] a turn left by an invocation killed and never retried is resumed by the next invocation under its new call id and invocation id', async () => {
+    const callIds: string[] = [];
+    const opts = optionsOf([], (id) => callIds.push(id));
+    const { object, inTool, calls } = bankDyingIn(bank, [1]);
+
+    // Invocation inv1 enters transfer and is killed (never retried, never cancelled).
+    const first = object.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
+    await inTool(1);
+    first.kill();
+    await first.result.catch(() => {});
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1].idempotencyKey).toBe('inv1:transfer:1:2:5');
+
     // Next invocation inv2 boots OpenCode: SessionRestart resumes inv1's left turn, re-running transfer under a
-    // new call id AND inv2's ctx.request.id (so the examples' `${ctx.request.id}:...` key invokes books a second time).
+    // new call id AND inv2's ctx.request.id.
     const ans2 = await object.run('inv2', (ctx) => ask(ctx, opts, 'Hello')).result;
     expect(ans2).toBe('Ask me to "move 5 from 1 to 2", or to "audit" the books.');
     expect(callIds).toHaveLength(2);
@@ -624,5 +661,107 @@ describe('cancellation', () => {
       m.type === 'assistant' ? m.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])) : [],
     );
     expect(text.join('')).toContain('Partly said');
+  }, 30_000);
+
+  it('[C-12][C-13] window 1: cancel after execute.before, before tool.execute issues its call: ends promptly cancelled without calling callee or asking model again', async () => {
+    const rpcCalls: string[] = [];
+    const inBefore = Promise.withResolvers<void>();
+    const releaseBefore = Promise.withResolvers<void>();
+    const hookPlugin: Plugin.Plugin = {
+      id: 'test.cancel-before-tool',
+      async setup(plugin) {
+        const reg = await plugin.tool.hook('execute.before', async () => {
+          inBefore.resolve();
+          await releaseBefore.promise;
+        });
+        return () => reg.dispose();
+      },
+    };
+    const toolPlugin = (ctx: restate.SessionContext): Plugin.Plugin => ({
+      id: 'test.slow-call-tool',
+      async setup(plugin) {
+        const reg = await plugin.tool.transform((editor) => {
+          for (const { id } of editor.list()) editor.remove(id);
+          editor.add({
+            name: 'transfer',
+            description: 'Move money',
+            input: z.object({ from: z.number(), to: z.number(), amount: z.number() }),
+            options: { codemode: false },
+            execute: async (move, toolCtx) => {
+              // Read signal as a well-behaved OpenCode tool does.
+              void toolCtx.signal;
+              rpcCalls.push(`${move.from}->${move.to}:${move.amount}`);
+              const moved = await ctx
+                .rpc(books, 'main', {
+                  idempotencyKey: `${ctx.request.id}:transfer:${move.from}:${move.to}:${move.amount}`,
+                })
+                .transfer(move);
+              return { content: moved };
+            },
+          });
+        });
+        return () => reg.dispose();
+      },
+    });
+
+    // Callee never answers: a call made after cancellation would never be cancelled and would stall.
+    const object = objectOf(bank, () => new Promise(() => {}));
+    const opts: OpenCodeOptions = {
+      config: { default_agent: 'build' },
+      fetch: scriptedFetch,
+      model: MODEL,
+      agent: 'build',
+      plugins: (ctx) => [scriptedPlugin, toolPlugin(ctx), hookPlugin],
+    };
+    const run = object.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
+    await inBefore.promise;
+    const cancelledAt = performance.now();
+    run.cancel();
+    releaseBefore.resolve();
+    await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+    expect(performance.now() - cancelledAt).toBeLessThan(1_500);
+    expect(rpcCalls).toEqual([]);
+    expect(script.requests).toHaveLength(1);
+  }, 30_000);
+
+  it('[C-6][C-12] window 2: cancel while tool awaits its call with Session.interrupt delayed: ends cancelled without asking model again', async () => {
+    const { object, inTool } = bankDyingIn(bank, [1]);
+    const opts = optionsOf();
+    const run = object.run('inv1', (ctx) => {
+      // Forward signal.aborted/reason immediately, but delay abort listeners so ctx.rpc rejects before Session.interrupt runs.
+      const delayedCtx: restate.SessionContext = Object.assign(Object.create(Object.getPrototypeOf(ctx)), ctx, {
+        stoppable: <T>(fn: (signal: AbortSignal) => Promise<T>) =>
+          ctx.stoppable((real) => {
+            const proxy = new Proxy(real, {
+              get(target, prop) {
+                if (prop === 'addEventListener') {
+                  return (...args: Parameters<AbortSignal['addEventListener']>) => {
+                    const [type, listener, options] = args;
+                    if (type !== 'abort' || !listener) return target.addEventListener(...args);
+                    return target.addEventListener(
+                      'abort',
+                      (ev) => {
+                        setTimeout(() => {
+                          if (typeof listener === 'function') listener.call(target, ev);
+                          else listener.handleEvent(ev);
+                        }, 100);
+                      },
+                      options,
+                    );
+                  };
+                }
+                const value: unknown = Reflect.get(target, prop, target);
+                return typeof value === 'function' ? value.bind(target) : value;
+              },
+            });
+            return fn(proxy);
+          }),
+      });
+      return ask(delayedCtx, opts, 'Please move 5 from 1 to 2');
+    });
+    await inTool(1);
+    run.cancel();
+    await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+    expect(script.requests).toHaveLength(1);
   }, 30_000);
 });

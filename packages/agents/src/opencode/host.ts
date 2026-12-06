@@ -7,12 +7,14 @@ import { fromPromise } from '@opencode/core/plugin/promise';
 import { SdkPlugins } from '@opencode/core/plugin/sdk';
 import { Session } from '@opencode/core/session';
 import { SessionRestart } from '@opencode/core/session/execution/restart';
+import { SessionStore } from '@opencode/core/session/store';
 import type { Plugin } from '@opencode/plugin';
+import { Plugin as EffectPlugin } from '@opencode/plugin/effect';
 import { ServerFetch } from '@opencode/server/fetch';
 import { createEmbeddedRoutes } from '@opencode/server/routes';
 import { ServerWorkerd } from '@opencode/server/workerd';
 import type * as restate from '@restatedev/sessions';
-import { Context, Effect, Exit, Layer, Logger, References, Scope } from 'effect';
+import { Cause, Context, Effect, Exit, Layer, Logger, References, Scope } from 'effect';
 import type { SqlClient } from 'effect/sql';
 import { sqlClientLayer, unwrapTerminal } from './sql.ts';
 
@@ -73,14 +75,49 @@ export interface BootOptions {
   config?: Record<string, unknown>;
   plugins?: Plugin.Plugin[];
   fetch?: typeof globalThis.fetch;
+  /** When set, wraps every registered tool so an already-aborted turn neither starts a tool nor feeds its rejection back to the model. */
+  signal?: AbortSignal;
 }
 
 export interface BootedHost {
   session: Session.Interface;
+  store: SessionStore.Interface;
   bus: Bus.Interface;
   sweep: () => Promise<void>;
   run: <A, E>(effect: Effect.Effect<A, E>, options?: { signal?: AbortSignal }) => Promise<A>;
   close: () => Promise<void>;
+}
+
+/**
+ * Registered after all user plugins so every tool in the catalog is guarded against two cancellation races:
+ * 1) cancellation arriving after `execute.before` and before `execute` (do not start the tool or call `ctx.rpc`);
+ * 2) cancellation rejecting a tool's `ctx.rpc` before `Session.interrupt` lands (do not surface `Tool.Error` to the model).
+ */
+function toolGuardPlugin(signal: AbortSignal): EffectPlugin.Plugin {
+  return EffectPlugin.define({
+    id: 'restate.tool-guard',
+    effect: (plugin) =>
+      plugin.tool
+        .transform((editor) => {
+          for (const { id } of editor.list()) {
+            editor.update(id, (tool) => {
+              const original = tool.execute;
+              if (typeof original !== 'function') return;
+              tool.execute = (input, callCtx) => {
+                const waitStop = callCtx.cancel ? callCtx.cancel.pipe(Effect.andThen(Effect.interrupt)) : Effect.never;
+                if (signal.aborted) return waitStop;
+                return original(input, callCtx).pipe(
+                  Effect.catchCause((cause) =>
+                    !Cause.hasInterruptsOnly(cause) && signal.aborted ? waitStop : Effect.failCause(cause),
+                  ),
+                  Effect.flatMap((result) => (signal.aborted ? waitStop : Effect.succeed(result))),
+                );
+              };
+            });
+          }
+        })
+        .pipe(Effect.asVoid),
+  });
 }
 
 function runEffect<A, E>(effect: Effect.Effect<A, E>, options?: { signal?: AbortSignal }): Promise<A> {
@@ -97,7 +134,7 @@ function isDatabaseReplacement(replacement: object): boolean {
 /** Boot OpenCode's workerd profile on `db` through `createEmbeddedRoutes` + `ServerFetch.build`. */
 export async function bootOpenCode(
   db: restate.Database,
-  { config = {}, plugins = [], fetch }: BootOptions = {},
+  { config = {}, plugins = [], fetch, signal }: BootOptions = {},
 ): Promise<BootedHost> {
   const alarm = { setAlarm: async () => {}, deleteAlarm: async () => {} };
   const profile = { storage: alarm as never, models: { fetch: false } };
@@ -108,11 +145,23 @@ export async function bootOpenCode(
       ...init,
       signal: init?.signal ? AbortSignal.any([init.signal, requests.signal]) : requests.signal,
     });
+  let store: SessionStore.Interface | undefined;
   const routes = createEmbeddedRoutes(
     ServerWorkerd.serverOptions({ ...profile, config: { content: JSON.stringify(config) }, fetch: abortable }),
     [
       OpenCodeDatabase.node.replace(openCodeDatabaseLayer(db)),
       ...ServerWorkerd.replacements(profile).filter((r: object) => !isDatabaseReplacement(r)),
+      SessionStore.node.replace(
+        SessionStore.node.mapLayer((layer) =>
+          Layer.effect(
+            SessionStore.Service,
+            Effect.map(SessionStore.Service, (inner: SessionStore.Interface) => {
+              store = inner;
+              return inner;
+            }),
+          ).pipe(Layer.provide(layer)),
+        ),
+      ),
       SessionRestart.node.replace(
         SessionRestart.node.mapLayer(() => SessionRestart.layer({ maxAttempts: Infinity }) as never),
       ),
@@ -135,9 +184,12 @@ export async function bootOpenCode(
     );
     const sdkPlugins = Context.get(services, SdkPlugins.Service);
     for (const plugin of plugins) await runEffect(sdkPlugins.register(fromPromise(plugin)));
+    if (signal !== undefined) await runEffect(sdkPlugins.register(toolGuardPlugin(signal)));
     const restart = Context.get(services, SessionRestart.Service);
+    if (store === undefined) throw new Error('OpenCode SessionStore service was not constructed');
     return {
       session: Context.get(services, Session.Service),
+      store,
       bus: Context.get(services, Bus.Service),
       sweep: () => runEffect(restart.resumeSuspendedSessions),
       run: runEffect,
