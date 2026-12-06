@@ -177,9 +177,8 @@ describe('compiled-once graph: concurrency, context isolation and metadata', () 
 
     expect(answer).toBe('Done: moved 5');
     expect(seen).toHaveLength(2);
-    expect(seen[0]!.request).toBe(firstCtx!.request);
-    expect(seen[1]!.request).toBe(secondCtx!.request);
-    expect(seen[1]!.db).toBe(secondCtx!.db);
+    expect(seen[0]).toBe(firstCtx);
+    expect(seen[1]).toBe(secondCtx);
     expect(seen[1]).not.toBe(seen[0]);
     expect(calls[1]![1].idempotencyKey).toBe(calls[0]![1].idempotencyKey);
   });
@@ -687,16 +686,41 @@ describe('cancellation windows (tool() and plain node)', () => {
     },
   );
 
+  it.each(SHAPES)(
+    '[C-6] window 1c (%s, before sessionContext): cancellation before sessionContext throws CancelledError without calling ctx.rpc',
+    async (shape) => {
+      let rpcMade = 0;
+      let thrown: unknown;
+      const object = objectOf(bank, async () => {
+        rpcMade++;
+        return new Promise(() => {});
+      });
+      const app = windowApp(shape, async (config) => {
+        run.cancel();
+        try {
+          return sessionContext(config).rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
+        } catch (error) {
+          thrown = error;
+          throw error;
+        }
+      });
+      const run = object.run('inv1', (ctx) => ask(ctx, app, 'go'));
+      await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(thrown).toBeInstanceOf(restate.CancelledError);
+      expect(rpcMade).toBe(0);
+    },
+  );
+
   it.each(
     SHAPES.flatMap((shape) => [
-      [shape, 'before sessionContext'] as const,
       [shape, 'after sessionContext (sync)'] as const,
       [shape, 'after sessionContext (across await)'] as const,
       [shape, 'with saved typed client'] as const,
       [shape, 'with literal rpc target'] as const,
     ]),
   )(
-    '[C-6] window 1c (%s, %s): cancellation before ctx.rpc ends cancelled promptly without making an uncancelled call',
+    '[C-5][S-19] window 1c (%s, %s): after sessionContext, cancellation before ctx.rpc still makes the call (S-19) while ask ends cancelled',
     async (shape, timing) => {
       let rpcMade = 0;
       const object = objectOf(bank, async () => {
@@ -704,10 +728,6 @@ describe('cancellation windows (tool() and plain node)', () => {
         return new Promise(() => {});
       });
       const app = windowApp(shape, async (config) => {
-        if (timing === 'before sessionContext') {
-          run.cancel();
-          return sessionContext(config).rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
-        }
         const ctx = sessionContext(config);
         if (timing === 'with saved typed client') {
           const client = ctx.rpc(books, 'main');
@@ -730,7 +750,7 @@ describe('cancellation windows (tool() and plain node)', () => {
       const run = object.run('inv1', (ctx) => ask(ctx, app, 'go'));
       await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
       await new Promise((r) => setTimeout(r, 20));
-      expect(rpcMade).toBe(0);
+      expect(rpcMade).toBe(1);
     },
   );
 
@@ -807,7 +827,7 @@ describe('cancellation windows (tool() and plain node)', () => {
   );
 
   it.each(SHAPES)(
-    '[C-6] window 2 (%s): a tool catching CancelledError from ctx.rpc cannot issue a second uncancelled ctx.rpc',
+    '[C-5][S-19] window 2 (%s): a tool catching CancelledError from ctx.rpc still issues a second ctx.rpc (S-19) while ask ends cancelled',
     async (shape) => {
       let rpcMade = 0;
       const object = objectOf(bank, async () => {
@@ -827,7 +847,7 @@ describe('cancellation windows (tool() and plain node)', () => {
       run.cancel();
       await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
       await new Promise((r) => setTimeout(r, 20));
-      expect(rpcMade).toBe(1);
+      expect(rpcMade).toBe(2);
     },
   );
 

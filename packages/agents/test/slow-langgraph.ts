@@ -108,12 +108,12 @@ interface RunOptions {
   how: Napping;
 }
 
-const runs = new WeakMap<restate.SessionRequest, RunOptions>();
+const runs = new WeakMap<restate.SessionContext, RunOptions>();
 
 const nap = tool(
   async (_input, config) => {
     const ctx = sessionContext(config);
-    const { toolSeconds, workSeconds, heeds, how } = runs.get(ctx.request)!;
+    const { toolSeconds, workSeconds, heeds, how } = runs.get(ctx)!;
     if (workSeconds !== undefined) return work(workSeconds, heeds ? config.signal : undefined, ctx.key);
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
     const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
@@ -130,7 +130,7 @@ const nap = tool(
 const tools = [nap];
 const app = new StateGraph(MessagesAnnotation)
   .addNode('model', async ({ messages: thread }, config) => ({
-    messages: [await runs.get(sessionContext(config).request)!.model.bindTools(tools).invoke(thread)],
+    messages: [await runs.get(sessionContext(config))!.model.bindTools(tools).invoke(thread)],
   }))
   .addNode('tools', new ToolNode(tools))
   .addEdge('__start__', 'model')
@@ -169,7 +169,7 @@ export async function answer(
     againId?: string;
   } & Napping = {},
 ) {
-  runs.set(ctx.request, {
+  runs.set(ctx, {
     model: new SlowModel(seconds, toolSeconds ?? workSeconds, naps, ctx.key, fails, refuses),
     toolSeconds: toolSeconds ?? 0,
     workSeconds,
