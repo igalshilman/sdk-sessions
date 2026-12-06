@@ -12,13 +12,16 @@
 // Each model request, each tool call and each node's run is also a span of the
 // invocation (`ctx.span`): `model <provider>/<model name>`, `tool <name>` and
 // `node <name>`, from the start callback to the end or error callback, failed
-// with the error (bounded) if the step fails. They only observe: the step runs
+// with the error (bounded) if the step fails, or with `aborted` if the stop
+// signal had aborted by then (a cancellation; at the attempt's end the record
+// keeps no end). They only observe: the step runs
 // as without them, and nothing runs inside a span, so what a tool or a node
 // does (its calls, its commits) is beside its span, not under it.
 import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import { AsyncLocalStorageProviderSingleton } from '@langchain/core/singletons';
 import type * as restate from '@restatedev/sessions';
 import { locateScopes, openScope, type Scope } from '@restatedev/sessions/internal';
+import { bounded } from './errors.ts';
 
 interface RunCallbacks {
   getParentRunId?(): string | undefined;
@@ -39,14 +42,8 @@ interface Metadata {
   langgraph_step?: unknown;
 }
 
-/** The longest error a failed step's span carries, in characters (as pi's). */
-const DETAIL = 1000;
-
-/** The error's message, bounded. */
-function bounded(error: unknown): string {
-  const text = error instanceof Error ? error.message || error.name : String(error);
-  return text.length > DETAIL ? `${text.slice(0, DETAIL)}…` : text;
-}
+/** How a step the stop signal ended ends its span: the word pi's spans use (T-39). */
+const ABORTED = 'aborted';
 
 /** The class a serialized object names last (`['langchain', 'chat_models', 'openai', 'ChatOpenAI']`). */
 const classOf = (serialized: Serialized | undefined) => serialized?.id?.at(-1);
@@ -122,8 +119,10 @@ export class KeepRunAlive extends BaseCallbackHandler {
     this.#ctx.span(name, () => ended.promise).catch(() => undefined);
   }
 
+  /** A step's end: with `error`, failed with its message, or `aborted` once the stop signal has aborted (as pi's). */
   #ended(runId: string, error?: unknown) {
-    this.#spans.get(runId)?.(error === undefined ? undefined : bounded(error));
+    const failure = this.#stop.signal.aborted ? ABORTED : bounded(error);
+    this.#spans.get(runId)?.(error === undefined ? undefined : failure);
     this.#spans.delete(runId);
   }
 
@@ -214,15 +213,16 @@ export class KeepRunAlive extends BaseCallbackHandler {
 
   /**
    * Call once the run has ended: a run cut off by a stop, or an abandoned stream, reports no end. Its scopes are
-   * released, and its spans end, failed with "not ended" (once the attempt has ended, the record is left as it is).
-   * From then on the handler opens no scope and no span: a run that goes on (a tool that ignores the signal) is
-   * neither kept alive nor shown.
+   * released, and its spans end, failed with `aborted` once the stop signal has aborted, else with "not ended" (once
+   * the attempt has ended, the record is left as it is). From then on the handler opens no scope and no span: a run
+   * that goes on (a tool that ignores the signal) is neither kept alive nor shown.
    */
   releaseAll() {
     this.#released = true;
     for (const scope of this.#open.values()) scope.release();
     this.#open.clear();
-    for (const end of this.#spans.values()) end('not ended');
+    const failure = this.#stop.signal.aborted ? ABORTED : 'not ended';
+    for (const end of this.#spans.values()) end(failure);
     this.#spans.clear();
   }
 

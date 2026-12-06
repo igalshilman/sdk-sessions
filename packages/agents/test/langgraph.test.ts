@@ -146,6 +146,15 @@ class WaitingTeller extends Teller {
   }
 }
 
+/** A teller whose request never settles: it ignores its signal. */
+class HangingTeller extends Teller {
+  readonly started = Promise.withResolvers<void>();
+  override async _generate(): Promise<ChatResult> {
+    this.started.resolve();
+    return new Promise(() => {});
+  }
+}
+
 /** `withLangGraph` on the test's graph, with `model`. */
 const tellerOf = (model: Teller) =>
   withLangGraph({ app: (ctx, checkpointer) => graphOf(ctx, model).compile({ checkpointer }) });
@@ -983,6 +992,64 @@ describe('withLangGraph: spans', () => {
     expect(spans[1]!.failure).toBe(`${long.slice(0, 1000)}…`);
     expect(spans[0]!.failure).toBe(`${long.slice(0, 1000)}…`);
   });
+
+  it.each([
+    ['rejects with the signal’s reason', () => new WaitingTeller({})],
+    ['ignores the signal and never settles', () => new HangingTeller({})],
+  ])(
+    "[T-40][C-2] a model request a cancellation stops, whose request %s: its span and its node's end as aborted",
+    async (_how, make) => {
+      const model = make();
+      const object = objectOf(bank, async () => 'moved 5');
+      const spans: Span[] = [];
+      const run = object.run('inv1', (ctx) => tellerOf(model)(ctx, ({ ask }) => ask('Hello')), { spans });
+      await model.started.promise;
+      run.cancel();
+      await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+      expect(spans).toEqual([
+        { name: 'node model', failure: 'aborted' },
+        { name: 'model teller/teller', failure: 'aborted' },
+      ]);
+    },
+  );
+
+  it.each([
+    ['rejects with the signal’s reason', true],
+    ['ignores the signal', false],
+  ])(
+    "[T-40][C-5] a tool call a cancellation stops, whose tool %s: its span and its node's end as aborted; the steps before end as they did",
+    async (_how, honours) => {
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const audit = tool(
+        async (_args, config) => {
+          started.resolve();
+          if (!honours) await finish.promise;
+          else {
+            await new Promise((_resolve, reject) =>
+              config.signal!.addEventListener('abort', () => reject(config.signal!.reason as Error), { once: true }),
+            );
+          }
+          return 'audited';
+        },
+        { name: 'audit', description: 'Audits.', schema: z.object({}) },
+      );
+      const teller = withLangGraph({ app: (_ctx, checkpointer) => toolGraph(new Teller({}), [audit])(checkpointer) });
+      const object = objectOf(bank, async () => 'moved 5');
+      const spans: Span[] = [];
+      const run = object.run('inv1', (ctx) => teller(ctx, ({ ask }) => ask('Please audit')), { spans });
+      await started.promise;
+      run.cancel();
+      await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+      finish.resolve();
+      expect(spans).toEqual([
+        { name: 'node model' },
+        { name: 'model teller/teller' },
+        { name: 'node tools', failure: 'aborted' },
+        { name: 'tool audit', failure: 'aborted' },
+      ]);
+    },
+  );
 
   it('[T-40] names a model that gives no model name by its provider alone', async () => {
     class Unnamed extends Teller {
