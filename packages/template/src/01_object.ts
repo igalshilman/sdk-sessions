@@ -1,5 +1,5 @@
 /**
- * 01 · An object
+ * 01 · A session object
  *
  * Throughout this tutorial we build a wallet. Every user has one, and Restate
  * finds it by key: `wallet/alice` and `wallet/bob` are two instances of the

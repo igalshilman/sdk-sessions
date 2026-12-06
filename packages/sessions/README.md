@@ -1,10 +1,10 @@
 # @restatedev/sessions
 
-`@restatedev/sessions` is the Restate TypeScript SDK plus _session objects_:
-objects where each key has its own SQL database, `ctx.db`. We call them
-_sessions_ for short. The database is stored in Restate with the object's
-state, so there is no database server to run, and Restate gives each key one
-writer at a time, retries, and durable calls to other services.
+`@restatedev/sessions` is the Restate TypeScript SDK plus _session objects_,
+a kind of their own in which each key has its own SQL database, `ctx.db`. We
+call them _sessions_ for short. The database is stored in Restate with the
+object's state, so there is no database server to run, and Restate gives each
+key one writer at a time, retries, and durable calls to other services.
 
 The documentation, from getting started to operations, starts at [`docs/README.md`](../../docs/README.md).
 
