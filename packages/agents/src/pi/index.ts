@@ -104,8 +104,8 @@ function waitAbort(signal: AbortSignal | undefined): Promise<void> {
 
 /**
  * Guard a tool's `execute` against the stop signal: never start `execute` once the turn is stopped (so a tool cannot
- * issue an uncancelled `ctx.rpc` after cancellation was delivered), and if `execute` fails after the turn stopped, wait
- * for pi's own abort signal so pi aborts the tool instead of treating the failure as a tool error and asking the model.
+ * issue an uncancelled `ctx.rpc` after cancellation was delivered), and if `execute` ends after the turn stopped, wait
+ * for pi's own abort signal so pi aborts the tool instead of giving its result or its error to the model.
  */
 function guardTools<Tool extends ToolRegistration>(tools: readonly Tool[], signal: AbortSignal): Tool[] {
   return tools.map((tool) => ({
@@ -117,9 +117,8 @@ function guardTools<Tool extends ToolRegistration>(tools: readonly Tool[], signa
       }
       try {
         return await tool.execute(args, api, context);
-      } catch (error) {
+      } finally {
         if (signal.aborted) await waitAbort(context.abortSignal);
-        throw error;
       }
     }) as Tool['execute'],
   }));

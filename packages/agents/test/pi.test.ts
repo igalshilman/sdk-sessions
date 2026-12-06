@@ -92,6 +92,18 @@ const waitAbort = (signal: AbortSignal | undefined) =>
     else signal?.addEventListener('abort', stop, { once: true });
   });
 
+/** `tool`, catching what its `execute` throws and returning it as an error result, as many tools do. */
+const returning = (tool: ToolRegistration): ToolRegistration => ({
+  ...tool,
+  execute: async (...args: Parameters<ToolRegistration['execute']>) => {
+    try {
+      return await tool.execute(...args);
+    } catch (error) {
+      return { isError: true, output: [{ type: 'text', text: `failed: ${String(error)}` }] };
+    }
+  },
+});
+
 const piOf = (
   ctx: restate.SessionContext,
   models: ReturnType<typeof createModels>,
@@ -503,31 +515,39 @@ describe('cancellation, shutdown, timers, and unhandled rejections', () => {
     expect(asked).toEqual(['Please move 5 from 1 to 2']);
   });
 
-  it('[C-6] cancellation during a tool ctx.rpc does not let pi treat CancelledError as a tool error and ask the model again', async () => {
-    const { models, asked } = tellerModels();
-    const { object, inTool } = bankDyingIn(bank, [1]);
-    const realOpen = Harness.open.bind(Harness);
-    const openSpy = vi.spyOn(Harness, 'open').mockImplementationOnce(async (...args) => {
-      const harness = await realOpen(...args);
-      const realConversation = harness.conversation.bind(harness);
-      vi.spyOn(harness, 'conversation').mockImplementation(async (id, ctx) => {
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        return realConversation(id, ctx);
+  it.each([
+    ['throws', (ctx: restate.SessionContext) => transferTool(ctx)],
+    ['catches the failure and returns it as its result', (ctx: restate.SessionContext) => returning(transferTool(ctx))],
+  ] as const)(
+    '[C-6] cancellation during a tool ctx.rpc, in a tool that %s: pi does not answer it to the model',
+    async (_how, toolOf) => {
+      const { models, asked } = tellerModels();
+      const { object, inTool } = bankDyingIn(bank, [1]);
+      const realOpen = Harness.open.bind(Harness);
+      const openSpy = vi.spyOn(Harness, 'open').mockImplementationOnce(async (...args) => {
+        const harness = await realOpen(...args);
+        const realConversation = harness.conversation.bind(harness);
+        vi.spyOn(harness, 'conversation').mockImplementation(async (id, ctx) => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return realConversation(id, ctx);
+        });
+        return harness;
       });
-      return harness;
-    });
-    try {
-      const run = object.run('inv1', (ctx) => ask(ctx, piOf(ctx, models), 'Please move 5 from 1 to 2'));
-      await inTool(1);
-      run.cancel();
-      await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
-      expect(asked).toEqual(['Please move 5 from 1 to 2']);
-      const stored = await object.run('read', (ctx) => messages(ctx, piOf(ctx, models))).result;
-      expect(stored.filter((m) => m.role === 'assistant').map((m) => textOf(m.content))).toEqual(['On it.']);
-    } finally {
-      openSpy.mockRestore();
-    }
-  });
+      try {
+        const run = object.run('inv1', (ctx) =>
+          ask(ctx, piOf(ctx, models, [toolOf(ctx)]), 'Please move 5 from 1 to 2'),
+        );
+        await inTool(1);
+        run.cancel();
+        await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+        expect(asked).toEqual(['Please move 5 from 1 to 2']);
+        const stored = await object.run('read', (ctx) => messages(ctx, piOf(ctx, models))).result;
+        expect(stored.filter((m) => m.role === 'assistant').map((m) => textOf(m.content))).toEqual(['On it.']);
+      } finally {
+        openSpy.mockRestore();
+      }
+    },
+  );
 
   it('[C-9] cancellation after ask returned is owed to the handler next ctx.db call', async () => {
     const { models } = tellerModels();
