@@ -30,8 +30,11 @@
 // resumes a turn whose tool call a restart interrupted, the model calls the
 // tool again, under a new id, as a model does. `chat` also takes a turn of
 // its own settings (`Turn`, fakes/slow.ts), `attempts` counts the attempts of
-// each invocation of `chat`, and `history` reads the session through the
-// factory's `messages()`, as `{ role, text }` (`user`, `assistant`, ...).
+// each invocation of `chat`, `held` and `release` show and end the wait of a
+// turn held after `ask` returned (`Turn.holds`), and `history` reads the
+// session through the factory's `messages()`, as `{ role, text }` (`user`,
+// `assistant`, ...). Its model is `scripted/scripted`: a request's span is
+// `model scripted/scripted`.
 import { randomUUID } from 'node:crypto';
 import * as restate from '@restatedev/sessions';
 import { APICallError, type LanguageModelV3Message } from '@ai-sdk/provider';
@@ -46,10 +49,13 @@ import {
   attempts,
   callsTool,
   FAILS,
+  held,
+  holdAfterAsk,
   NAP,
   napper,
   type Napping,
   napping,
+  release,
   slowAnswer,
   slowSeconds,
   slowToolSeconds,
@@ -118,7 +124,7 @@ const resumesCut = (prompt: LanguageModelV3Message[]) =>
   CONTINUE.test(textOf(prompt.at(-1)!)) &&
   INTERRUPTED.test(textOf(prompt.findLast((m) => m.role === 'tool') ?? { role: 'tool', content: [] }));
 
-/** Answer `message` once per invocation, as the example's `chat` does. */
+/** Answer `message` (then `again`, if given), as the example's `chat` does. */
 export async function answer(
   ctx: restate.SessionContext,
   message: string,
@@ -132,6 +138,10 @@ export async function answer(
     suspends = slowToolSuspends(),
     aroundSeconds,
     partial,
+    holds = false,
+    again,
+    requestId,
+    againId,
   }: {
     seconds?: number;
     toolSeconds?: number;
@@ -140,6 +150,10 @@ export async function answer(
     response?: (typeof script)['response'];
     fails?: boolean;
     partial?: string;
+    holds?: boolean;
+    again?: string;
+    requestId?: string;
+    againId?: string;
   } & Napping = {},
 ) {
   // A reply begun streams at once, so its response has started: `streams`.
@@ -175,9 +189,25 @@ export async function answer(
     model: MODEL,
     agent: 'build',
   });
-  return opencode(ctx, ({ ask, plugins }) => {
+  const answered = await opencode(ctx, async ({ ask, plugins }) => {
     plugins.push(tools(ctx, toolSeconds, workSeconds, heeds, { suspends, aroundSeconds }));
-    return ask(message);
+    const reply = await ask(message, { requestId });
+    // Outside any scope: a cancellation that comes now is owed to the closure's next database call.
+    if (holds) await holdAfterAsk(ctx);
+    return reply;
+  });
+  if (again === undefined) return answered;
+  // A second closure, of a second factory, in the same invocation.
+  const second = withOpenCode({
+    plugins: [scriptedPlugin],
+    config: { default_agent: 'build' },
+    fetch: scriptedFetch,
+    model: MODEL,
+    agent: 'build',
+  });
+  return second(ctx, ({ ask, plugins }) => {
+    plugins.push(tools(ctx, toolSeconds, workSeconds, heeds, { suspends, aroundSeconds }));
+    return ask(again, { requestId: againId });
   });
 }
 
@@ -213,6 +243,9 @@ export const slowOpenCode = restate.sessionObject({
     // A handler, as the turn is; it reads this process's record, not the key's database.
     asked: async () => asked,
     attempts: async () => attempts,
+    held: async () => held,
+    /** Let the held turn of the key `key` go on (`Turn.holds`): called on another key, as `asked` is. */
+    release: async (_ctx: restate.SessionContext, key: string) => release(key),
     history,
   },
 });
