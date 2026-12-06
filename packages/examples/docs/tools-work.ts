@@ -16,6 +16,8 @@ import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
 import { withPi } from '@restatedev/agents/pi';
 import { ask as langGraphAsk, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { ask as openCodeAsk, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import type { Plugin } from '@opencode/plugin';
 
 const LIMIT = 10_000;
 // The model picks the URL: the tools fetch only from the hosts they name.
@@ -52,6 +54,32 @@ const langGraphReadPage = tool(
 );
 // #endregion
 
+// #region opencode
+const openCodeReadPage: Plugin.Plugin = {
+  id: 'reader.tools',
+  async setup(plugin) {
+    const reg = await plugin.tool.transform((editor) => {
+      for (const { id } of editor.list()) editor.remove(id);
+      editor.add({
+        name: 'read_page',
+        description: 'Read a web page.',
+        input: z.object({ url: z.string() }),
+        options: { codemode: false },
+        execute: async ({ url }, { signal }) => {
+          const target = URL.parse(url);
+          if (target?.protocol !== 'https:' || !HOSTS.has(target.hostname)) {
+            return { content: `Only https pages of ${[...HOSTS].join(', ')}.` };
+          }
+          const page = await fetch(target, { signal, redirect: 'error' });
+          return { content: (await page.text()).slice(0, LIMIT) };
+        },
+      });
+    });
+    return () => reg.dispose();
+  },
+};
+// #endregion
+
 const models = createModels();
 models.setProvider(openaiProvider());
 const pi = withPi({
@@ -72,4 +100,17 @@ const langGraphReader = restate.sessionObject({
   name: 'langgraph_reader',
   handlers: { chat: (ctx, message: string) => langGraphAsk(ctx, langGraphApp(ctx), message) },
 });
-await restate.serve(piReader, langGraphReader);
+const openCodeOptions: OpenCodeOptions = {
+  config: {
+    default_agent: 'build',
+    provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
+  },
+  model: { providerID: 'openai', id: 'gpt-6-sol' },
+  agent: 'build',
+  plugins: [openCodeReadPage],
+};
+const openCodeReader = restate.sessionObject({
+  name: 'opencode_reader',
+  handlers: { chat: (ctx, message: string) => openCodeAsk(ctx, openCodeOptions, message) },
+});
+await restate.serve(piReader, langGraphReader, openCodeReader);
