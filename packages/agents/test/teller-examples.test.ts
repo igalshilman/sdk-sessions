@@ -11,8 +11,22 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { int, obj } from '@earendil-works/pi-schema';
 import { defineTool } from '@earendil-works/pi-durable';
 import { ask, messages, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import {
+  ask as ocAsk,
+  messages as ocMessages,
+  type OpenCodeMessage,
+  type OpenCodeOptions,
+} from '@restatedev/agents/opencode';
+import type { Plugin } from '@opencode/plugin';
 import { withPi } from '@restatedev/agents/pi';
 import { Teller } from './fakes/langgraph.ts';
+import {
+  MODEL as OC_MODEL,
+  script as ocScript,
+  scriptedFetch,
+  scriptedPlugin,
+  teller as ocTeller,
+} from './fakes/opencode.ts';
 import { fakeProvider, teller, textOf } from './fakes/pi.ts';
 import { bankDyingIn } from './attempt.ts';
 
@@ -177,4 +191,76 @@ describe("LangGraph's basic example (packages/examples/basic/langgraph.ts)", () 
       { role: 'assistant', text: 'Ask me to "move 5 from 1 to 2", or to "audit" the books.' },
     ]);
   });
+});
+
+function opencodeTransferPlugin(ctx: restate.SessionContext): Plugin.Plugin {
+  return {
+    id: 'teller.tools',
+    async setup(plugin) {
+      const reg = await plugin.tool.transform((editor) => {
+        for (const { id } of editor.list()) editor.remove(id);
+        editor.add({
+          name: 'transfer',
+          description: 'Move an amount of money from one account to another.',
+          input: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
+          options: { codemode: false },
+          execute: async (move) => {
+            const idempotencyKey = `${ctx.request.id}:transfer:${move.from}:${move.to}:${move.amount}`;
+            const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+            return { content: moved };
+          },
+        });
+      });
+      return () => reg.dispose();
+    },
+  };
+}
+
+function ocHistoryRows(all: OpenCodeMessage[]) {
+  return all.flatMap((m) => {
+    if (m.type === 'user') return [{ role: 'user', text: m.text }];
+    if (m.type !== 'assistant') return [];
+    const text = m.content.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('');
+    const rows = m.content.flatMap((p) => (p.type === 'tool' ? [{ role: 'tool call', text: p.name }] : []));
+    if (text !== '') rows.unshift({ role: 'assistant', text });
+    return rows;
+  });
+}
+
+describe("OpenCode's teller (packages/examples/docs/opencode-teller.ts)", () => {
+  const bank = restate.sessionObject({ name: 'opencode_teller', handlers: {} });
+  const opts: OpenCodeOptions = {
+    config: { default_agent: 'build' },
+    model: OC_MODEL,
+    agent: 'build',
+    fetch: scriptedFetch,
+    plugins: (ctx) => [scriptedPlugin, opencodeTransferPlugin(ctx)],
+  };
+
+  it('chatWithId, asked twice under one id by two invocations: one answer, one turn, one transfer, and history', async () => {
+    ocScript.requests.length = 0;
+    ocScript.response = 'streams';
+    ocScript.lead = undefined;
+    ocScript.reply = ocTeller;
+    const { object, calls } = bankDyingIn(bank, []);
+    const first = await object.run('inv1', (ctx) => ocAsk(ctx, opts, ORDER.message, { requestId: ORDER.id })).result;
+    const second = await object.run('inv2', (ctx) => ocAsk(ctx, opts, ORDER.message, { requestId: ORDER.id })).result;
+    expect(first).toBe('Done: moved 4');
+    expect(second).toBe(first);
+    expect(ocScript.requests).toHaveLength(2);
+    expect(calls).toHaveLength(1);
+    const read = await object.run('hist', async (ctx) => ocHistoryRows(await ocMessages(ctx, opts))).result;
+    expect(read).toEqual([
+      { role: 'user', text: 'Please move 4 from 1 to 3' },
+      { role: 'assistant', text: 'On it.' },
+      { role: 'tool call', text: 'transfer' },
+      { role: 'assistant', text: 'Done: moved 4' },
+    ]);
+  }, 30_000);
+
+  it('history: empty on a key never written', async () => {
+    const { object } = bankDyingIn(bank, []);
+    const read = await object.run('hist-empty', async (ctx) => ocHistoryRows(await ocMessages(ctx, opts))).result;
+    expect(read).toEqual([]);
+  }, 30_000);
 });

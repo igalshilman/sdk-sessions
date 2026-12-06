@@ -4,6 +4,7 @@ import type * as restate from '@restatedev/sessions';
 import { describe, expect, it } from 'vitest';
 import { answer as pi, slow } from './slow.ts';
 import { answer as langgraph, slowLangGraph } from './slow-langgraph.ts';
+import { answer as opencode, slowOpenCode } from './slow-opencode.ts';
 import { asked, type Napping } from './fakes/slow.ts';
 import { type Call, objectOf, until } from './attempt.ts';
 
@@ -99,4 +100,37 @@ describe('pi, a tool awaiting its call in ctx.suspendable beside another tool at
     nap.calls[1]!.answer();
     expect(await run.result).toMatch(/^Answered after 0.05 s/);
   }, 20_000);
+});
+
+describe('OpenCode, a tool awaiting its call in ctx.suspendable', () => {
+  it('[U-9] pauses the turn scope while the call is pending, and answers when the call returns', async () => {
+    const from = asked.length;
+    const nap = napper();
+    const o = objectOf(slowOpenCode, nap.route);
+    const run = o.run('inv1', (ctx) => opencode(ctx, 'First', { seconds: 0.05, toolSeconds: 1, suspends: true }));
+    await until(() => nap.calls.length === 1, 'the tool’s call');
+    expect(o.open()).toBe(0);
+    nap.calls[0]!.answer();
+    expect(await run.result).toMatch(/^Answered after 0.05 s/);
+    expect(requests(from)).toHaveLength(2);
+  }, 30_000);
+
+  it('[U-9][U-10][A-53] cut off mid-call and retried: OpenCode asks the model again, the tool reaches the same key, and answers', async () => {
+    const from = asked.length;
+    const nap = napper();
+    const o = objectOf(slowOpenCode, nap.route);
+    const first = o.run('inv1', (ctx) => opencode(ctx, 'First', { seconds: 0.05, toolSeconds: 1, suspends: true }));
+    await until(() => nap.calls.length === 1, 'the tool’s call');
+    expect(o.open()).toBe(0);
+    first.kill();
+    nap.calls[0]!.fail(new Error('the attempt ended'));
+    const retried = o.run('inv1', (ctx) => opencode(ctx, 'First', { seconds: 0.05, toolSeconds: 1, suspends: true }));
+    await until(() => nap.calls.length === 2, 'the retried tool’s call');
+    expect(nap.calls[1]!.attempt).toBe(2);
+    expect(nap.calls[1]!.call.idempotencyKey).toBe(nap.calls[0]!.call.idempotencyKey);
+    nap.calls[1]!.answer();
+    expect(await retried.result).toMatch(/^Answered after 0.05 s/);
+    // Extra model request after restart: initial call, resumed re-call, final answer.
+    expect(requests(from)).toHaveLength(3);
+  }, 30_000);
 });
