@@ -46,19 +46,16 @@ await restate.serve(notes);
 
 ## Getting started
 
-You need Node 24 or later and Docker. Copy [the tutorial](packages/template/README.md), a project of its own, install
-it, and start its first lesson, a wallet with one handler (Node 24 runs TypeScript files as they are).
-`@restatedev/sessions` comes with its native addon built for Linux (x64 and arm64) and for macOS on arm64
-([getting started](docs/getting-started.md#make-a-project) says what to do on another machine).
+With Node 24 and Docker, copy the template and start it:
 
 ```sh
 npx degit restatedev/sdk-sessions/packages/template wallet
 cd wallet
 npm install
-node src/01_object.ts                           # the lesson, on port 9080
+node src/01_object.ts
 ```
 
-In another terminal, start Restate from its image:
+Start Restate:
 
 ```sh
 docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
@@ -66,19 +63,14 @@ docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-g
   ghcr.io/restatedev/restate:session-objects-protocol
 ```
 
-In a third, tell Restate where the lesson is (Restate runs in Docker, so it reaches the lesson at
-`host.docker.internal`), then call it:
+Register the service and call it:
 
 ```sh
 npx @restatedev/restate -y deployments register http://host.docker.internal:9080
 curl localhost:8080/wallet/alice/hello         # "Hello, alice!"
 ```
 
-The template is a tutorial: each lesson in its `src/` adds one idea to the wallet, and
-[its README](packages/template/README.md) says how to move on to the next. To start a project of your own instead,
-[getting started](docs/getting-started.md) installs `@restatedev/sessions` into an empty directory, and says more about
-each step and what happens when something goes wrong. To run the repository's own examples from a checkout, see
-[the examples](packages/examples/README.md#run-an-example) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
+The template is [a tutorial](packages/template/README.md): each lesson adds one idea.
 
 ## In Restate's UI
 
