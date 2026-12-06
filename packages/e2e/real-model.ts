@@ -44,7 +44,7 @@ import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
-import { withPi } from '@restatedev/agents/pi';
+import { ask as piAsk, messages as piMessages } from '@restatedev/agents/pi';
 import { ask as langgraphAsk, messages as langgraphMessages, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import { spawnServer } from './restate-server.ts';
 import {
@@ -103,17 +103,17 @@ const NAP = 'Takes a nap of about ten seconds. Call it whenever the user asks yo
 const piNapper = napperOf('RealPiNap');
 const piModels = createModels();
 piModels.setProvider(openaiProvider());
-const pi = withPi({
+const piOptions = (ctx: restate.SessionContext) => ({
   models: piModels,
   agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
-  tools: (ctx) => [
+  tools: [
     defineTool({
       name: 'nap',
       description: NAP,
       parameters: obj({}),
       replay: 'safe',
       execute: async (_args, { callId }) => {
-        const idempotencyKey = `${ctx.request.id}:${callId}`;
+        const idempotencyKey = `${ctx.key}:${callId}`;
         const napped = await ctx.suspendable(() => ctx.rpc(piNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS));
         return { output: [{ type: 'text', text: napped }] };
       },
@@ -123,11 +123,12 @@ const pi = withPi({
 const realPi = restate.sessionObject({
   name: 'RealPi',
   handlers: {
-    chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
-    history: (ctx) =>
-      pi(ctx, async ({ messages }) =>
-        (await messages()).map((m) => ({ role: m.role, text: 'content' in m ? contentText(m.content, '') : '' })),
-      ),
+    chat: (ctx, message: string) => piAsk(ctx, piOptions(ctx), message),
+    history: async (ctx) =>
+      (await piMessages(ctx, piOptions(ctx))).map((m) => ({
+        role: m.role,
+        text: 'content' in m ? contentText(m.content, '') : '',
+      })),
   },
 });
 

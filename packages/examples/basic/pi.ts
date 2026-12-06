@@ -12,12 +12,12 @@
  *   curl localhost:8080/books/main/moves           # the transfer, recorded once however often the turn was retried
  */
 import * as restate from '@restatedev/sessions';
+import { contentText } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
-import { contentText } from '@earendil-works/pi-ai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { withPi } from '@restatedev/agents/pi';
+import { ask, messages } from '@restatedev/agents/pi';
 
 const books = restate.sessionObject({
   name: 'books',
@@ -48,8 +48,8 @@ const transfer = (ctx: restate.SessionContext) =>
     parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
     replay: 'safe',
     execute: async (move, { callId }) => {
-      // A retry runs this call again under the same call id, so the key reaches the same `books` invocation.
-      const idempotencyKey = `${ctx.request.id}:${callId}`;
+      // The session's key and the call id: the same in every invocation that runs or resumes this call.
+      const idempotencyKey = `${ctx.key}:${callId}`;
       // Only a wait on Restate: `ctx.suspendable` lets the invocation suspend here instead of staying alive.
       const moved = await ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
       return { output: [{ type: 'text', text: moved }] };
@@ -58,32 +58,26 @@ const transfer = (ctx: restate.SessionContext) =>
 
 const models = createModels();
 models.setProvider(openaiProvider());
-// `tools` is called once per invocation, with its `ctx`.
-const pi = withPi({
-  models,
-  agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
-  tools: (ctx) => [transfer(ctx)],
-});
+const model = { provider: 'openai', modelId: 'gpt-6-sol' };
+const pi = (ctx: restate.SessionContext) => ({ models, agent: { model }, tools: [transfer(ctx)] });
 
 const teller = restate.sessionObject({
   name: 'pi_teller',
   handlers: {
     // The message is submitted under the request id: a retry finds it and waits for its run.
-    chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
+    chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
     // A handler, not a view: pi-durable migrates its tables as it opens, which a view's database refuses. The user's
     // and the assistant's messages with their text, and each tool the assistant called; pi's system prompt and the
     // tools' results are left out.
-    history: (ctx) =>
-      pi(ctx, async ({ messages }) =>
-        (await messages()).flatMap((m) => {
-          if (m.role === 'user') return [{ role: 'user', text: contentText(m.content, '') }];
-          if (m.role !== 'assistant') return [];
-          return m.content.flatMap((c) => {
-            if (c.type === 'text' && c.text !== '') return [{ role: 'assistant', text: c.text }];
-            return c.type === 'toolCall' ? [{ role: 'tool call', text: c.name }] : [];
-          });
-        }),
-      ),
+    history: async (ctx) =>
+      (await messages(ctx, pi(ctx))).flatMap((m) => {
+        if (m.role === 'user') return [{ role: 'user', text: contentText(m.content, '') }];
+        if (m.role !== 'assistant') return [];
+        return m.content.flatMap((c) => {
+          if (c.type === 'text' && c.text !== '') return [{ role: 'assistant', text: c.text }];
+          return c.type === 'toolCall' ? [{ role: 'tool call', text: c.name }] : [];
+        });
+      }),
   },
 });
 
