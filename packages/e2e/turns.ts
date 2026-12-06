@@ -816,13 +816,18 @@ async function modelFails(fw: Framework) {
     );
     await checkOf(
       fw,
-      "[T-24, T-40] a model request the provider refuses (a 400): the turn ends with a TerminalError carrying the provider's message, after one attempt and one request; the next message is one request holding both",
+      "[T-24, T-40] a model request the provider refuses (a 400): the turn ends with a TerminalError that says so and gives the status, nothing of the provider's message, which is where the node's and the model request's spans end; after one attempt and one request; the next message is one request holding both",
       async () => {
         const sent = await send(fw, 'c18r', { text: 'Hello c18r', seconds: SHORT, refuses: 400 });
         const row = await ended(sent.id, 30_000, 'the refused turn to end');
         assert.equal(row.completion_result, 'failure');
-        assert.match(row.completion_failure ?? '', /the request was refused \(400\)/);
-        assert.ok((row.completion_failure ?? '').includes(FAILS), `the provider's message: ${row.completion_failure}`);
+        assert.match(row.completion_failure ?? '', /the model request was refused \(400\)/);
+        assert.ok(
+          !(row.completion_failure ?? '').includes(FAILS),
+          `no provider's message in the failure: ${row.completion_failure}`,
+        );
+        const r = await sent.reply;
+        assert.ok(!r.text.includes(FAILS), `no provider's message in the reply: ${r.status} ${r.text}`);
         assert.equal(await attempts(fw, sent.id), 1, 'attempts');
         const requests = requestsOf(await asked(fw, 'c18r'));
         assert.equal(requests.length, 1, `model requests: ${brief(requests)}`);

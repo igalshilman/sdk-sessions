@@ -12,16 +12,18 @@
 // Each model request, each tool call and each node's run is also a span of the
 // invocation (`ctx.span`): `model <provider>/<model name>`, `tool <name>` and
 // `node <name>`, from the start callback to the end or error callback, failed
-// with the error (bounded) if the step fails, or with `aborted` if the stop
-// signal had aborted by then (a cancellation; at the attempt's end the record
-// keeps no end). They only observe: the step runs
+// with the error (bounded) if the step fails (whatever it rejects with), or
+// with `aborted` if a cancellation stopped it: the stop signal had aborted by
+// then, or the error is the `CancelledError` (at the attempt's end the record
+// keeps no end). A model request's error is also marked for `terminalOf`
+// (errors.ts). They only observe: the step runs
 // as without them, and nothing runs inside a span, so what a tool or a node
 // does (its calls, its commits) is beside its span, not under it.
 import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import { AsyncLocalStorageProviderSingleton } from '@langchain/core/singletons';
-import type * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/sessions';
 import { locateScopes, openScope, type Scope } from '@restatedev/sessions/internal';
-import { bounded } from './errors.ts';
+import { bounded, markModelRequestError } from './errors.ts';
 
 interface RunCallbacks {
   getParentRunId?(): string | undefined;
@@ -119,10 +121,20 @@ export class KeepRunAlive extends BaseCallbackHandler {
     this.#ctx.span(name, () => ended.promise).catch(() => undefined);
   }
 
-  /** A step's end: with `error`, failed with its message, or `aborted` once the stop signal has aborted (as pi's). */
-  #ended(runId: string, error?: unknown) {
-    const failure = this.#stop.signal.aborted ? ABORTED : bounded(error);
-    this.#spans.get(runId)?.(error === undefined ? undefined : failure);
+  /** A step's normal end. */
+  #ended(runId: string) {
+    this.#spans.get(runId)?.();
+    this.#spans.delete(runId);
+  }
+
+  /**
+   * A step's end with `error`, whatever it is (`undefined` too): failed with its message, bounded, or with `aborted`
+   * (as pi's) when a cancellation stopped it: the run's stop signal has aborted, or the error is the
+   * `CancelledError` (an owed cancellation a node's own call took).
+   */
+  #failed(runId: string, error: unknown) {
+    const stopped = this.#stop.signal.aborted || error instanceof restate.CancelledError;
+    this.#spans.get(runId)?.(stopped ? ABORTED : bounded(error));
     this.#spans.delete(runId);
   }
 
@@ -157,9 +169,11 @@ export class KeepRunAlive extends BaseCallbackHandler {
     this.#ended(runId);
   }
 
+  /** The error is marked as a model request's, for `terminalOf`. */
   override handleLLMError(error: unknown, runId: string) {
+    markModelRequestError(error);
     this.#end(runId);
-    this.#ended(runId, error);
+    this.#failed(runId, error);
   }
 
   override handleToolStart(
@@ -182,7 +196,7 @@ export class KeepRunAlive extends BaseCallbackHandler {
 
   override handleToolError(error: unknown, runId: string) {
     this.#end(runId);
-    this.#ended(runId, error);
+    this.#failed(runId, error);
   }
 
   /** A node's run is the chain LangGraph runs for a task: named for its node, and tagged with its step. */
@@ -208,7 +222,7 @@ export class KeepRunAlive extends BaseCallbackHandler {
   }
 
   override handleChainError(error: unknown, runId: string) {
-    this.#ended(runId, error);
+    this.#failed(runId, error);
   }
 
   /**
