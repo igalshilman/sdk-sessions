@@ -821,7 +821,7 @@ async function modelFails(fw: Framework) {
         const sent = await send(fw, 'c18r', { text: 'Hello c18r', seconds: SHORT, refuses: 400 });
         const row = await ended(sent.id, 30_000, 'the refused turn to end');
         assert.equal(row.completion_result, 'failure');
-        assert.match(row.completion_failure ?? '', /the model request was refused \(400\)/);
+        assert.match(row.completion_failure ?? '', /request refused \(400\)/);
         assert.ok(
           !(row.completion_failure ?? '').includes(FAILS),
           `no provider's message in the failure: ${row.completion_failure}`,
