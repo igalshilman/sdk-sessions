@@ -214,8 +214,8 @@ describe.skipIf(skip)("the spans of a pi turn in Restate's record, against a Res
     expect(await attach(id)).toMatchObject({ status: 200, body: 'answered after 2 tool results' });
     const { shown, nested, late } = await spansOf(id);
     expect(nested.toSorted(([a], [b]) => a.localeCompare(b))).toEqual([
-      ['SpanStock/count', 'tool lookup'],
       ['commit', 'tool note'],
+      ['SpanStock/count', 'tool lookup'],
     ]);
     expect(shown[0]!.name).toBe('model scripted/spans');
     expect(
