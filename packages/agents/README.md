@@ -1,7 +1,7 @@
 # @restatedev/agents
 
-Agent frameworks on [`@restatedev/sessions`](../sessions/README.md): pi and
-LangGraph. An integration here is a framework's own storage moved into a
+Agent frameworks on [`@restatedev/sessions`](../sessions/README.md): pi,
+LangGraph and OpenCode. An integration here is a framework's own storage moved into a
 session object's database (`ctx.db`), plus the little a turn needs to
 survive a crash in a handler and to stop when it is cancelled. You write a
 plain `restate.sessionObject`, open the framework over `ctx.db` with the
@@ -19,6 +19,7 @@ code and the integration share them.
 | ------------------------------ | ---------- | --------------------------------------------------------------------------------------------------------- |
 | `@restatedev/agents/pi`        | pi-durable | `@earendil-works/pi-durable` `~1.8.0`, `@earendil-works/pi-ai` `~1.8.0`, `@earendil-works/chord` `~1.8.0` |
 | `@restatedev/agents/langgraph` | LangGraph  | `@langchain/langgraph` `^1.7.3`, `@langchain/langgraph-checkpoint` `^1.2.2`, `@langchain/core` `^1.4.0`   |
+| `@restatedev/agents/opencode`  | OpenCode   | `@opencode/core` `2.4.5`, `@opencode/plugin` `2.4.5`, `@opencode/server` `2.4.5`, `effect` `4.1.0`        |
 
 The model's key is read from the environment of the process that serves the
 session object, not from Restate: pi's `openaiProvider()` and LangChain's
@@ -41,8 +42,10 @@ the same:
   nothing else at work may suspend on the call.
 - **A retried attempt finds the turn it was in**, by the turn's request id
   (by default `ctx.request.id`), instead of asking for it again. A tool that
-  calls another object passes an idempotency key made of the request's id
-  and the tool call's id.
+  calls another object passes an idempotency key: made of the request's id
+  and the tool call's id in pi, the session's key and the call id in LangGraph,
+  or `ctx.request.id`, the tool name and explicit effect fields in OpenCode
+  (which issues a new call id after a restart).
 - **A cancelled turn stops.** A cancellation (a Stop button: a view that
   calls `ctx.cancel`, see
   [cancelling an invocation](../sessions/README.md#cancelling-an-invocation))
@@ -54,14 +57,16 @@ the same:
   answered after it. The next message takes one model request, which holds
   the cancelled message. A tool that ignores the signal runs to its end: pi
   waits for it, then ends the turn as cancelled; LangGraph ends the turn at
-  once and leaves the tool's function running.
+  once and leaves the tool's function running; OpenCode ends the turn as
+  cancelled after its ~5 s interrupt grace window and leaves the tool's
+  function running.
 - **An attempt that ends mid-request stops too:** its request is aborted,
   and the retried attempt asks again. pi counts each such cut-off with the
   model's errors against its retry policy: a request cut off four times ends
-  the turn unanswered. LangGraph asks again with no limit.
+  the turn unanswered. LangGraph and OpenCode ask again with no limit.
 - **Each step of a turn is a span** in Restate's UI, which only shows it:
   pi's model requests and tool calls; LangGraph's nodes, model requests and
-  tool calls.
+  tool calls; OpenCode's model steps and tool calls.
 
 So a tool's call to another object does not suspend the invocation, unless
 the tool awaits it in `ctx.suspendable`. A call outside a
@@ -222,11 +227,41 @@ await ctx.stoppable((signal) =>
 
 A tool that awaits a call in `ctx.suspendable` pauses `ask`'s (or your `ctx.stoppable`'s) scope so the invocation may suspend on the call. While one tool waits in `ctx.suspendable`, a concurrent tool's own work is not kept alive by the paused run scope; wrap such work in `ctx.working`.
 
+## OpenCode
+
+Example: [`basic/opencode.ts`](../examples/basic/opencode.ts). Guide: [`docs/agents/opencode.md`](../../docs/agents/opencode.md).
+
+`@restatedev/agents/opencode` exports two functions (`ask`, `messages`) and three types (`OpenCodeOptions`, `AskOptions`, `OpenCodeMessage`).
+
+```ts
+const options: OpenCodeOptions = {
+  config: {
+    default_agent: 'build',
+    provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
+  },
+  model: { providerID: 'openai', id: 'gpt-6-sol' },
+  agent: 'build',
+  plugins: (ctx) => [transfer(ctx)],
+};
+
+handlers: {
+  chat: (ctx, message: string) => ask(ctx, options, message),
+  history: (ctx) => messages(ctx, options),
+},
+```
+
+- `ask(ctx, options, message, { requestId? }?)`: runs one retry-safe OpenCode turn inside one `ctx.stoppable` scope, booting a fresh embedded OpenCode host over the key's `opencode` database (`ses_main`), sweeping interrupted turns with `SessionRestart` (`maxAttempts: Infinity`), recording model steps and tool calls as `ctx.span`s, and tearing down the host before returning. `requestId` defaults to `ctx.request.id` (stored as `msg_${requestId}`). Failed turns reject with `TerminalError("unanswered: <outcome>")`, with provider details on the step's span.
+- `messages(ctx, options)`: returns the session's stored `OpenCodeMessage[]` (`SessionMessage.Info[]`) in ascending order (`[]` before the first turn), without running `SessionRestart.sweep()`. Runs in a handler (not a view) because booting OpenCode runs its SQLite migrations.
+- Discovery of host config, instructions, skills and auth files is unconditionally off, and OpenCode's environment prompt block is omitted ([what OpenCode is shown of the machine](../../docs/agents/opencode.md#what-opencode-is-shown-of-the-machine)).
+- OpenCode issues a new call id after a crash or suspension; key tool calls by `ctx.request.id`, tool name, and explicit effect fields, and note that `ctx.suspendable` costs one extra model request and a synthetic restart notice per suspension ([tools](../../docs/agents/opencode.md#tools)).
+
 ## Tables
 
 The integrations' tables are in `ctx.db`: `restate_pi_*` (pi's) and `restate_withpi_writer` (which invocation last
-wrote pi's storage), and `langgraph_checkpoints` and `langgraph_writes` (LangGraph's checkpoints). Give yours other
-names: a table of yours named `restate_withpi_writer` with another shape fails every pi turn.
+wrote pi's storage), and `langgraph_checkpoints` and `langgraph_writes` (LangGraph's checkpoints). OpenCode keeps its
+own tables in a separate named database beside `ctx.db` (`database(ctx.db, 'opencode')`), so your tables in `ctx.db` do
+not collide with OpenCode's. Give yours other names in `ctx.db`: a table of yours named `restate_withpi_writer` with
+another shape fails every pi turn.
 
 ## Tests
 
@@ -235,9 +270,10 @@ names: a table of yours named `restate_withpi_writer` with another shape fails e
 the next attempt, turns stopped during a model request and a tool's call
 (`test/stop.test.ts`), a long tool kept alive and stopped
 (`test/tools.test.ts`), and a tool awaiting its call in `ctx.suspendable`
-(`test/suspendable.test.ts`); pi-durable's and LangGraph's storage suites;
+(`test/suspendable.test.ts`); pi-durable's and LangGraph's storage suites, plus
+OpenCode's turn, span and machine-isolation suites;
 and a check that each entry reaches only its own framework. `test/slow.ts`
-(pi) and `test/slow-langgraph.ts` are session objects whose model takes
+(pi), `test/slow-langgraph.ts` and `test/slow-opencode.ts` are session objects whose model takes
 `SLOW_SECONDS` (default 75) to answer, with a tool whose call takes
 `SLOW_TOOL_SECONDS` (in `ctx.suspendable` with `SLOW_TOOL_SUSPENDS=1`) or
 that works `SLOW_WORK_SECONDS`, for a real server (give `PORT`;

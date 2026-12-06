@@ -20,8 +20,8 @@ it, one of each for every key (`alice`, `bob`, …).
 This repository has two libraries:
 
 - **[`@restatedev/sessions`](packages/sessions/README.md)**: the Restate TypeScript SDK plus `restate.sessionObject`.
-- **[`@restatedev/agents`](packages/agents/README.md)**: agent frameworks on a session object, pi and LangGraph. The
-  framework keeps its storage in the key's database; each turn survives a crash and stops on cancellation.
+- **[`@restatedev/agents`](packages/agents/README.md)**: agent frameworks on a session object — pi, LangGraph, and
+  OpenCode. The framework keeps its storage in the key's database; each turn survives a crash and stops on cancellation.
 
 Session objects run on Restate's explicit recovery protocol, so they need the
 `ghcr.io/restatedev/restate:session-objects-protocol` image with
@@ -174,6 +174,46 @@ commits of each step. Here the same turn as above, on LangGraph:
 
 ![Waterfall for an invocation of planner/alice/chat with one attempt: the spans node model and model scripted/planner, node tools and tool check_stock with its call to stock/count, node model again, node tools with tool quote and tool reserve side by side, and a last node model, with a commit after each step](docs/images/ui-langgraph-turn-waterfall.png)
 
+## OpenCode on a session object
+
+`@restatedev/agents/opencode` is on `main` until the next release; install `@restatedev/agents` and `@restatedev/sessions`
+with OpenCode's exact peer versions ([OpenCode](docs/agents/opencode.md#install)):
+
+```sh
+npm install @restatedev/agents @restatedev/sessions @opencode/core@2.4.5 @opencode/plugin@2.4.5 @opencode/server@2.4.5 effect@4.1.0 zod
+```
+
+Configure `OpenCodeOptions` once, run turns with `ask`, and read the session's history with `messages`
+([`basic/opencode.ts`](packages/examples/basic/opencode.ts)):
+
+```ts
+const options: OpenCodeOptions = {
+  config: {
+    default_agent: 'build',
+    provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
+  },
+  model: { providerID: 'openai', id: 'gpt-6-sol' },
+  agent: 'build',
+  plugins: (ctx) => [transfer(ctx)],
+};
+
+chat: (ctx, message: string) => ask(ctx, options, message),
+history: async (ctx) =>
+  (await messages(ctx, options)).flatMap((m) => {
+    if (m.type === 'user') return [{ role: 'user', text: m.text }];
+    if (m.type !== 'assistant') return [];
+    const text = m.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('');
+    const rows = m.content.flatMap((part) =>
+      part.type === 'tool' ? [{ role: 'tool call', text: part.name }] : [],
+    );
+    if (text !== '') rows.unshift({ role: 'assistant', text });
+    return rows;
+  }),
+```
+
+OpenCode keeps each key's session in a separate `opencode` database beside `ctx.db`, with host config and instruction
+discovery turned off, and records each model step and tool call as a span in Restate's UI.
+
 ## Documentation
 
 - [`docs/README.md`](docs/README.md): a map of the documentation, organized by question.
@@ -185,8 +225,8 @@ commits of each step. Here the same turn as above, on LangGraph:
   [cancellation](docs/sessions/cancellation.md), [views](docs/sessions/views.md),
   [operations](docs/sessions/operations.md), [testing](docs/sessions/testing.md).
 - Agents: [overview](docs/agents/README.md), [`withPi`](docs/agents/pi.md),
-  [LangGraph](docs/agents/langgraph.md), [turns](docs/agents/turns.md), [tools](docs/agents/tools.md),
-  [limits](docs/agents/limits.md).
+  [LangGraph](docs/agents/langgraph.md), [OpenCode](docs/agents/opencode.md), [turns](docs/agents/turns.md),
+  [tools](docs/agents/tools.md), [limits](docs/agents/limits.md).
 - [The specification](docs/semantics.md): every rule for handlers, views, and turns, with the tests that cover them.
 - Package references: [`@restatedev/sessions`](packages/sessions/README.md), its
   [storage addon](packages/sessions/native/README.md), and [`@restatedev/agents`](packages/agents/README.md), plus

@@ -1,11 +1,11 @@
 # Agents on session objects
 
-`@restatedev/agents` runs two agent frameworks on session objects, pi and
-LangGraph, each with its storage in the key's database. This page shows the
+`@restatedev/agents` runs three agent frameworks on session objects — pi,
+LangGraph and OpenCode — each with its storage in the key's database. This page shows the
 layers a turn passes through and who owns each, so you can tell where a
 behaviour comes from and which part to use.
 
-A turn in each, from the [pi](pi.md) and [LangGraph](langgraph.md) pages:
+A turn in each, from the [pi](pi.md), [LangGraph](langgraph.md) and [OpenCode](opencode.md) pages:
 
 <!-- from: packages/examples/docs/pi-teller.ts#chat -->
 
@@ -19,14 +19,20 @@ chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
 chat: (ctx, message: string) => ask(ctx, app(ctx), message),
 ```
 
+<!-- from: packages/examples/docs/opencode-teller.ts#chat -->
+
+```ts
+chat: (ctx, message: string) => ask(ctx, options, message),
+```
+
 ## The layers
 
 ```mermaid
 flowchart TD
     H["your handler<br/>chat, history"]
     F["the integration<br/>withPi, ask / messages"]
-    W["the framework<br/>pi-durable, LangGraph"]
-    P["the storage & spans<br/>openSqlKvStorage, SqlCheckpointSaver, spans"]
+    W["the framework<br/>pi-durable, LangGraph, OpenCode"]
+    P["the storage & spans<br/>openSqlKvStorage, SqlCheckpointSaver, OpenCode SqlClient, spans"]
     S["@restatedev/sessions<br/>ctx.db, ctx.request.id, ctx.stoppable, ctx.suspendable"]
     R["Restate<br/>one handler per key, retries, suspension, cancellation"]
     H --> F --> W --> P --> S --> R
@@ -35,9 +41,10 @@ flowchart TD
 **Your handler** is a handler of a `restate.sessionObject`. It decides what
 a turn is asked, which tools the agent has, and what the caller gets back.
 
-**The integration** (`withPi` from `@restatedev/agents/pi`, and
+**The integration** (`withPi` from `@restatedev/agents/pi`,
 `SqlCheckpointSaver`, `ask`, `messages`, `spans` from
-`@restatedev/agents/langgraph`) connects the framework to the key's database
+`@restatedev/agents/langgraph`, and `ask`, `messages` from
+`@restatedev/agents/opencode`) connects the framework to the key's database
 and provides a retry-safe turn under a request id (by default `ctx.request.id`),
 history reading, keep-alive and stop handling, and spans.
 
@@ -62,16 +69,16 @@ deduplicates calls by idempotency key.
 - **No agent of its own.** The agent is the framework's: its loop, its tools,
   its model providers.
 - **No shared message format.** `messages` returns the framework's own
-  messages: pi's `Message`, LangChain's `BaseMessage`.
+  messages: pi's `Message`, LangChain's `BaseMessage`, OpenCode's `OpenCodeMessage`.
 - **No steering.** A turn cannot be given a message while it runs: one turn
   per invocation, and a second message to the key waits until the first turn
   has ended. A turn can be cancelled.
 
 ## Pages
 
-- [pi](pi.md), [LangGraph](langgraph.md): install, configure, a turn,
+- [pi](pi.md), [LangGraph](langgraph.md), [OpenCode](opencode.md): install, configure, a turn,
   history, tools, options.
-- [Turns](turns.md): what a turn is, how it ends, and where the two differ.
+- [Turns](turns.md): what a turn is, how it ends, and where the frameworks differ.
 - [Tools](tools.md): the idempotency key, long work, waiting on a service,
   stopping.
 - [Limits](limits.md): known limits, and what to do about each today.
