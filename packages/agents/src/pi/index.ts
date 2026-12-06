@@ -97,6 +97,33 @@ function withRestartLimit(settings: HarnessOptions['settings']): HarnessOptions[
   return { ...settings, restartLimit: settings?.restartLimit ?? Infinity };
 }
 
+function waitAbort(signal: AbortSignal | undefined): Promise<void> {
+  if (signal === undefined || signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+}
+
+/**
+ * Guard a tool's `execute` against the stop signal: never start `execute` once the turn is stopped (so a tool cannot
+ * issue an uncancelled `ctx.rpc` after cancellation was delivered), and if `execute` ends after the turn stopped, wait
+ * for pi's own abort signal so pi aborts the tool instead of giving its result or its error to the model.
+ */
+function guardTools<Tool extends ToolRegistration>(tools: readonly Tool[], signal: AbortSignal): Tool[] {
+  return tools.map((tool) => ({
+    ...tool,
+    execute: (async (args, api, context) => {
+      if (signal.aborted) {
+        await waitAbort(context.abortSignal);
+        throw signal.reason;
+      }
+      try {
+        return await tool.execute(args, api, context);
+      } finally {
+        if (signal.aborted) await waitAbort(context.abortSignal);
+      }
+    }) as Tool['execute'],
+  }));
+}
+
 async function turn(
   harness: Harness,
   message: string,
@@ -132,7 +159,7 @@ export function ask<Tool extends ToolRegistration = ToolRegistration>(
   const { tools, agent, context = BACKGROUND_CONTEXT, ...open } = options;
   return ctx.stoppable(async (signal) => {
     const registry = createRegistry<Tool>();
-    if (tools !== undefined) registry.install(defineExtension({ name: 'tools', tools }));
+    if (tools !== undefined) registry.install(defineExtension({ name: 'tools', tools: guardTools(tools, signal) }));
     const harness = await Harness.open(
       await openStorage(ctx.db),
       { ...open, registry, settings: withRestartLimit(open.settings), telemetry: open.telemetry ?? spans(ctx, signal) },
