@@ -112,6 +112,7 @@ export class Stop {
   readonly #controller = new AbortController();
   readonly #onAlive: (() => void) | undefined;
   #cancellation: 'none' | 'owed' | 'delivered' = 'none';
+  #over: Error | undefined;
   /** Open `stoppable` scopes: a cancellation that arrives meanwhile is delivered to them. */
   #listening = 0;
   #alive = 0;
@@ -149,8 +150,17 @@ export class Stop {
     this.#controller.abort(new CancelledError());
   }
 
+  /**
+   * The error the attempt ended with, once it ended: set before the stop signal's listeners run, so that what they
+   * call sees the end (the request's `attemptCompletedSignal` aborts after them, S-12).
+   */
+  get over(): Error | undefined {
+    return this.#over;
+  }
+
   /** The attempt ended with `reason`. An owed cancellation is dropped. */
   end(reason: Error): void {
+    this.#over ??= reason;
     if (this.#cancellation === 'owed') this.#cancellation = 'none';
     this.#controller.abort(reason);
   }

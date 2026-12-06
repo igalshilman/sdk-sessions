@@ -9,7 +9,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
-import { locateScopes, openScope, type Scope } from '@restatedev/sessions/internal';
+import { database, locateScopes, openScope, type Scope } from '@restatedev/sessions/internal';
 import {
   admin,
   attach,
@@ -77,6 +77,9 @@ class Mapped extends Error {}
 /** An error the `mapped` handler's `asTerminalError` maps to a plain Error. */
 class Plain extends Error {}
 
+/** The first column of the rows `sql` reads in `db`. */
+const firsts = async (db: restate.Database, sql: string) => (await db.values(sql)).map((r) => r[0]);
+
 /** A valid invocation id of no invocation: a cancel of it is issued, and does nothing. */
 const NO_INVOCATION = 'inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl';
 
@@ -140,6 +143,67 @@ const sem = restate.sessionObject({
         first,
         second,
       });
+      return 'first';
+    },
+    /**
+     * Attempt 1 opens the object's database and a second one (`other`), then waits with nothing keeping it alive
+     * until Restate shuts it down. At the end, `when` (inside the abort listener of `attemptCompletedSignal`, a
+     * microtask after it, a macrotask after it, 200 ms after it, or inside the abort listener of the stop signal,
+     * which aborts first), it makes four calls, each before the one before settles: a read, a write and a transaction
+     * on the object's database, and a write on `other`. With `transaction`, it waits in a transaction body that wrote
+     * a row, and at the end makes a statement in that body and returns: what the statement and the transaction got.
+     * Attempt 2 returns the rows of both databases.
+     */
+    callsAfterItsEnd: async (
+      ctx: restate.SessionContext,
+      when: 'listener' | 'microtask' | 'macrotask' | 'later' | 'stop' | 'transaction',
+    ) => {
+      const other = database(ctx.db, 'other');
+      if (ctx.request.attempt > 1) {
+        return { t: await firsts(ctx.db, 'SELECT v FROM t'), o: await firsts(other, 'SELECT v FROM o') };
+      }
+      await ctx.db.values('SELECT 1');
+      await other.execute('CREATE TABLE IF NOT EXISTS o (v TEXT)');
+      const completed = ctx.request.attemptCompletedSignal;
+      if (when === 'transaction') {
+        let statement: Promise<string> | undefined;
+        const transaction = said(() =>
+          ctx.db.transaction(async (tx) => {
+            await tx.execute("INSERT INTO t VALUES ('before the end')");
+            await ctx.stoppable(() => ctx.suspendable(() => aborted(completed)));
+            statement = said(() => tx.execute("INSERT INTO t VALUES ('after the end')"));
+            await statement;
+          }),
+        );
+        await aborted(completed);
+        await sleep(400);
+        see(ctx.key, { steps: [await statement, await transaction] });
+        return 'first';
+      }
+      let steps: Promise<string>[] = [];
+      const calls = () => {
+        steps = [
+          said(() => ctx.db.values('SELECT 1')),
+          said(() => ctx.db.execute(`INSERT INTO t VALUES ('${when}')`)),
+          said(() => ctx.db.transaction((tx) => tx.execute(`INSERT INTO t VALUES ('${when} in a transaction')`))),
+          said(() => other.execute(`INSERT INTO o VALUES ('${when}')`)),
+        ];
+      };
+      completed.addEventListener(
+        'abort',
+        () => {
+          if (when === 'listener') calls();
+          else if (when === 'microtask') queueMicrotask(calls);
+          else if (when !== 'stop') setTimeout(calls, when === 'macrotask' ? 0 : 200);
+        },
+        { once: true },
+      );
+      await ctx.stoppable((signal) => {
+        if (when === 'stop') signal.addEventListener('abort', calls, { once: true });
+        return ctx.suspendable(() => aborted(completed));
+      });
+      await sleep(400);
+      see(ctx.key, { steps: await Promise.all(steps) });
       return 'first';
     },
     /**
@@ -502,6 +566,35 @@ describe.skipIf(skip)('the semantics of a session handler, against a Restate ser
       expect(await made(await idOf('e1', 'endsWhileRunning'), 'SemEcho/e1/echo')).toEqual([]);
     });
 
+    it('[S-13][S-14] a database call made after the attempt ended does not run: the first on an open session rejects with "the database is closed", the next with AttemptShutDown, in an abort listener of the stop signal or of the end, or later; in a transaction body, its statement does not run and it does not commit; the next attempt finds nothing written', async () => {
+      const whens = [
+        ...Array.from({ length: 8 }, () => 'listener' as const),
+        ...Array.from({ length: 4 }, () => 'microtask' as const),
+        'macrotask' as const,
+        'later' as const,
+        ...Array.from({ length: 4 }, () => 'stop' as const),
+      ];
+      const keys = whens.map((when, i) => `x${i}-${when}`);
+      const inTransaction = ['y0-transaction', 'y1-transaction'];
+      const answers = await Promise.all([
+        ...keys.map((key, i) => call(`Sem/${key}/callsAfterItsEnd`, whens[i])),
+        ...inTransaction.map((key) => call(`Sem/${key}/callsAfterItsEnd`, 'transaction')),
+      ]);
+      await until('the first attempts to settle', () => [...keys, ...inTransaction].every((key) => seen.has(key)));
+      const refused = [
+        'Error: the database is closed',
+        'AttemptShutDown',
+        'AttemptShutDown',
+        'Error: the database is closed',
+      ];
+      // In a transaction body: the statement does not run, and the transaction does not commit.
+      const closed = ['Error: the database is closed', 'Error: the database is closed'];
+      expect(Object.fromEntries([...keys, ...inTransaction].map((key) => [key, seen.get(key)![0]!.steps]))).toEqual(
+        Object.fromEntries([...keys.map((key) => [key, refused]), ...inTransaction.map((key) => [key, closed])]),
+      );
+      expect(answers.map((a) => a.body)).toEqual([...keys, ...inTransaction].map(() => ({ t: [], o: [] })));
+    });
+
     it('[S-12][S-13] with a call pending at a shutdown, the handler sees the stop signal, then the request’s signal, then the call’s rejection, one error; a send and a cancel after it reach nothing; the next attempt runs while the first function still does', async () => {
       const victim = await send('SemSlow/e2-victim/wait');
       await until('the victim waiting', () => held.has('SemSlow/e2-victim'));
@@ -718,6 +811,8 @@ describe.skipIf(skip)('the semantics of a session handler, against a Restate ser
       const id = await send('Sem/n6/ignores', { next: 'send' });
       await cancelWhileHeld(id, 'n6');
       expect(await attach(id)).toMatchObject({ status: 200, body: 'ok,ok,CancelledError,ok' });
+      // The caller's answer can come before the send's invocation shows in Restate's tables: wait for it, then count.
+      await until('the send’s invocation', async () => (await made(id, 'SemEcho/n6/echo')).length > 0);
       expect(await made(id, 'SemEcho/n6/echo')).toHaveLength(1);
     });
 

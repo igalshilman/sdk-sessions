@@ -22,15 +22,18 @@ short.
 
 **A failed model request is handled three ways** (T-15, T-24, T-33). pi
 retries it inside the attempt under `settings.retry`, then ends the turn with
-a `TerminalError` (`unanswered: model_error`). LangGraph fails the attempt,
-and Restate retries the invocation as its retry policy says; this package
-sets no limit. OpenCode retries the step itself, inside the attempt, up to 10
-times (about 84 s, the attempt kept alive meanwhile), then ends the turn with
-a `TerminalError` (`unanswered: failed`); an error it does not retry (a
-provider's 400, a wrong key) ends it at once. Today, in LangGraph: to end the
-turn on a provider error you choose, catch it around `ask` and throw a
-`TerminalError` (`withLangGraph` passes it through unchanged). In OpenCode, a
-plugin's `retry` hook can shorten its retries or stop them, not go past 10.
+a `TerminalError` (`unanswered: model_error`). LangGraph ends the turn at
+once on a refusal a retry would meet again (a 4xx status but 408, 409, 425
+and 429, or a context window too small), naming the status only, and leaves
+every other failure (a 5xx, a 429, a network error) to Restate's retries, as
+its retry policy says; this package sets no limit. OpenCode retries the step
+itself, inside the attempt, up to 10 times (about 84 s, the attempt kept
+alive meanwhile), then ends the turn with a `TerminalError`
+(`unanswered: failed`); an error it does not retry (a provider's 400, a wrong
+key) ends it at once. Today, in LangGraph: to end the turn on another
+provider error you choose, catch it around `ask` and throw a `TerminalError`
+(`withLangGraph` passes it through unchanged). In OpenCode, a plugin's
+`retry` hook can shorten its retries or stop them, not go past 10.
 
 **`messages()` can write** (T-6). On a key whose framework tables are
 missing, reading the history creates them: pi's tables, LangGraph's schema

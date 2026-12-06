@@ -70,7 +70,9 @@ export const attempted = (id: string, turn: Turn) => {
  * A turn as `chat` takes it, when not a plain message: its text, and what it
  * gives instead of the environment's defaults (SLOW_SECONDS and the rest);
  * `keepAlive: false` is NO_KEEPALIVE=1 (pi only), `fails` makes every
- * model request of the turn fail, after its seconds, with `FAILS`, and
+ * model request of the turn fail, after its seconds, with `FAILS`
+ * (`refuses`, LangGraph only: with `FAILS` and that HTTP status, as a
+ * provider's SDK puts it on its error, `status`), and
  * `retryAfter` fails the invocation's first attempt (`attempted`);
  * `holds` makes the closure, once `ask` returned, wait with no scope open
  * until the test releases it, and then make two database calls before it
@@ -96,6 +98,7 @@ export interface Turn extends Napping {
   workSeconds?: number;
   keepAlive?: boolean;
   fails?: boolean;
+  refuses?: number;
   retryAfter?: number;
   holds?: boolean;
   partial?: string;
