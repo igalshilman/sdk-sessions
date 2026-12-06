@@ -8,6 +8,7 @@ Each one is a file you run with Node (24 or later), from here, after
 | File                                 | What                                                                                              |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------- |
 | [`notes.ts`](basic/notes.ts)         | SQL in a session object, with `ctx.db`                                                            |
+| [`orders.ts`](basic/orders.ts)       | Orders with spans, calls and a send: the program of the README's pictures of Restate's UI         |
 | [`pi.ts`](basic/pi.ts)               | pi-durable on a session object, with a tool that moves money in another object (`OPENAI_API_KEY`) |
 | [`langgraph.ts`](basic/langgraph.ts) | The same on LangGraph, its checkpoints in the key's database (`OPENAI_API_KEY`)                   |
 

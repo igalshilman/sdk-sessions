@@ -26,8 +26,9 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   signals, invocation state, spans and the commits under them, malformed ids,
   a refused send, what the package logs), a saga's compensation,
   transactions under a cancellation, the spans of a pi turn and of a
-  LangGraph turn, a pi tool that waits for a person's decision, and the endpoint (discovery, a path prefix,
-  415, request signatures). The image is
+  LangGraph turn, a pi tool that waits for a person's decision, the README's orders example run as a
+  process of its own (a failed attempt, then one killed with its process), and the endpoint (discovery, a
+  path prefix, 415, request signatures). The image is
   `RESTATE_IMAGE`, by default `ghcr.io/restatedev/restate:session-objects-protocol`
   (pulled if missing), which the runtime's "Build Docker image" workflow
   builds from its `session-objects-protocol` branch; for a local build, run
