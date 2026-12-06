@@ -127,10 +127,16 @@ chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
 
 ## LangGraph on a session object
 
-`withLangGraph` of `@restatedev/agents/langgraph` is in this repository's `main`, and comes to npm with the next
-release; until then, [install](docs/agents/langgraph.md#install) packs it from a checkout. It is configured once, with
-the app it builds for each invocation on the checkpointer it is given; a handler of yours then runs a turn of the
-thread per invocation, and a view reads it ([`basic/langgraph.ts`](packages/examples/basic/langgraph.ts)):
+Install `@restatedev/agents` with `@restatedev/sessions` and LangGraph's packages
+([`withLangGraph`](docs/agents/langgraph.md#install)):
+
+```sh
+npm install @restatedev/agents @restatedev/sessions @langchain/langgraph@^1.7.3 @langchain/langgraph-checkpoint@^1.2.2 @langchain/core@^1.4.0
+```
+
+`withLangGraph` of `@restatedev/agents/langgraph` is configured once, with the app it builds for each invocation on the
+checkpointer it is given; a handler of yours then runs a turn of the thread per invocation, and a view reads it
+([`basic/langgraph.ts`](packages/examples/basic/langgraph.ts)):
 
 ```ts
 const langgraph = withLangGraph({

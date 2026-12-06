@@ -20,10 +20,6 @@ code and the integration share them.
 | `@restatedev/agents/pi`        | pi-durable | `@earendil-works/pi-durable` `~1.8.0`, `@earendil-works/pi-ai` `~1.8.0`, `@earendil-works/chord` `~1.8.0` |
 | `@restatedev/agents/langgraph` | LangGraph  | `@langchain/langgraph` `^1.7.3`, `@langchain/langgraph-checkpoint` `^1.2.2`, `@langchain/core` `^1.4.0`   |
 
-The released 0.12.0 has the pi entry alone; the LangGraph entry is in this
-repository's `main` until the next release
-([install](../../docs/agents/langgraph.md#install) says how to get it today).
-
 The model's key is read from the environment of the process that serves the
 session object, not from Restate: pi's `openaiProvider()` and LangChain's
 `ChatOpenAI` read `OPENAI_API_KEY`, and each other provider its own variable

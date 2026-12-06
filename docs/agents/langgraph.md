@@ -17,22 +17,11 @@ curl localhost:8080/books/main/moves    # the transfer, recorded once
 
 ## Install
 
-The released `@restatedev/agents` (0.12.0) has pi alone: `withLangGraph` is
-in this repository's `main`, and comes to npm with the next release. Until
-then, pack `@restatedev/agents` from a checkout of `main`, with Node 24 and
-pnpm (`corepack enable`); the package is TypeScript, so no Rust toolchain is
-needed:
+In your project, install `@restatedev/agents` with `@restatedev/sessions` and
+LangGraph's packages:
 
 ```sh
-pnpm install
-pnpm --filter @restatedev/agents pack --pack-destination /tmp/packs
-```
-
-In your project, install that tarball with `@restatedev/sessions` from npm
-and LangGraph's packages:
-
-```sh
-npm install @restatedev/sessions /tmp/packs/restatedev-agents-0.12.0.tgz @langchain/langgraph@^1.7.3 @langchain/langgraph-checkpoint@^1.2.2 @langchain/core@^1.4.0
+npm install @restatedev/agents @restatedev/sessions @langchain/langgraph@^1.7.3 @langchain/langgraph-checkpoint@^1.2.2 @langchain/core@^1.4.0
 ```
 
 Add the model provider you use (the example uses `@langchain/openai`) and
