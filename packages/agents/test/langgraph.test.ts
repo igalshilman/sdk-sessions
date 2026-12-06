@@ -340,15 +340,9 @@ describe('withLangGraph', () => {
       const first = object.run('inv1', (ctx) =>
         teller(ctx, ({ ask }) => ask('Please move 5 from 1 to 2', { requestId: 'order-7' })),
       );
-      if (model instanceof WaitingTeller) {
-        await model.started.promise;
-        first.cancel();
-        await expect(first.result).rejects.toBeInstanceOf(restate.CancelledError);
-      } else {
-        await inTool(1);
-        first.cancel();
-        await expect(first.result).rejects.toBeInstanceOf(restate.CancelledError);
-      }
+      await (model instanceof WaitingTeller ? model.started.promise : inTool(1));
+      first.cancel();
+      await expect(first.result).rejects.toBeInstanceOf(restate.CancelledError);
       const next = tellerOf(new CountingTeller({}));
       expect(await object.run('inv2', (ctx) => next(ctx, ({ ask }) => ask('Hello'))).result).toBe(
         'Ask me to "move 5 from 1 to 2", or to "audit" the books.',
