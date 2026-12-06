@@ -92,6 +92,18 @@ const waitAbort = (signal: AbortSignal | undefined) =>
     else signal?.addEventListener('abort', stop, { once: true });
   });
 
+/** `tool`, catching what its `execute` throws and returning it as an error result, as many tools do. */
+const returning = (tool: ToolRegistration): ToolRegistration => ({
+  ...tool,
+  execute: async (...args: Parameters<ToolRegistration['execute']>) => {
+    try {
+      return await tool.execute(...args);
+    } catch (error) {
+      return { isError: true, output: [{ type: 'text', text: `failed: ${String(error)}` }] };
+    }
+  },
+});
+
 const piOf = (
   ctx: restate.SessionContext,
   models: ReturnType<typeof createModels>,
@@ -474,6 +486,68 @@ describe('cancellation, shutdown, timers, and unhandled rejections', () => {
       openSpy.mockRestore();
     }
   });
+
+  it('[C-6] cancellation delivered while pi commits tool intent does not run the tool or issue its ctx.rpc', async () => {
+    const { models, asked } = tellerModels();
+    const { object, calls } = bankDyingIn(bank, [1]);
+    const spans: Span[] = [];
+    let cancelled = false;
+    const run = object.run('inv1', (ctx) => ask(ctx, piOf(ctx, models), 'Please move 5 from 1 to 2'), {
+      spans,
+      onSync: async () => {
+        // The commit right after the tool span opens is pi's tool-intent commit, just before `tool.execute`.
+        if (!cancelled && spans.some((s) => s.name === 'tool transfer')) {
+          cancelled = true;
+          run.cancel();
+        }
+      },
+    });
+    const outcome = await Promise.race([
+      run.result.then(
+        () => 'resolved',
+        (error: unknown) => (error instanceof restate.CancelledError ? 'cancelled' : String(error)),
+      ),
+      new Promise<string>((resolve) => setTimeout(() => resolve('hung'), 1_000)),
+    ]);
+    expect(cancelled).toBe(true);
+    expect(outcome).toBe('cancelled');
+    expect(calls).toHaveLength(0);
+    expect(asked).toEqual(['Please move 5 from 1 to 2']);
+  });
+
+  it.each([
+    ['throws', (ctx: restate.SessionContext) => transferTool(ctx)],
+    ['catches the failure and returns it as its result', (ctx: restate.SessionContext) => returning(transferTool(ctx))],
+  ] as const)(
+    '[C-6] cancellation during a tool ctx.rpc, in a tool that %s: pi does not answer it to the model',
+    async (_how, toolOf) => {
+      const { models, asked } = tellerModels();
+      const { object, inTool } = bankDyingIn(bank, [1]);
+      const realOpen = Harness.open.bind(Harness);
+      const openSpy = vi.spyOn(Harness, 'open').mockImplementationOnce(async (...args) => {
+        const harness = await realOpen(...args);
+        const realConversation = harness.conversation.bind(harness);
+        vi.spyOn(harness, 'conversation').mockImplementation(async (id, ctx) => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return realConversation(id, ctx);
+        });
+        return harness;
+      });
+      try {
+        const run = object.run('inv1', (ctx) =>
+          ask(ctx, piOf(ctx, models, [toolOf(ctx)]), 'Please move 5 from 1 to 2'),
+        );
+        await inTool(1);
+        run.cancel();
+        await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+        expect(asked).toEqual(['Please move 5 from 1 to 2']);
+        const stored = await object.run('read', (ctx) => messages(ctx, piOf(ctx, models))).result;
+        expect(stored.filter((m) => m.role === 'assistant').map((m) => textOf(m.content))).toEqual(['On it.']);
+      } finally {
+        openSpy.mockRestore();
+      }
+    },
+  );
 
   it('[C-9] cancellation after ask returned is owed to the handler next ctx.db call', async () => {
     const { models } = tellerModels();
