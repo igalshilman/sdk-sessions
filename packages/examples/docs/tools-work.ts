@@ -22,7 +22,6 @@ const LIMIT = 10_000;
 const HOSTS = new Set(['docs.restate.dev', 'en.wikipedia.org']);
 
 // #region pi
-
 const piReadPage = defineTool({
   name: 'read_page',
   description: 'Read a web page.',
