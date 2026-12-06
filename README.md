@@ -1,10 +1,21 @@
 # Session objects on Restate
 
-A _session object_ is a kind of [Restate](https://restate.dev) service of its own, in which every key (`alice`, `bob`,
-…) has its own SQL database, `ctx.db`. The database is stored in Restate with the object's state, so there is no
-database server to run. Handlers run one at a time per key, and only they write. Views read what has been committed, at
-any time, even while a handler runs. Nothing is replayed after a failure: Restate runs the handler again from its first
-line, against what the database committed, so a handler must be safe to run twice.
+![A session object: calls to a key wait in a queue in front of it; inside, one handler runs at a time, holding the key, and reads and writes the key's own SQL database](docs/images/session-object.svg)
+
+A _session object_ is your code with a queue in front of it and a database inside it, one of each for every key
+(`alice`, `bob`, …). It runs on [Restate](https://restate.dev).
+
+- **Sequential.** Calls to a key queue up, and its handlers run them one at a time.
+- **Exclusive.** A handler holds its key for the whole call, and nothing else writes to that key meanwhile. Views read
+  what has been committed, beside it, at any time.
+- **A local database.** `ctx.db` is the key's own SQL database, stored in Restate with the object: there is no database
+  server to run.
+- **Stable ids, and retries.** Every call has an id, `ctx.request.id`, that stays the same however often Restate retries
+  it, so a handler can record what it has already done.
+- **Attempts, and suspensions.** Restate runs a call as attempts, and nothing is replayed: after a crash or an error the
+  next attempt runs the handler again from its first line, against what the database committed, so a handler is written
+  to be safe to run again. While it waits on another service a call can suspend, holding no process; its next attempt
+  starts when the answer arrives.
 
 This repository has two libraries:
 
