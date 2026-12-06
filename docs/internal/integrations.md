@@ -241,11 +241,15 @@ had it, then on 2.4.5 ([below](#opencode-227-to-245)), and were brought up to wh
   (`sessionID`, `agent`, `messageID`, `id`), and both are new for the call the model makes again after a resume, as
   observed with a probe on 2.2.7 and on 2.4.5. What the call made again shares is the invocation and, as models make
   it, the input: the examples key a call by `${ctx.request.id}:${JSON.stringify(input)}`, and `turns.ts` check 13 shows
-  the callee invoked once across a kill and a resume on a Restate server. The `it.fails` "finishes a turn its attempt
+  the callee invoked once across a kill and a resume on a Restate server. OpenCode hands `execute` the input as the
+  tool's schema parsed it, so a call made again with its fields in another order, or with a field the schema does not
+  take, has the same key (`opencode.test.ts`, the `[U-9]` test of the examples' key). The `it.fails` "finishes a turn its attempt
   died in without asking the model again" still fails, for the model being asked a third time (OpenCode's resume),
   not for the key any more; the passing test beside it asserts the key is the same.
-- **Spans** (T-41). OpenCode gives a plugin both places: its `session.step.started`, `session.step.streamed`,
-  `session.step.ended` and `session.step.failed` events bound a model request (a step), and the tool hooks
+- **Spans** (T-41). OpenCode gives a plugin both places: its `model.request` hook opens a model request (its
+  `session.step.started` event comes only once the response has begun, so a span opened there missed the wait for it,
+  as the first pictures showed), and the `session.step.streamed`, `session.step.ended`, `session.step.failed` and
+  `session.retry.scheduled` events end it, and the tool hooks
   `execute.before` and `execute.after` bound a tool call. A plugin of the factory's own opens the spans from them. The
   `fetch` option was not used: OpenCode's AI SDK models (the scripted one among them) make no request through it
   unless the provider uses the fetch it is given, and the fetch does not know the model.
