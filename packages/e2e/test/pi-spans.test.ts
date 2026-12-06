@@ -250,6 +250,7 @@ describe.skipIf(skip)("the spans of a pi turn in Restate's record, against a Res
   it('[T-39] a turn that suspends in a tool: the tool span is left open, with no end in the record; the next attempt opens it again, then the model request', async () => {
     const id = await send('Spans/wait/chat', 'wait');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
+    await until('the awakeable of SpanHeld/wait', () => held.has('SpanHeld/wait'));
     await resolveAwakeable(held.get('SpanHeld/wait')!, 'answered');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'answered after 1 tool results' });
     expect(await outcomes(id)).toEqual(['suspended', 'returned']);
