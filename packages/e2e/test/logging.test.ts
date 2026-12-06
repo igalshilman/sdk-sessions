@@ -4,7 +4,7 @@
 // attempt Restate ended with nothing keeping it alive, which it then runs
 // again; and nothing for an attempt that suspends, whether the handler waits
 // on a call or a signal outside any scope, in `ctx.suspendable` itself, or a
-// tool does, a pi tool through `withPi` or a LangGraph tool through
+// tool does, a pi tool or a LangGraph tool through
 // `ask`, nor for one the process ends, a cancelled one, a killed or
 // paused one, or one a scope keeps alive.
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -16,7 +16,7 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@ear
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
-import { withPi } from '@restatedev/agents/pi';
+import { ask as piAsk } from '@restatedev/agents/pi';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import type { ChatResult } from '@langchain/core/outputs';
@@ -94,17 +94,18 @@ function scripted() {
 }
 
 /** pi with the tool `wait`, which awaits the call the test answers in `ctx.suspendable`. */
-const pi = withPi({
-  models: scripted(),
+const piModels = scripted();
+const piOptions = (ctx: restate.SessionContext) => ({
+  models: piModels,
   agent: { model: { provider: 'logged', modelId: 'logged' } },
-  tools: (ctx) => [
+  tools: [
     defineTool({
       name: 'wait',
       description: 'Waits for an answer.',
       parameters: obj({}),
       replay: 'safe',
       execute: async (_args, { callId }) => {
-        const answer = await ctx.suspendable(() => wait(ctx, `${ctx.request.id}:${callId}`));
+        const answer = await ctx.suspendable(() => wait(ctx, `${ctx.key}:${callId}`));
         return { output: [{ type: 'text' as const, text: answer }] };
       },
     }),
@@ -218,7 +219,7 @@ const logged = restate.sessionObject({
       return `attempt ${ctx.request.attempt}`;
     },
     /** A pi turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
-    chat: async (ctx: restate.SessionContext, message: string) => pi(ctx, ({ ask }) => ask(message)),
+    chat: async (ctx: restate.SessionContext, message: string) => piAsk(ctx, piOptions(ctx), message),
     /** A LangGraph turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
     graph: async (ctx: restate.SessionContext, message: string) => langgraphAsk(ctx, langgraphApp, message),
   },

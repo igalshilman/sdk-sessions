@@ -473,7 +473,7 @@ async function cancelPromptly(sent: Sent) {
 // 6. and 10.
 async function cancelledInRequest(fw: Framework) {
   const label = byName(fw, {
-    pi: '[C-1, S-22, C-10, A-7, A-41] cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both',
+    pi: '[C-1, S-22, C-10, A-7, T-39] cancelled during a model request: ends cancelled at once, the request aborted, its span ends as aborted; the next message is one request holding both',
     LangGraph:
       "[C-2, S-22, C-10, A-7, A-23, T-40] cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both",
   });
@@ -485,7 +485,10 @@ async function cancelledInRequest(fw: Framework) {
       requestsOf(await asked(fw, 'c6')).find((a) => a.text === 'First c6' && a.how !== undefined),
     );
     assert.equal(request.how, 'aborted', 'the request');
-    if (fw.name === 'LangGraph') {
+    if (fw.name === 'pi') {
+      const spans = await endedSpans(sent.id, 1);
+      assert.deepEqual(spans, [{ name: 'model slow/slow', failure: 'aborted' }], 'the spans');
+    } else {
       const spans = await endedSpans(sent.id, 2);
       assert.deepEqual(
         spans,
@@ -532,7 +535,7 @@ async function cancelledInCall(fw: Framework) {
 // 8. and 10.
 async function cancelledInWork(fw: Framework) {
   const label = byName(fw, {
-    pi: "[C-4, S-15, A-20] cancelled during a tool's own work: the work stopped, ends cancelled at once",
+    pi: "[C-4, S-15, A-20, T-39] cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span ends as aborted",
     LangGraph:
       "[C-5, A-23, T-40] cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span and its node's end as aborted",
   });
@@ -544,7 +547,10 @@ async function cancelledInWork(fw: Framework) {
       workOf(await asked(fw, 'c8')).find((w) => w.how !== undefined),
     );
     assert.equal(work.how, 'aborted', 'the work');
-    if (fw.name === 'LangGraph') {
+    if (fw.name === 'pi') {
+      const spans = await endedSpans(sent.id, 2);
+      assert.deepEqual(spans, [{ name: 'model slow/slow' }, { name: 'tool nap', failure: 'aborted' }], 'the spans');
+    } else {
       const spans = await endedSpans(sent.id, 4);
       assert.deepEqual(
         spans,
@@ -746,7 +752,7 @@ async function readWhileRunning(fw: Framework) {
 // 17.
 async function leftTurn(fw: Framework) {
   const label = byName(fw, {
-    pi: '[T-16, A-17] a turn left by an invocation killed mid-call, then a new message: the left run is aborted, the new message answered in one request',
+    pi: '[T-12, T-14, A-17] a turn left by an invocation killed mid-call, then a new message: pi finishes the left run under the same idempotency key (one callee invocation), then answers the new message',
     LangGraph:
       '[T-26, A-22] a turn left by an invocation killed mid-call, then a new message: the open tool call answered ahead of it, the new message answered in one request',
   });
@@ -767,13 +773,21 @@ async function leftTurn(fw: Framework) {
       i >= 0 && j > i && said.at(-1)?.text === answer,
       `the left message, the new one, its answer last: ${shown}`,
     );
-    assert.deepEqual(
-      answered.map((r) => r.text),
-      ['First c17', 'Second c17'],
-      `the left run not asked again: ${brief(requests)}`,
-    );
-    assert.equal(answered[1]!.users, 2, 'the new request holds both user messages');
-    if (fw.name === 'LangGraph') {
+    if (fw.name === 'pi') {
+      assert.equal((await callsOf(fw, 'c17')).length, 1, 'one callee invocation across the killed and resuming turns');
+      assert.deepEqual(
+        answered.map((r) => r.text),
+        ['First c17', 'Napped 3 s', 'Second c17'],
+        `the left run finished, then the new message: ${brief(requests)}`,
+      );
+      assert.equal(answered[2]!.users, 2, 'the new request holds both user messages');
+    } else {
+      assert.deepEqual(
+        answered.map((r) => r.text),
+        ['First c17', 'Second c17'],
+        `the left run not asked again: ${brief(requests)}`,
+      );
+      assert.equal(answered[1]!.users, 2, 'the new request holds both user messages');
       assert.ok(
         said.slice(i + 1, j).some((m) => m.role === 'tool' && m.text === CUT_OFF),
         `the open call answered: ${shown}`,
@@ -843,7 +857,7 @@ async function modelFails(fw: Framework) {
   }
   await checkOf(
     fw,
-    "[T-15, T-11] a model request that fails: the turn ends with a terminal error that names pi's reason only, not retried; the provider's message is on the turn's span",
+    "[T-15, T-11, T-39] a model request that fails: the turn ends with a terminal error that names pi's reason only, not retried; the provider's message is on the model request's span",
     async () => {
       const sent = await send(fw, 'c18', { text: 'Hello c18', seconds: SHORT, fails: true });
       const row = await ended(sent.id, 30_000, 'the turn to end');
@@ -867,10 +881,10 @@ async function modelFails(fw: Framework) {
       const spans = record.filter((e) => e.ty === 'SpanStarted');
       assert.deepEqual(
         spans.map((e) => e.name),
-        ['model slow/slow', 'withPi.ask'],
-        `the model request's span, then the turn's: ${JSON.stringify(spans)}`,
+        ['model slow/slow'],
+        `the model request's span: ${JSON.stringify(spans)}`,
       );
-      const end = record.find((e) => e.ty === 'SpanEnded' && e.span_id === spans[1]!.span_id);
+      const end = record.find((e) => e.ty === 'SpanEnded' && e.span_id === spans[0]!.span_id);
       assert.ok(
         JSON.stringify(end ?? {}).includes(FAILS),
         `the provider's message where the span ends: ${JSON.stringify(end)}`,
@@ -940,9 +954,9 @@ async function twoAsks(fw: Framework) {
   await checkOf(
     fw,
     byName(fw, {
-      pi: "[T-3] a second ask under the invocation id, from a second factory: the first's answer, the model asked once, the second message not stored",
+      pi: "[T-3] a second ask under the invocation id in the same invocation: the first's answer, the model asked once, the second message not stored",
       LangGraph:
-        "[T-3, T-21] a second ask under the invocation id, from a second factory: the first's answer, the model asked once, the second message not stored",
+        "[T-3, T-21] a second ask under the invocation id in the same invocation: the first's answer, the model asked once, the second message not stored",
     }),
     async () => {
       const sent = await send(fw, 'c22', { text: 'Hello c22', seconds: SHORT, again: 'Again c22' });
@@ -996,7 +1010,7 @@ async function killedInSecondAsk(fw: Framework) {
   await checkOf(
     fw,
     byName(fw, {
-      pi: "[T-12, T-16, T-14] the service killed during the second of two asks (explicit ids), in its tool's call: the retry gets the first's stored answer without a model request, the second completes once",
+      pi: "[T-12, T-14] the service killed during the second of two asks (explicit ids), in its tool's call: the retry gets the first's stored answer without a model request, the second completes once",
       LangGraph:
         "[T-21, T-23] the service killed during the second of two asks (explicit ids), in its tool's call: the retry gets the first's stored answer without a model request, the second completes once",
     }),
@@ -1033,7 +1047,7 @@ async function abortedThenKilled(fw: Framework) {
   await checkOf(
     fw,
     byName(fw, {
-      pi: "[T-16, T-14] a turn left by an invocation killed mid-call, then a new turn whose service is killed in its own tool's call: the left run aborted, the retry keeps the new turn's run, the turn answered, the callee invoked once for it",
+      pi: "[T-12, T-14] a turn left by an invocation killed mid-call, then a new turn whose service is killed in its own tool's call: the left run finishes under the same key, the retry keeps the new turn's run, the turn answered, the callee invoked once per turn",
       LangGraph:
         "[T-26, T-21, T-23] a turn left by an invocation killed mid-call, then a new turn whose service is killed in its own tool's call: the left call answered as cut off, the retry resumes the new turn's run, the turn answered, the callee invoked once for it",
     }),
@@ -1067,7 +1081,7 @@ async function leftWithRequestIds(fw: Framework) {
   await checkOf(
     fw,
     byName(fw, {
-      pi: "[C-7, C-10, T-16] a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request",
+      pi: "[C-7, C-10] a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request",
       LangGraph:
         "[C-7, C-10, T-26] a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request",
     }),
@@ -1099,7 +1113,7 @@ async function leftWithRequestIds(fw: Framework) {
 async function agentChanged(fw: Framework) {
   await checkOf(
     fw,
-    "[T-11, A-46] a turn whose factory names another model, on a key that chatted: answered by the conversation's model; after pi's configure on the root, by the new one",
+    "[T-11, A-46] a turn whose options name another model, on a key that chatted: answered by the conversation's model; after pi's configure on the root, by the new one",
     async () => {
       answerOf(await (await send(fw, 'c23', { text: 'Hello c23', seconds: SHORT })).reply, 'turn 1');
       const kept = await (await send(fw, 'c23', { text: 'Again c23', seconds: SHORT, model: 'brisk' })).reply;

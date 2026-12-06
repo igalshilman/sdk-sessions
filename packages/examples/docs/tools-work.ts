@@ -14,7 +14,7 @@ import { tool } from '@langchain/core/tools';
 import { createReactAgent } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
-import { withPi } from '@restatedev/agents/pi';
+import { ask as piAsk } from '@restatedev/agents/pi';
 import { ask as langGraphAsk, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 
 const LIMIT = 10_000;
@@ -54,18 +54,18 @@ const langGraphReadPage = tool(
 
 const models = createModels();
 models.setProvider(openaiProvider());
-const pi = withPi({
+const piOptions = {
   models,
   agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
-  tools: () => [piReadPage],
-});
+  tools: [piReadPage],
+};
 
 const llm = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
 const langGraphApp = createReactAgent({ llm, tools: [langGraphReadPage], checkpointer: new SqlCheckpointSaver() });
 
 const piReader = restate.sessionObject({
   name: 'pi_reader',
-  handlers: { chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)) },
+  handlers: { chat: (ctx, message: string) => piAsk(ctx, piOptions, message) },
 });
 const langGraphReader = restate.sessionObject({
   name: 'langgraph_reader',

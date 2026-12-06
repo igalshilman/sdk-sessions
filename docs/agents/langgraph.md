@@ -338,7 +338,7 @@ to put a `ToolMessage` for each ahead of the new message, as `ask` does.
 
 ## Exactly
 
-- [T-2, T-3, T-6 to T-9](../semantics.md#the-factory): a turn, `messages()`.
+- [T-2, T-3, T-6 to T-9](../semantics.md#turns): a turn, `messages()`.
 - [T-21 to T-26](../semantics.md#langgraph): `ask`, retries, errors, open tool
   calls, `messages()`.
 - [T-40](../semantics.md#langgraph): the spans of a turn.

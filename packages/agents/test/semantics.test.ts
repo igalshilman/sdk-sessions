@@ -5,7 +5,7 @@
 // the test writes that table into the document instead of comparing it.
 //
 // A tag is an id in square brackets at the start of a test's title (several,
-// as `[S-3][T-1]`) or of a real-server check's label (as `[S-3, T-1]`; `|` and
+// as `[S-3][T-2]`) or of a real-server check's label (as `[S-3, T-2]`; `|` and
 // `/` also separate ids). The titles are those of packages/sessions/test and
 // packages/agents/test; the labels those of packages/e2e/*.ts and the titles of
 // packages/e2e/test/*.test.ts (a real server in a container). Both are read from
