@@ -7,7 +7,7 @@ A _session object_ is your code with a queue in front of it and a database insid
 
 - **Sequential.** Calls to a key queue up, and its handlers run them one at a time.
 - **Exclusive.** A handler holds its key for the whole call, and nothing else writes to that key meanwhile. Views read
-  beside it, at any time.
+  what has been committed, beside it, at any time.
 - **A local database.** `ctx.db` is the key's own SQL database, stored in Restate with the object: there is no database
   server to run.
 - **Stable ids, and retries.** Every call has an id, `ctx.request.id`, that stays the same however often Restate retries
