@@ -1,35 +1,35 @@
 # Session objects on Restate
 
-![A session object: calls to a key wait in a queue in front of it; inside, one handler runs at a time, holding the key, and reads and writes the key's own SQL database](docs/images/session-object.svg)
+![A session object: calls to a key wait in a queue in front of it while one handler at a time holds the key and reads and writes that key's SQL database](docs/images/session-object.svg)
 
-A _session object_ is your code with a queue in front of it and a database inside it, one of each for every key
-(`alice`, `bob`, …). It runs on [Restate](https://restate.dev).
+A _session object_ runs your code on [Restate](https://restate.dev) with a queue in front of it and a database inside
+it, one of each for every key (`alice`, `bob`, …).
 
-- **Sequential.** Calls to a key queue up, and its handlers run them one at a time.
-- **Exclusive.** A handler holds its key for the whole call, and nothing else writes to that key meanwhile. Views read
-  what has been committed, beside it, at any time.
-- **A local database.** `ctx.db` is the key's own SQL database, stored in Restate with the object: there is no database
-  server to run.
-- **Stable ids, and retries.** Every call has an id, `ctx.request.id`, that stays the same however often Restate retries
-  it, so a handler can record what it has already done.
-- **Attempts, and suspensions.** Restate runs a call as attempts, and nothing is replayed: after a crash or an error the
-  next attempt runs the handler again from its first line, against what the database committed, so a handler is written
-  to be safe to run again. While it waits on another service a call can suspend, holding no process; its next attempt
-  starts when the answer arrives.
+- **Sequential.** Calls to a key's handlers wait in a queue and run one at a time.
+- **Exclusive.** A handler holds its key for the whole call, so nothing else writes to that key while it runs. Views
+  can run alongside it at any time and read what is committed.
+- **A local database.** `ctx.db` is the key's own SQL database, stored in Restate with the object, so there is no
+  database server to run.
+- **Stable ids and retries.** Every call has an id (`ctx.request.id`) that stays the same no matter how many times
+  Restate retries it, so a handler can record what it has already done.
+- **Attempts and suspensions.** Restate runs a call in attempts without replay. After a crash or an error, the next
+  attempt runs the handler again from its first line against what the database has committed, so you write handlers to
+  be safe to run again. While waiting on another service, a call can suspend without holding a process; its next
+  attempt starts when the answer arrives.
 
 This repository has two libraries:
 
 - **[`@restatedev/sessions`](packages/sessions/README.md)**: the Restate TypeScript SDK plus `restate.sessionObject`.
 - **[`@restatedev/agents`](packages/agents/README.md)**: agent frameworks on a session object, pi and LangGraph. The
-  framework keeps its storage in the key's database, and a turn survives a crash and stops when it is cancelled.
+  framework keeps its storage in the key's database; each turn survives a crash and stops on cancellation.
 
-Session objects run on Restate's explicit recovery protocol, so they need the Restate image
-`ghcr.io/restatedev/restate:session-objects-protocol`, with the protocol's flag on
-(`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`). [Getting started](#getting-started) runs it.
+Session objects run on Restate's explicit recovery protocol, so they need the
+`ghcr.io/restatedev/restate:session-objects-protocol` image with
+`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true` set. See [Getting started](#getting-started) to run it.
 
 ## A session object
 
-This one keeps notes per user ([`basic/notes.ts`](packages/examples/basic/notes.ts)):
+This example keeps notes per user ([`basic/notes.ts`](packages/examples/basic/notes.ts)):
 
 ```ts
 import * as restate from '@restatedev/sessions';
@@ -57,7 +57,7 @@ await restate.serve(notes);
 
 ## Getting started
 
-With Node 24 and Docker, copy the template and start it:
+Requires Node 24 and Docker. Copy the template and start it:
 
 ```sh
 npx degit restatedev/sdk-sessions/packages/template wallet
@@ -85,23 +85,24 @@ The template is [a tutorial](packages/template/README.md): each lesson adds one 
 
 ## In Restate's UI
 
-Restate's UI, at <http://localhost:9070>, shows each invocation with its attempts, and in each attempt the handler's
-spans (`ctx.span`), commits, calls and sends. Here, a handler of an `orders` object records an order, reserves stock
-with a call to another session object, charges a card in `ctx.working`, books a courier with a call to a service that
-waits on a durable timer, and commits the payment with a send that ships the order later:
+Restate's UI at <http://localhost:9070> shows each invocation and its attempts, including the handler's spans
+(`ctx.span`), commits, calls, and sends. In this example, a handler on an `orders` object records an order, reserves
+stock by calling another session object, charges a card in `ctx.working`, books a courier by calling a service that
+waits on a durable timer, and commits the payment along with a send that ships the order later:
 
-![The waterfall of an invocation of orders/place with one attempt: spans record, reserve, charge, courier and confirm on a time line, with the calls to stock/reserve and courier/book and the commits](docs/images/ui-steps-waterfall.png)
+![Waterfall for an invocation of orders/place with one attempt, showing the record, reserve, charge, courier, and confirm spans on a timeline alongside the calls to stock/reserve and courier/book and the commits](docs/images/ui-steps-waterfall.png)
 
-When an attempt fails, Restate runs the handler again from its first line, against what the database committed. In
-this invocation of the same handler, the payment provider fails the first attempt after the order's commit; the process
-is killed during the second attempt's charge. The retries find the order recorded, and their call to reserve reaches the
-first one (the call has an idempotency key) and gets its result; the third attempt returns:
+When an attempt fails, Restate runs the handler again from its first line against what the database has committed. In
+this invocation of the same handler, the payment provider fails the first attempt after the handler commits the order,
+and the process is killed during the charge on the second attempt. Both retries find the order already recorded, and
+because the reserve call has an idempotency key, it matches the first call and gets its result. The third attempt
+returns:
 
-![The Attempts tab of an invocation of orders/place: attempt 1 failed with "payment provider unavailable" after committing the order, attempt 2 failed when its process was killed during charge, and attempt 3 ran every span, committed and sent orders/ship, and returned](docs/images/ui-retries-attempts.png)
+![The Attempts tab for an invocation of orders/place: attempt 1 failed with "payment provider unavailable" after committing the order, attempt 2 failed when its process was killed during the charge, and attempt 3 ran every span, committed, sent orders/ship, and returned](docs/images/ui-retries-attempts.png)
 
-The same invocation as a waterfall, with the backoff between the attempts:
+The same invocation as a waterfall, showing the backoff between attempts:
 
-![The waterfall of the same invocation: three attempts, two failed in red and the last in green, with their spans, calls and commits and the backoffs between them](docs/images/ui-retries-waterfall.png)
+![Waterfall for the same invocation: three attempts, the first two failed in red and the last in green, with their spans, calls, commits, and the backoffs between them](docs/images/ui-retries-waterfall.png)
 
 ## pi on a session object
 
@@ -111,8 +112,8 @@ Install `@restatedev/agents` with `@restatedev/sessions` and pi's packages ([`wi
 npm install @restatedev/agents @restatedev/sessions @earendil-works/pi-durable@~1.7.0 @earendil-works/pi-ai@~1.7.0 @earendil-works/chord@~1.7.0
 ```
 
-`withPi` of `@restatedev/agents/pi` is configured once, with pi's models, the agent and its tools; a handler of yours
-then runs a pi turn per invocation ([`basic/pi.ts`](packages/examples/basic/pi.ts)):
+Configure `withPi` from `@restatedev/agents/pi` once with pi's models, agent, and tools, then call it from your handler
+to run a pi turn per invocation ([`basic/pi.ts`](packages/examples/basic/pi.ts)):
 
 ```ts
 const pi = withPi({
@@ -152,10 +153,10 @@ history: (ctx) =>
 
 ## Documentation
 
-- [`docs/README.md`](docs/README.md): the map of the documentation, by question.
-- [Getting started](docs/getting-started.md), then [concepts](docs/concepts.md): the model in one page.
-- [The tutorial](packages/template/README.md): a wallet built one idea per file, from a session object with one handler
-  to an assistant on pi.
+- [`docs/README.md`](docs/README.md): a map of the documentation, organized by question.
+- [Getting started](docs/getting-started.md), then [concepts](docs/concepts.md) for the model on one page.
+- [The tutorial](packages/template/README.md): builds a wallet one idea per file, from a session object with one
+  handler to a pi assistant.
 - Session objects: [the database](docs/sessions/database.md), [retries](docs/sessions/retries.md),
   [calls and sends](docs/sessions/calls-and-sends.md), [long work](docs/sessions/long-work.md),
   [cancellation](docs/sessions/cancellation.md), [views](docs/sessions/views.md),
@@ -163,23 +164,23 @@ history: (ctx) =>
 - Agents: [overview](docs/agents/README.md), [`withPi`](docs/agents/pi.md),
   [`withLangGraph`](docs/agents/langgraph.md), [turns](docs/agents/turns.md), [tools](docs/agents/tools.md),
   [limits](docs/agents/limits.md).
-- [The specification](docs/semantics.md): every rule of handlers, views and turns, with the tests that show it.
-- The package references: [`@restatedev/sessions`](packages/sessions/README.md), its
-  [storage addon](packages/sessions/native/README.md), [`@restatedev/agents`](packages/agents/README.md); and
+- [The specification](docs/semantics.md): every rule for handlers, views, and turns, with the tests that cover them.
+- Package references: [`@restatedev/sessions`](packages/sessions/README.md), its
+  [storage addon](packages/sessions/native/README.md), and [`@restatedev/agents`](packages/agents/README.md), plus
   [the examples](packages/examples/README.md).
 
 ## Repository
 
-A pnpm workspace of five packages, each with its own README, and the addon's package per platform
-(`packages/sessions/npm`):
+This is a pnpm workspace with five packages, each with its own README, plus a per-platform package for the addon in
+`packages/sessions/npm`:
 
 - [`packages/sessions`](packages/sessions/README.md): `@restatedev/sessions`, with the Rust addon in
   [`native/`](packages/sessions/native/README.md).
 - [`packages/agents`](packages/agents/README.md): `@restatedev/agents`.
 - [`packages/template`](packages/template/README.md): the tutorial.
-- [`packages/examples`](packages/examples/README.md): examples, each a file you run with Node.
-- [`packages/e2e`](packages/e2e/README.md): tests against a real Restate server, and of the packages as a user installs
-  them.
+- [`packages/examples`](packages/examples/README.md): examples, each a file you can run with Node.
+- [`packages/e2e`](packages/e2e/README.md): tests against a real Restate server, as well as tests of the packages as a
+  user installs them.
 
-[`CONTRIBUTING.md`](CONTRIBUTING.md) says how to build and test the repository (`pnpm test` runs every unit test, with
-no Restate server), run the tests against a real Restate server, package and release it.
+[`CONTRIBUTING.md`](CONTRIBUTING.md) explains how to build, test, package, and release the repository, including
+running tests against a real Restate server (`pnpm test` runs all unit tests without a Restate server).
