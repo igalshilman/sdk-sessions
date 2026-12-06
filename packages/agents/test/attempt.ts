@@ -215,7 +215,11 @@ export function bankDyingIn(bank: { readonly name: string }, dying: number[]) {
  * `open` is how many scopes keep the latest attempt alive (`ctx.working`, `ctx.stoppable`, the integrations'
  * hooks), but those a `ctx.suspendable` stops.
  */
-export function objectOf(object: { readonly name: string }, route: (call: Call, attempt: number) => Promise<unknown>) {
+export function objectOf(
+  object: { readonly name: string },
+  route: (call: Call, attempt: number) => Promise<unknown>,
+  key = 'k',
+) {
   const map = new Map<string, Uint8Array>();
   let attempts = 0;
   let latest: ReturnType<typeof attempt> | undefined;
@@ -244,7 +248,7 @@ export function objectOf(object: { readonly name: string }, route: (call: Call, 
     ) {
       const n = ++attempts;
       const fence = { closed: false };
-      const sql = attempt({ map, fence, key: 'k', id, object, onSync, spans, events, route: (call) => route(call, n) });
+      const sql = attempt({ map, fence, key, id, object, onSync, spans, events, route: (call) => route(call, n) });
       latest = sql;
       if (cancelled) sql.cancel();
       const result = sql.end(() => handler(sql.ctx));
@@ -262,7 +266,7 @@ export function objectOf(object: { readonly name: string }, route: (call: Call, 
     },
     /** A view, in an attempt of its own: `open` is how many scopes keep that attempt alive. */
     read<T>(view: (ctx: restate.ViewContext, open: () => number) => Promise<T>) {
-      const sql = attempt({ map, key: 'k', id: `read${++attempts}`, object, shared: true });
+      const sql = attempt({ map, key, id: `read${++attempts}`, object, shared: true });
       return sql.end(() => view(sql.view, () => sql.stop.alive));
     },
   };

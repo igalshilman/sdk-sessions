@@ -17,7 +17,7 @@ import { answer as pi, slow } from './slow.ts';
 import { answer as langgraph, slowLangGraph } from './slow-langgraph.ts';
 import { answer as opencode, slowOpenCode } from './slow-opencode.ts';
 import { createModels } from '@earendil-works/pi-ai/models';
-import { withPi } from '@restatedev/agents/pi';
+import { messages } from '@restatedev/agents/pi';
 import { asked } from './fakes/slow.ts';
 import { textOf } from './fakes/pi.ts';
 import { objectOf, until } from './attempt.ts';
@@ -120,9 +120,9 @@ describe('pi, after a cancellation during a model request', () => {
     await until(() => asked.length > from, 'the model request');
     first.cancel();
     await expect(first.result).rejects.toBeInstanceOf(restate.CancelledError);
-    const read = await o.run('read', (ctx) =>
-      withPi({ models: createModels() })(ctx, async ({ messages }) =>
-        (await messages()).flatMap((m) => (m.role === 'system' ? [] : [`${m.role}: ${textOf(m.content)}`])),
+    const read = await o.run('read', async (ctx) =>
+      (await messages(ctx, { models: createModels() })).flatMap((m) =>
+        m.role === 'system' ? [] : [`${m.role}: ${textOf(m.content)}`],
       ),
     ).result;
     expect(read).toEqual(['user: First']);
@@ -130,19 +130,19 @@ describe('pi, after a cancellation during a model request', () => {
 });
 
 describe('pi, after a run another invocation left', () => {
-  it('[T-16][C-10] aborts that run before the next message: the next message is one request', async () => {
+  it('[T-12][A-17] finishes the left run before answering the next message', async () => {
     const from = asked.length;
     const o = objectOf(slow, async () => undefined);
-    // An attempt cut off during its request, whose invocation is then cancelled while no attempt runs: never retried.
     const first = o.run('inv1', (ctx) => pi(ctx, 'First', { seconds: 30 }));
     await until(() => asked.length > from, 'the model request');
     first.kill();
     await until(() => asked[from]!.how !== undefined, 'the request’s end');
     const second = await o.run('inv2', (ctx) => pi(ctx, 'Second', { seconds: 0.1 })).result;
     expect(second).toMatch(/^Answered after 0.1 s/);
-    // Not "First" again: the left run was aborted, not resumed.
+    // pi resumes First (retry backoff) and finishes it, then answers Second.
     expect(since(from)).toEqual([
       { text: 'First', users: 1, how: 'aborted' },
+      { text: 'First', users: 1, how: 'answered' },
       { text: 'Second', users: 2, how: 'answered' },
     ]);
   }, 20_000);

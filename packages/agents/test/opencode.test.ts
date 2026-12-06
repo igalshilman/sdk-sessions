@@ -153,7 +153,7 @@ beforeEach(() => {
 });
 
 describe('ask and messages: turns, history, and idempotency', () => {
-  it('[T-1][T-2][T-6][T-9][T-41][T-44][A-50] runs a teller turn, stores history in the opencode database, and reads [] on a fresh key', async () => {
+  it('[T-2][T-6][T-9][T-41][T-44][A-53] runs a teller turn, stores history in the opencode database, and reads [] on a fresh key', async () => {
     const { object, calls } = bankDyingIn(bank, []);
     const opts = optionsOf();
     expect(await object.run('empty', (ctx) => messages(ctx, opts)).result).toEqual([]);
@@ -234,7 +234,7 @@ describe('ask and messages: turns, history, and idempotency', () => {
 });
 
 describe('positional answer lookup', () => {
-  it('[T-42][A-52] two prompts queued in one execution return each prompt its own answer, even if the second fails', async () => {
+  it('[T-42][A-55] two prompts queued in one execution return each prompt its own answer, even if the second fails', async () => {
     const secondReady = Promise.withResolvers<void>();
     const releaseFirst = Promise.withResolvers<void>();
     script.reply = async ({ prompt }) => {
@@ -356,7 +356,7 @@ describe('positional answer lookup', () => {
 });
 
 describe('retries, crashes, and tool idempotency', () => {
-  it('[T-41][U-10][A-53] crash during tool call: OpenCode resumes with synthetic notice, model gets a new call id, and explicit key deduplicates', async () => {
+  it('[T-41][U-10][A-56] crash during tool call: OpenCode resumes with synthetic notice, model gets a new call id, and explicit key deduplicates', async () => {
     const callIds: string[] = [];
     const opts = optionsOf([], (id) => callIds.push(id));
     const { object, inTool, calls } = bankDyingIn(bank, [1]);
@@ -492,7 +492,7 @@ describe('database errors, transactions, and cleanup', () => {
     }).result;
   }, 30_000);
 
-  it('[T-45][A-50] refuses an opencode database that holds unrelated tables without hanging', async () => {
+  it('[T-45][A-53] refuses an opencode database that holds unrelated tables without hanging', async () => {
     const object = objectOf(bank, async () => undefined);
     await object.run('pollute', (ctx) => database(ctx.db, 'opencode').execute('CREATE TABLE foreign_tbl (id INT)'))
       .result;
@@ -501,7 +501,7 @@ describe('database errors, transactions, and cleanup', () => {
     );
   }, 30_000);
 
-  it('[T-45][A-51] closes host and aborts non-streaming fetch when attempt ends, leaving no unhandled rejection', async () => {
+  it('[T-45][A-54] closes host and aborts non-streaming fetch when attempt ends, leaving no unhandled rejection', async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
     process.on('unhandledRejection', onUnhandled);
@@ -537,7 +537,7 @@ describe('database errors, transactions, and cleanup', () => {
 });
 
 describe('cancellation', () => {
-  it('[C-12][A-38] an already-owed cancellation ends ask with CancelledError without asking the model', async () => {
+  it('[C-12] an already-owed cancellation ends ask with CancelledError without asking the model', async () => {
     const object = objectOf(bank, async () => undefined);
     script.reply = () => {
       throw new Error('model must not be asked');
@@ -547,7 +547,7 @@ describe('cancellation', () => {
     expect(script.requests).toHaveLength(0);
   }, 30_000);
 
-  it('[C-7][C-12][T-48][U-10][A-53] a turn cancelled while suspended or between attempts is resumed by the next invocation, whose tool re-runs under a new call id and the new invocation id', async () => {
+  it('[C-7][C-12][T-48][U-10][A-56] a turn cancelled while suspended or between attempts is resumed by the next invocation, whose tool re-runs under a new call id and the new invocation id', async () => {
     const callIds: string[] = [];
     const opts = optionsOf([], (id) => callIds.push(id));
     const { object, inTool, calls } = bankDyingIn(bank, [1]);

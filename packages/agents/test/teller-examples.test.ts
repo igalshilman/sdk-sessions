@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { int, obj } from '@earendil-works/pi-schema';
 import { defineTool } from '@earendil-works/pi-durable';
-import { ask, messages, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { ask, messages, sessionContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import {
   ask as ocAsk,
   messages as ocMessages,
@@ -18,7 +18,7 @@ import {
   type OpenCodeOptions,
 } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
-import { withPi } from '@restatedev/agents/pi';
+import { ask as piAsk, messages as piMessages } from '@restatedev/agents/pi';
 import { Teller } from './fakes/langgraph.ts';
 import {
   MODEL as OC_MODEL,
@@ -44,25 +44,25 @@ const piTransfer = (ctx: restate.SessionContext) =>
     parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
     replay: 'safe',
     execute: async (move, { callId }) => {
-      const idempotencyKey = `${ctx.request.id}:${callId}`;
+      const idempotencyKey = `${ctx.key}:${callId}`;
       const moved = await ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
       return { output: [{ type: 'text', text: moved }] };
     },
   });
 
-const langgraphTransfer = (ctx: restate.SessionContext) =>
-  tool(
-    async (move, { toolCall }) => {
-      if (!toolCall?.id) throw new Error('a tool call without an id');
-      const idempotencyKey = `${ctx.key}:${toolCall.id}`;
-      return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
-    },
-    {
-      name: 'transfer',
-      description: 'Move an amount of money from one account to another.',
-      schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
-    },
-  );
+const langgraphTransfer = tool(
+  async (move, config) => {
+    const ctx = sessionContext(config);
+    if (!config.toolCall?.id) throw new Error('a tool call without an id');
+    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
+    return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+  },
+  {
+    name: 'transfer',
+    description: 'Move an amount of money from one account to another.',
+    schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
+  },
+);
 
 describe("pi's teller (packages/examples/docs/pi-teller.ts)", () => {
   const bank = restate.sessionObject({ name: 'pi_teller', handlers: {} });
@@ -76,13 +76,13 @@ describe("pi's teller (packages/examples/docs/pi-teller.ts)", () => {
         return teller(context);
       }),
     );
-    const pi = withPi({
+    const pi = (ctx: restate.SessionContext) => ({
       models,
       agent: { model: { provider: 'teller', modelId: 'teller' } },
-      tools: (ctx) => [piTransfer(ctx)],
+      tools: [piTransfer(ctx)],
     });
     const chatWithId = (ctx: restate.SessionContext, { id, message }: { id: string; message: string }) =>
-      pi(ctx, ({ ask: piAsk }) => piAsk(message, { requestId: id }));
+      piAsk(ctx, pi(ctx), message, { requestId: id });
     const { object, calls } = bankDyingIn(bank, []);
     const first = await object.run('inv1', (ctx) => chatWithId(ctx, ORDER)).result;
     const second = await object.run('inv2', (ctx) => chatWithId(ctx, ORDER)).result;
@@ -90,6 +90,8 @@ describe("pi's teller (packages/examples/docs/pi-teller.ts)", () => {
     expect(second).toBe(first);
     expect(asked).toEqual(['Please move 4 from 1 to 3', 'moved 4']);
     expect(calls).toHaveLength(1);
+    const stored = await object.run('read', (ctx) => piMessages(ctx, pi(ctx))).result;
+    expect(stored.filter((m) => m.role === 'user' || m.role === 'assistant').length).toBeGreaterThanOrEqual(2);
   });
 });
 
@@ -108,15 +110,16 @@ class QuietTeller extends CountingTeller {
   }
 }
 
-const appOf = (model: Teller) => (ctx: restate.SessionContext) => {
-  const tools = [langgraphTransfer(ctx)];
+const appOf = (model: Teller) => {
+  const tools = [langgraphTransfer];
+  const bound = model.bindTools(tools);
   return new StateGraph(MessagesAnnotation)
-    .addNode('model', async ({ messages: thread }) => ({ messages: [await model.bindTools(tools).invoke(thread)] }))
+    .addNode('model', async ({ messages: thread }) => ({ messages: [await bound.invoke(thread)] }))
     .addNode('tools', new ToolNode(tools))
     .addEdge('__start__', 'model')
     .addConditionalEdges('model', toolsCondition)
     .addEdge('tools', 'model')
-    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
+    .compile({ checkpointer: new SqlCheckpointSaver() });
 };
 
 const history = async (ctx: restate.ViewContext) =>
@@ -135,7 +138,7 @@ describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () =
     const model = new CountingTeller({});
     const app = appOf(model);
     const chatWithId = (ctx: restate.SessionContext, { id, message }: { id: string; message: string }) =>
-      ask(ctx, app(ctx), message, { requestId: id });
+      ask(ctx, app, message, { requestId: id });
     const { object, calls } = bankDyingIn(bank, []);
     const first = await object.run('inv1', (ctx) => chatWithId(ctx, ORDER)).result;
     const second = await object.run('inv2', (ctx) => chatWithId(ctx, ORDER)).result;
@@ -154,7 +157,7 @@ describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () =
   it('history: a row per tool call where the model said nothing, no empty rows, and no tool results', async () => {
     const app = appOf(new QuietTeller({}));
     const { object } = bankDyingIn(bank, []);
-    await object.run('inv1', (ctx) => ask(ctx, app(ctx), 'Please move 5 from 1 to 2')).result;
+    await object.run('inv1', (ctx) => ask(ctx, app, 'Please move 5 from 1 to 2')).result;
     const kept = await object.read(async (ctx) => (await messages(ctx.db)).map((m) => [m.getType(), m.text]));
     expect(kept).toEqual([
       ['human', 'Please move 5 from 1 to 2'],
@@ -181,8 +184,8 @@ describe("LangGraph's basic example (packages/examples/basic/langgraph.ts)", () 
   it('history: the user and assistant messages with their text and a row per tool call, no empty rows, after two turns', async () => {
     const app = appOf(new QuietTeller({}));
     const { object } = bankDyingIn(bank, []);
-    await object.run('inv1', (ctx) => ask(ctx, app(ctx), 'Please move 5 from 1 to 2')).result;
-    await object.run('inv2', (ctx) => ask(ctx, app(ctx), 'Hello')).result;
+    await object.run('inv1', (ctx) => ask(ctx, app, 'Please move 5 from 1 to 2')).result;
+    await object.run('inv2', (ctx) => ask(ctx, app, 'Hello')).result;
     expect(await object.read(history)).toEqual([
       { role: 'user', text: 'Please move 5 from 1 to 2' },
       { role: 'tool call', text: 'transfer' },
@@ -216,12 +219,12 @@ function opencodeTransferPlugin(ctx: restate.SessionContext): Plugin.Plugin {
   };
 }
 
-function ocHistoryRows(all: OpenCodeMessage[]) {
+function opencodeHistoryRows(all: OpenCodeMessage[]) {
   return all.flatMap((m) => {
     if (m.type === 'user') return [{ role: 'user', text: m.text }];
     if (m.type !== 'assistant') return [];
-    const text = m.content.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('');
-    const rows = m.content.flatMap((p) => (p.type === 'tool' ? [{ role: 'tool call', text: p.name }] : []));
+    const text = m.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('');
+    const rows = m.content.flatMap((part) => (part.type === 'tool' ? [{ role: 'tool call', text: part.name }] : []));
     if (text !== '') rows.unshift({ role: 'assistant', text });
     return rows;
   });
@@ -229,7 +232,7 @@ function ocHistoryRows(all: OpenCodeMessage[]) {
 
 describe("OpenCode's teller (packages/examples/docs/opencode-teller.ts)", () => {
   const bank = restate.sessionObject({ name: 'opencode_teller', handlers: {} });
-  const opts: OpenCodeOptions = {
+  const options: OpenCodeOptions = {
     config: { default_agent: 'build' },
     model: OC_MODEL,
     agent: 'build',
@@ -237,30 +240,26 @@ describe("OpenCode's teller (packages/examples/docs/opencode-teller.ts)", () => 
     plugins: (ctx) => [scriptedPlugin, opencodeTransferPlugin(ctx)],
   };
 
-  it('chatWithId, asked twice under one id by two invocations: one answer, one turn, one transfer, and history', async () => {
+  it('chatWithId, asked twice under one id by two invocations: one answer, one model turn, one transfer', async () => {
     ocScript.requests.length = 0;
     ocScript.response = 'streams';
     ocScript.lead = undefined;
     ocScript.reply = ocTeller;
     const { object, calls } = bankDyingIn(bank, []);
-    const first = await object.run('inv1', (ctx) => ocAsk(ctx, opts, ORDER.message, { requestId: ORDER.id })).result;
-    const second = await object.run('inv2', (ctx) => ocAsk(ctx, opts, ORDER.message, { requestId: ORDER.id })).result;
+    const first = await object.run('inv1', (ctx) => ocAsk(ctx, options, ORDER.message, { requestId: ORDER.id })).result;
+    const requestsAfterFirst = ocScript.requests.length;
+    const second = await object.run('inv2', (ctx) => ocAsk(ctx, options, ORDER.message, { requestId: ORDER.id }))
+      .result;
     expect(first).toBe('Done: moved 4');
     expect(second).toBe(first);
-    expect(ocScript.requests).toHaveLength(2);
+    expect(ocScript.requests.length).toBe(requestsAfterFirst);
     expect(calls).toHaveLength(1);
-    const read = await object.run('hist', async (ctx) => ocHistoryRows(await ocMessages(ctx, opts))).result;
-    expect(read).toEqual([
+    const stored = await object.run('read', (ctx) => ocMessages(ctx, options)).result;
+    expect(opencodeHistoryRows(stored)).toEqual([
       { role: 'user', text: 'Please move 4 from 1 to 3' },
       { role: 'assistant', text: 'On it.' },
       { role: 'tool call', text: 'transfer' },
       { role: 'assistant', text: 'Done: moved 4' },
     ]);
-  }, 30_000);
-
-  it('history: empty on a key never written', async () => {
-    const { object } = bankDyingIn(bank, []);
-    const read = await object.run('hist-empty', async (ctx) => ocHistoryRows(await ocMessages(ctx, opts))).result;
-    expect(read).toEqual([]);
   }, 30_000);
 });

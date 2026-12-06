@@ -4,19 +4,19 @@
 // attempt Restate ended with nothing keeping it alive, which it then runs
 // again; and nothing for an attempt that suspends, whether the handler waits
 // on a call or a signal outside any scope, in `ctx.suspendable` itself, or a
-// tool does, a pi tool through `withPi` or a LangGraph tool through
+// tool does, a pi tool or a LangGraph tool through
 // `ask`, nor for one the process ends, a cancelled one, a killed or
 // paused one, or one a scope keeps alive.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
-import { goAway, readSignal } from '@restatedev/sessions/internal';
+import { goAway } from '@restatedev/sessions/internal';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
-import { withPi } from '@restatedev/agents/pi';
+import { ask as piAsk } from '@restatedev/agents/pi';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import type { ChatResult } from '@langchain/core/outputs';
@@ -24,7 +24,7 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { ask as langgraphAsk, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { ask as langgraphAsk, sessionContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import {
   admin,
   attach,
@@ -94,17 +94,18 @@ function scripted() {
 }
 
 /** pi with the tool `wait`, which awaits the call the test answers in `ctx.suspendable`. */
-const pi = withPi({
-  models: scripted(),
+const piModels = scripted();
+const piOptions = (ctx: restate.SessionContext) => ({
+  models: piModels,
   agent: { model: { provider: 'logged', modelId: 'logged' } },
-  tools: (ctx) => [
+  tools: [
     defineTool({
       name: 'wait',
       description: 'Waits for an answer.',
       parameters: obj({}),
       replay: 'safe',
       execute: async (_args, { callId }) => {
-        const answer = await ctx.suspendable(() => wait(ctx, `${ctx.request.id}:${callId}`));
+        const answer = await ctx.suspendable(() => wait(ctx, `${ctx.key}:${callId}`));
         return { output: [{ type: 'text' as const, text: answer }] };
       },
     }),
@@ -132,23 +133,27 @@ class Scripted extends BaseChatModel {
 }
 
 /** LangGraph with the tool `wait`, which awaits the call the test answers in `ctx.suspendable`. */
-const langgraphApp = (ctx: restate.SessionContext) => {
-  const tools = [
-    tool(async (_args, { toolCall }) => ctx.suspendable(() => wait(ctx, `${ctx.key}:${toolCall!.id}`)), {
+const langgraphTools = [
+  tool(
+    async (_args, config) => {
+      const ctx = sessionContext(config);
+      return ctx.suspendable(() => wait(ctx, `${ctx.key}:${config.toolCall!.id}`));
+    },
+    {
       name: 'wait',
       description: 'Waits for an answer.',
       schema: z.object({}),
-    }),
-  ];
-  const model = new Scripted({});
-  return new StateGraph(MessagesAnnotation)
-    .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
-    .addNode('tools', new ToolNode(tools))
-    .addEdge('__start__', 'model')
-    .addConditionalEdges('model', toolsCondition)
-    .addEdge('tools', 'model')
-    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
-};
+    },
+  ),
+];
+const langgraphModel = new Scripted({}).bindTools(langgraphTools);
+const langgraphApp = new StateGraph(MessagesAnnotation)
+  .addNode('model', async ({ messages }) => ({ messages: [await langgraphModel.invoke(messages)] }))
+  .addNode('tools', new ToolNode(langgraphTools))
+  .addEdge('__start__', 'model')
+  .addConditionalEdges('model', toolsCondition)
+  .addEdge('tools', 'model')
+  .compile({ checkpointer: new SqlCheckpointSaver() });
 
 const logged = restate.sessionObject({
   name: 'Logged',
@@ -194,8 +199,8 @@ const logged = restate.sessionObject({
     },
     /** Reads a signal the test sends, with no scope open: suspends, then answers. */
     readsSignal: async (ctx: restate.SessionContext) => {
-      const value = await readSignal(ctx, 'go', 0);
-      return `${new TextDecoder().decode(value)} on attempt ${ctx.request.attempt}`;
+      const value = await ctx.invocation.signal<string>('go').readAt(0);
+      return `${value} on attempt ${ctx.request.attempt}`;
     },
     /** Waits on a gate the test holds on its first attempt, with no scope open; the process goes away meanwhile. */
     waitsForGoAway: async (ctx: restate.SessionContext) => {
@@ -214,9 +219,9 @@ const logged = restate.sessionObject({
       return `attempt ${ctx.request.attempt}`;
     },
     /** A pi turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
-    chat: async (ctx: restate.SessionContext, message: string) => pi(ctx, ({ ask }) => ask(message)),
+    chat: async (ctx: restate.SessionContext, message: string) => piAsk(ctx, piOptions(ctx), message),
     /** A LangGraph turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
-    graph: async (ctx: restate.SessionContext, message: string) => langgraphAsk(ctx, langgraphApp(ctx), message),
+    graph: async (ctx: restate.SessionContext, message: string) => langgraphAsk(ctx, langgraphApp, message),
   },
 });
 
@@ -337,7 +342,7 @@ describe.skipIf(skip)('what the package logs of an attempt, against a Restate se
     const id = await send('Logged/g1/readsSignal');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
     await signal(id, 'go', 'went');
-    expect(await attach(id)).toMatchObject({ status: 200, body: '"went" on attempt 2' });
+    expect(await attach(id)).toMatchObject({ status: 200, body: 'went on attempt 2' });
     expect(await outcomes(id)).toEqual(['suspended', 'returned']);
     expect(linesOf(id)).toEqual([]);
   });

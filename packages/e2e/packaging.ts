@@ -3,7 +3,7 @@
 // JavaScript), checked (publint, and Are the Types Wrong?), then installed
 // with npm into a new project with pi's harness. Every tarball carries the
 // licence. A database opens through the addon, a handler runs attempt by
-// attempt as docs/sessions/testing.md shows, `withPi` with a pi tool
+// attempt as docs/sessions/testing.md shows, `@restatedev/agents/pi` with a pi tool
 // (`defineTool`, its parameters from pi-schema) loads and type-checks in a
 // session object, `@restatedev/agents/langgraph` fails naming the package it
 // lacks, and the install is weighed. LangGraph's packages, installed next as
@@ -103,15 +103,15 @@ writeFileSync(
 run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: app });
 
 // A database opens through the addon, and the pi integration loads in a
-// session object, from the package's JavaScript: `withPi` with a tool, as
-// docs/agents/pi.md configures it.
+// session object, from the package's JavaScript: `ask`, `messages`, `openStorage`
+// and `spans` with a tool, as docs/agents/pi.md configures it.
 writeFileSync(
   join(app, 'agent.ts'),
   `import * as restate from '@restatedev/sessions';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { keptModels, openSqlKvStorage, withPi } from '@restatedev/agents/pi';
+import { ask, messages, openStorage, spans, SqlDatabase } from '@restatedev/agents/pi';
 import { open } from '@restatedev/sessions/internal';
 
 const values = new Map<string, Uint8Array>();
@@ -126,38 +126,38 @@ await db.execute('INSERT INTO t VALUES (42)');
 console.log(\`the addon runs SQL: \${JSON.stringify(await db.values('SELECT n FROM t'))}\`);
 await db.save();
 
-// A tool that reaches its invocation's ctx, and the factory that hands it to each invocation.
+// A tool that reaches its invocation's ctx.
 const double = (ctx: restate.SessionContext) =>
   defineTool({
     name: 'double',
     description: 'Doubles a number.',
     parameters: obj({ n: int() }),
     replay: 'safe',
-    execute: async ({ n }, { callId }) => ({ output: [{ type: 'text', text: \`\${2 * n} (\${ctx.request.id}:\${callId})\` }] }),
+    execute: async ({ n }, { callId }) => ({ output: [{ type: 'text', text: \`\${2 * n} (\${ctx.key}:\${callId})\` }] }),
   });
-const pi = withPi({
+const pi = (ctx: restate.SessionContext) => ({
   models: createModels(),
   agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
-  tools: (ctx) => [double(ctx)],
+  tools: [double(ctx)],
 });
 
-// pi's storage in the key's database, as a handler opens it, and a turn and the history through the factory.
+// pi's storage in the key's database, and a turn and the history through ask/messages.
 export const agent = restate.sessionObject({
   name: 'agent',
   handlers: {
-    storage: async (ctx, message: string) => \`\${typeof (await openSqlKvStorage(ctx.db))}: \${message}\`,
-    chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
-    history: (ctx) => pi(ctx, async ({ messages }) => (await messages()).map((m) => m.role)),
+    storage: async (ctx, message: string) => \`\${typeof (await openStorage(ctx.db))}: \${message}\`,
+    chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
+    history: async (ctx) => (await messages(ctx, pi(ctx))).map((m) => m.role),
   },
 });
-const loaded = Object.keys(agent).length > 0 && typeof keptModels === 'function' && typeof pi === 'function';
-console.log(loaded ? '@restatedev/agents/pi runs' : 'no pi integration');
+const loaded = [ask, messages, openStorage, spans, SqlDatabase].every((f) => typeof f === 'function');
+console.log(loaded && Object.keys(agent).length > 0 ? '@restatedev/agents/pi runs' : 'no pi integration');
 
 // Types, not run: the storage takes a session's database, and \`tools\` gives pi tools.
 // @ts-expect-error
-export const wrong = () => openSqlKvStorage(42);
+export const wrong = () => openStorage(42);
 // @ts-expect-error
-export const notTools = () => withPi({ models: createModels(), tools: () => [42] });
+export const notTools = (ctx: restate.SessionContext) => ask(ctx, { models: createModels(), tools: [42] }, 'hi');
 `,
 );
 run(process.execPath, ['agent.ts'], { cwd: app });
@@ -278,41 +278,44 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { ask, messages, spans, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { ask, messages, runConfig, sessionContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 
-// A tool that reaches its invocation's ctx, built with the app for each invocation.
-const double = (ctx: restate.SessionContext) =>
-  tool(async ({ n }, { toolCall }) => \`\${2 * n} (\${ctx.key}:\${toolCall?.id})\`, {
+// A tool and a graph compiled once at module scope; each invocation passes its ctx through ask() or runConfig().
+const double = tool(
+  async ({ n }, config) => {
+    const ctx = sessionContext(config);
+    return \`\${2 * n} (\${ctx.key}:\${config.toolCall?.id})\`;
+  },
+  {
     name: 'double',
     description: 'Doubles a number.',
     schema: z.object({ n: z.number() }),
-  });
-const appOf = (ctx: restate.SessionContext) => {
-  const tools = [double(ctx)];
-  return new StateGraph(MessagesAnnotation)
-    .addNode('model', async () => ({ messages: [] }))
-    .addNode('tools', new ToolNode(tools))
-    .addEdge('__start__', 'model')
-    .addConditionalEdges('model', toolsCondition)
-    .addEdge('tools', 'model')
-    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
-};
+  },
+);
+const app = new StateGraph(MessagesAnnotation)
+  .addNode('model', async () => ({ messages: [] }))
+  .addNode('tools', new ToolNode([double]))
+  .addEdge('__start__', 'model')
+  .addConditionalEdges('model', toolsCondition)
+  .addEdge('tools', 'model')
+  .compile({ checkpointer: new SqlCheckpointSaver() });
 
 export const teller = restate.sessionObject({
   name: 'teller',
   handlers: {
-    chat: (ctx, message: string) => ask(ctx, appOf(ctx), message, { requestId: ctx.request.id }),
+    chat: (ctx, message: string) => ask(ctx, app, message, { requestId: ctx.request.id }),
+    custom: (ctx) => ctx.stoppable((signal) => app.invoke({ messages: [] }, runConfig(ctx, { signal }))),
   },
   views: {
     history: async (ctx) => (await messages(ctx.db)).map((m) => m.getType()),
   },
 });
-const loaded = [ask, messages, spans, SqlCheckpointSaver].every((f) => typeof f === 'function');
+const loaded = [ask, messages, runConfig, sessionContext, SqlCheckpointSaver].every((f) => typeof f === 'function');
 console.log(loaded && Object.keys(teller).length > 0 ? '@restatedev/agents/langgraph runs' : 'no LangGraph integration');
 
 // Types, not run: a view's context cannot be passed to \`ask\`.
 // @ts-expect-error
-export const noAsk = (ctx: restate.ViewContext) => ask(ctx, appOf(ctx as unknown as restate.SessionContext), 'Hello');
+export const noAsk = (ctx: restate.ViewContext) => ask(ctx, app, 'Hello');
 `,
 );
 run(process.execPath, ['langgraph.ts'], { cwd: app });
@@ -334,31 +337,48 @@ writeFileSync(
 run(bin('tsc'), ['-p', app]);
 console.log('@restatedev/agents/langgraph type-checks');
 
-// And OpenCode, with its optional peers installed from the workspace.
-const openCodePeers = ['@opencode/core', '@opencode/plugin', '@opencode/server', 'effect'];
-const openCodeVersions = openCodePeers.map((name) => {
-  const manifest = JSON.parse(readFileSync(join(root, 'packages/agents/package.json'), 'utf8')) as {
-    peerDependencies: Record<string, string>;
-  };
-  return `${name}@${manifest.peerDependencies[name]}`;
-});
-run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error', ...openCodeVersions], { cwd: app });
+// OpenCode's packages, at the exact peer versions this repository tests: OpenCode loads in a session object and type-checks.
+const opencode = ['@opencode/core', '@opencode/plugin', '@opencode/server', 'effect'];
+run(
+  'npm',
+  [
+    'install',
+    '--no-audit',
+    '--no-fund',
+    '--loglevel=error',
+    ...opencode.map((name) => `${name}@${agents.devDependencies[name]}`),
+  ],
+  { cwd: app },
+);
 writeFileSync(
   join(app, 'opencode.ts'),
-  `import type { Plugin } from '@opencode/plugin';
-import * as restate from '@restatedev/sessions';
+  `import * as restate from '@restatedev/sessions';
+import type { Plugin } from '@opencode/plugin';
+import { z } from 'zod';
 import { ask, messages, type OpenCodeOptions } from '@restatedev/agents/opencode';
 
-const plugin = (_ctx: restate.SessionContext): Plugin.Plugin => ({
-  id: 'pkg.test',
-  setup: async () => undefined,
+const double = (ctx: restate.SessionContext): Plugin.Plugin => ({
+  id: 'packaging.double',
+  async setup(plugin) {
+    const reg = await plugin.tool.transform((editor) => {
+      for (const { id } of editor.list()) editor.remove(id);
+      editor.add({
+        name: 'double',
+        description: 'Doubles a number.',
+        input: z.object({ n: z.number() }),
+        options: { codemode: false },
+        execute: async ({ n }) => ({ content: \`\${2 * n} (\${ctx.request.id})\` }),
+      });
+    });
+    return () => reg.dispose();
+  },
 });
 
 const options: OpenCodeOptions = {
   config: { default_agent: 'build' },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
-  plugins: (ctx) => [plugin(ctx)],
+  plugins: (ctx) => [double(ctx)],
 };
 
 export const teller = restate.sessionObject({

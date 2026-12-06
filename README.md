@@ -107,23 +107,20 @@ The same invocation as a waterfall, showing the backoff between attempts:
 
 ## pi on a session object
 
-Install `@restatedev/agents` with `@restatedev/sessions` and pi's packages ([`withPi`](docs/agents/pi.md#install)):
+Install `@restatedev/agents` with `@restatedev/sessions` and pi's packages ([pi](docs/agents/pi.md#install)):
 
 ```sh
 npm install @restatedev/agents @restatedev/sessions @earendil-works/pi-durable@~1.8.0 @earendil-works/pi-ai@~1.8.0 @earendil-works/chord@~1.8.0
 ```
 
-Configure `withPi` from `@restatedev/agents/pi` once with pi's models, agent, and tools, then call it from your handler
-to run a pi turn per invocation ([`basic/pi.ts`](packages/examples/basic/pi.ts)):
+Pass pi's models, agent, and tools to `ask` and `messages` from `@restatedev/agents/pi` to run a pi turn per invocation
+and read its history ([`basic/pi.ts`](packages/examples/basic/pi.ts)):
 
 ```ts
-const pi = withPi({
-  models,
-  agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
-  tools: (ctx) => [transfer(ctx)],
-});
+const model = { provider: 'openai', modelId: 'gpt-6-sol' };
+const pi = (ctx: restate.SessionContext) => ({ models, agent: { model }, tools: [transfer(ctx)] });
 
-chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
+chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
 ```
 
 In Restate's UI, each model request and tool call of a turn is a span of its own, beside pi's commits. Here a turn of
@@ -141,22 +138,22 @@ Install `@restatedev/agents` with `@restatedev/sessions` and LangGraph's package
 npm install @restatedev/agents @restatedev/sessions @langchain/langgraph@^1.7.3 @langchain/langgraph-checkpoint@^1.2.2 @langchain/core@^1.4.0
 ```
 
-Compile your graph with `SqlCheckpointSaver` from `@restatedev/agents/langgraph` over `ctx.db`, run turns with `ask`,
-and read the thread in a view with `messages` ([`basic/langgraph.ts`](packages/examples/basic/langgraph.ts)):
+Compile your graph once with `SqlCheckpointSaver` from `@restatedev/agents/langgraph`, run turns with `ask` (tools read
+`ctx` via `sessionContext(config)`), and read the thread in a view with `messages`
+([`basic/langgraph.ts`](packages/examples/basic/langgraph.ts)):
 
 ```ts
-const app = (ctx: restate.SessionContext) => {
-  const tools = [transfer(ctx)];
-  return new StateGraph(MessagesAnnotation)
-    .addNode('model', async ({ messages: thread }) => ({ messages: [await model.bindTools(tools).invoke(thread)] }))
-    .addNode('tools', new ToolNode(tools))
-    .addEdge('__start__', 'model')
-    .addConditionalEdges('model', toolsCondition)
-    .addEdge('tools', 'model')
-    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
-};
+const tools = [transfer];
+const modelWithTools = model.bindTools(tools);
+const app = new StateGraph(MessagesAnnotation)
+  .addNode('model', async ({ messages: thread }) => ({ messages: [await modelWithTools.invoke(thread)] }))
+  .addNode('tools', new ToolNode(tools))
+  .addEdge('__start__', 'model')
+  .addConditionalEdges('model', toolsCondition)
+  .addEdge('tools', 'model')
+  .compile({ checkpointer: new SqlCheckpointSaver() });
 
-chat: (ctx, message: string) => ask(ctx, app(ctx), message),
+chat: (ctx, message: string) => ask(ctx, app, message),
 history: async (ctx) =>
   (await messages(ctx.db)).flatMap((m) => {
     if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
@@ -224,7 +221,7 @@ discovery turned off, and records each model step and tool call as a span in Res
   [calls and sends](docs/sessions/calls-and-sends.md), [long work](docs/sessions/long-work.md),
   [cancellation](docs/sessions/cancellation.md), [views](docs/sessions/views.md),
   [operations](docs/sessions/operations.md), [testing](docs/sessions/testing.md).
-- Agents: [overview](docs/agents/README.md), [`withPi`](docs/agents/pi.md),
+- Agents: [overview](docs/agents/README.md), [pi](docs/agents/pi.md),
   [LangGraph](docs/agents/langgraph.md), [OpenCode](docs/agents/opencode.md), [turns](docs/agents/turns.md),
   [tools](docs/agents/tools.md), [limits](docs/agents/limits.md).
 - [The specification](docs/semantics.md): every rule for handlers, views, and turns, with the tests that cover them.

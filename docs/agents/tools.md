@@ -9,14 +9,12 @@ tool is shown in pi, LangGraph and OpenCode, and a table says where they differ.
 ## Calling another service
 
 A retried attempt runs from its first line, so a tool call can run again.
-Give the call an idempotency key built from the tool call's id, which tells
-two calls apart, and from something every run of that call shares. In pi
-that is `ctx.request.id`, the same on every attempt. In LangGraph it is the
-session's key, `ctx.key`: LangGraph resumes a run another invocation left (an
-`ask` under the same request id, in a new invocation), so the invocation id
-can differ between the runs of one call while its call id does not; pi aborts
-such a run instead of resuming it (T-16), so its key keeps the invocation id. A call made again with the same key reaches the
-same invocation and gets its result
+Give the call an idempotency key built from the session's key (`ctx.key`) and
+the tool call's id (`${ctx.key}:${callId}` in pi, `${ctx.key}:${toolCall.id}`
+in LangGraph), never the invocation id: in both frameworks, a run left by a
+killed invocation can be resumed in a later invocation, where the invocation id
+differs while the session's key and the call id stay the same. A call made
+again with the same key reaches the same invocation and gets its result
 ([calls and sends](../sessions/calls-and-sends.md#on-a-retry)), but for a
 workflow's `run` ([below](#waiting-for-a-person)).
 
@@ -61,33 +59,34 @@ const transfer = (ctx: restate.SessionContext) =>
     // A call a crash cut off runs again under the same call id.
     replay: 'safe',
     execute: async (move, { callId }) => {
-      const idempotencyKey = `${ctx.request.id}:${callId}`;
+      // The session's key and the call id: the same in every invocation that runs or resumes this call.
+      const idempotencyKey = `${ctx.key}:${callId}`;
       const moved = await ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
       return { output: [{ type: 'text', text: moved }] };
     },
   });
 ```
 
-LangGraph: the call id is `toolCall.id`; a retry runs the tool call again
-under that id.
+LangGraph: the call id is `config.toolCall.id`, and `sessionContext(config)`
+reads the invocation's `ctx`; a retry runs the tool call again under that id.
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#tool -->
 
 ```ts
-const transfer = (ctx: restate.SessionContext) =>
-  tool(
-    async (move, { toolCall }) => {
-      if (!toolCall?.id) throw new Error('a tool call without an id');
-      // The session's key and the call id: the same in every invocation that runs or resumes this call.
-      const idempotencyKey = `${ctx.key}:${toolCall.id}`;
-      return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
-    },
-    {
-      name: 'transfer',
-      description: 'Move an amount of money from one account to another.',
-      schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
-    },
-  );
+const transfer = tool(
+  async (move, config) => {
+    const ctx = sessionContext(config);
+    if (!config.toolCall?.id) throw new Error('a tool call without an id');
+    // The session's key and the call id: the same in every invocation that runs or resumes this call.
+    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
+    return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+  },
+  {
+    name: 'transfer',
+    description: 'Move an amount of money from one account to another.',
+    schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
+  },
+);
 ```
 
 OpenCode: after a crash or suspension, OpenCode marks a cut-off tool call as
@@ -129,10 +128,14 @@ model sends needs an idempotency check of its own at the callee.
 
 ## Long work
 
-A tool that works for minutes needs nothing written: every tool runs inside a
-stoppable scope the integration opens, which keeps the attempt alive
+A tool that works for minutes needs nothing written: in pi, LangGraph and OpenCode,
+`ask` runs the whole turn inside one `ctx.stoppable` scope, which keeps the
+attempt alive
 ([long work](../sessions/long-work.md#what-keeps-an-attempt-alive)). Hand the
-framework's signal to the work, so a cancellation stops it:
+framework's signal to the work, so a cancellation stops it. If a tool's own
+long work may run at the same time as a sibling tool waiting in
+`ctx.suspendable`, wrap the long work in `ctx.working` so the paused turn scope
+does not stop keeping it alive.
 
 The model picks the URL, so these tools fetch only from the hosts they name
 (`HOSTS`, beside them in the file).
@@ -200,39 +203,31 @@ const openCodeReadPage: Plugin.Plugin = {
 };
 ```
 
-In LangGraph and OpenCode the whole run executes inside `ask`'s `ctx.stoppable` scope, so
-both tools and framework work are kept alive. If a tool's own long work may run at
-the same time as a sibling tool waiting in `ctx.suspendable`, wrap the long
-work in `ctx.working` so the paused run scope does not stop keeping it alive.
-
 ## Waiting on another service
 
 A tool whose call to another service takes long holds the process while it
 waits, kept alive. Await the call in `ctx.suspendable` instead, as the
-`transfer` tool above does: if nothing else keeps the attempt
-alive (no other scope open, no database call waiting), the invocation suspends
-on the call, holding no process
-([long work](../sessions/long-work.md#what-suspends)). When the call answers:
+`transfer` tool above does: if nothing else keeps the attempt alive (no other
+scope open, no database call waiting), the invocation suspends on the call,
+holding no process ([long work](../sessions/long-work.md#what-suspends)). When
+the call answers:
 
 - the next attempt resumes the turn and runs the tool call again under the
   same call id; the keyed call gets the callee's result;
 - the model is not asked again for the reply that called the tool;
 - what the tool did before its `ctx.suspendable` is done again.
 
-In LangGraph, `ask` wraps the run in one `ctx.stoppable` scope, so
-`ctx.suspendable` pauses that scope from any tool or node. Because the run has
-one scope, another tool running beside a suspending tool is not kept alive in
-its own work unless it wraps that work in `ctx.working`.
+Because `ask` wraps the whole turn in one `ctx.stoppable` scope in all three
+frameworks, `ctx.suspendable` pauses that scope, and another tool running
+beside a suspending tool is not kept alive in its own work unless it wraps that
+work in `ctx.working`.
 
-In OpenCode, `ask` also runs the turn in one `ctx.stoppable` scope, so a tool
-that awaits a call in `ctx.suspendable` lets the invocation suspend. When the
-call answers, however, OpenCode's `SessionRestart` marks the cut-off tool call
-as interrupted, adds a synthetic restart notice, and asks the model again; the
-model calls the tool again and gets the callee's result through its idempotency
-key. Each suspension therefore costs one extra model request and a restart
-notice in the history (and concurrent sibling work needs `ctx.working`). Await
-the call directly (as `opencode-teller.ts` does) to hold the process instead,
-or suspend at that cost.
+In OpenCode, when a suspended call answers, `SessionRestart` marks the cut-off
+tool call as interrupted, adds a synthetic restart notice, and asks the model
+again; the model calls the tool again and gets the callee's result through its
+idempotency key. Each suspension therefore costs one extra model request and a
+restart notice in the history. Await the call directly (as `opencode-teller.ts`
+does) to hold the process instead, or suspend at that cost.
 
 A cancellation of a suspended invocation ends the turn, but the call it was
 suspended on is not cancelled and runs to its end ([limits](limits.md)).
@@ -276,8 +271,8 @@ export const requestApproval = (ctx: restate.SessionContext) =>
     parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
     replay: 'safe',
     execute: async (request, { callId }) => {
-      // One approval per tool call: the same key on every attempt, as the workflow's key and the call's.
-      const key = `${ctx.request.id}:${callId}`;
+      // One approval per tool call: the same key in every invocation that runs or resumes this call.
+      const key = `${ctx.key}:${callId}`;
       const decision = await ctx.suspendable(() => ctx.rpc(approvals, key, { idempotencyKey: key }).decision(request));
       return { output: [{ type: 'text', text: decision }] };
     },
@@ -326,12 +321,12 @@ model, ends the tool's span with the error, and continues the run.
 |                           | pi                                                                       | LangGraph                                                         | OpenCode                                                                                           |
 | ------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | The call id               | `callId` of the second argument                                          | `toolCall.id` of the second argument                              | new id on resume; key by invocation, tool name and explicit effect fields                          |
-| The tool's `ctx`          | `tools: (ctx) => [...]`                                                  | passed when building the graph per invocation                     | `plugins: (ctx) => [...]`                                                                          |
-| Kept alive                | each tool call                                                           | the whole run (`ask`'s `ctx.stoppable`)                           | the whole run (`ask`'s `ctx.stoppable`)                                                            |
-| `ctx.suspendable`         | suspends; sibling tools keep their own scopes                            | pauses the run's scope; put concurrent long work in `ctx.working` | suspends at the cost of one extra model request + restart notice; sibling work needs `ctx.working` |
+| The tool's `ctx`          | built per invocation and passed in `options.tools`                       | `sessionContext(config)` from the second argument                 | `plugins: (ctx) => [...]`                                                                          |
+| Kept alive                | the whole turn (`ask`'s `ctx.stoppable`)                                 | the whole run (`ask`'s `ctx.stoppable`)                           | the whole run (`ask`'s `ctx.stoppable`)                                                            |
+| `ctx.suspendable`         | pauses the turn's scope; put concurrent long work in `ctx.working`       | pauses the run's scope; put concurrent long work in `ctx.working` | suspends at the cost of one extra model request + restart notice; sibling work needs `ctx.working` |
 | A call cut off by a crash | runs again, same id (`replay: 'safe'`); otherwise answered "interrupted" | runs again, same id, unless its result was stored                 | marked interrupted; model asked again with restart notice                                          |
 | A tool that throws        | an error result the model sees, a `TerminalError` included               | `ToolNode`'s error message the model sees                         | an error result the model sees                                                                     |
-| Its span                  | `tool <name>`, what the tool does nested under it                        | `tool <name>`, what the tool does beside it                       | `tool <name>`, what the tool does beside it                                                        |
+| Its span                  | `tool <name>`, what the tool does beside it                              | `tool <name>`, what the tool does beside it                       | `tool <name>`, what the tool does beside it                                                        |
 
 ## Exactly
 
@@ -339,10 +334,9 @@ model, ends the tool's span with the error, and continues the run.
   alive and when it suspends.
 - [C-4, C-5, C-6, C-7, C-12 to C-14](../semantics.md#4-cancellation-of-a-turn): a tool
   cancelled.
-- [T-14, T-17](../semantics.md#pi), [T-23](../semantics.md#langgraph), [T-41, T-48](../semantics.md#opencode): a tool
+- [T-14](../semantics.md#pi), [T-23](../semantics.md#langgraph), [T-41, T-48](../semantics.md#opencode): a tool
   call cut off by a crash.
 - [T-39, T-40, T-47](../semantics.md#3-turn): a tool call's span.
-- [A-47](../semantics.md#pi-earendil-workspi-durable-read-at-180-peerdependencies-allows-180): a tool that throws.
 - [A-32](../semantics.md#authors-and-model-providers): the idempotency key is
   the author's.
 - [A-9](../semantics.md#restate): a workflow's `run` cannot be called again

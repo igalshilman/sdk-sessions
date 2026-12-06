@@ -293,9 +293,9 @@ Observed under `strace` on Linux, OpenCode 2.4.5's runtime still performs these 
 
 ## Exactly
 
-- [T-1 to T-9](../semantics.md#the-factory): turn and history rules.
+- [T-2, T-3, T-6 to T-9](../semantics.md#turns): turn and history rules.
 - [T-41 to T-48](../semantics.md#opencode): OpenCode turns, restarts, errors, history, spans, and machine isolation.
 - [C-6, C-12 to C-14](../semantics.md#4-cancellation-of-a-turn): cancellation.
 - [U-9, U-10](../semantics.md#5-suspension-in-a-turn): suspension.
-- [A-50 to A-53](../semantics.md#opencode-opencodecore-245-opencodeplugin-245-opencodeserver-245-effect-410):
+- [A-53 to A-56](../semantics.md#opencode-opencodecore-245-opencodeplugin-245-opencodeserver-245-effect-410):
   OpenCode assumptions.

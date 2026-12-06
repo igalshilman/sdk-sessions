@@ -31,9 +31,10 @@ flowchart LR
   others. Only handlers write.
 - A **view** runs beside the handlers, whenever it is called, and only reads. It reads the database as committed when
   its invocation started.
-- A handler's context has `key`, `request`, `db`, `rpc`, `send`, `cancel`, `working`, `stoppable` and `suspendable`. A
-  view's has `key`, `request`, a read-only `db`, `rpc` and `cancel`.
-- Neither has Restate's key/value state, `run`, `sleep` or awakeables. Journaled work goes in a regular Restate service
+- A handler's context has `key`, `request`, `db`, `rpc`, `send`, `cancel`, `working`, `stoppable`, `suspendable` and
+  `invocation` (its invocation's own storage and signals: [signals](sessions/signals.md)). A view's has `key`,
+  `request`, a read-only `db`, `rpc` and `cancel`.
+- Neither has the object's key/value state, `run`, `sleep` or awakeables. Journaled work goes in a regular Restate service
   or object, which a handler calls.
 
 ## Invocation and attempt

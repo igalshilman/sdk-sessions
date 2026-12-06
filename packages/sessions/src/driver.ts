@@ -44,7 +44,6 @@ import {
   type VmFailure,
   type VmInput,
   type VmNotification,
-  type VmScope,
 } from './vm.ts';
 
 /** Restate's inactivity timeout when neither the handler nor its object sets one: the server's default. */
@@ -142,8 +141,8 @@ interface Call {
 
 /**
  * `spared` marks a wait a cancellation does not reject: a call's invocation
- * id, which cancelling the call needs, and the session's own waits (an
- * invocation-state read, a flush).
+ * id, which cancelling the call needs, the session's own waits (an
+ * invocation-state read), and a signal send.
  */
 interface Waiting {
   resolve: (value: unknown) => void;
@@ -617,46 +616,47 @@ export class AttemptDriver {
   // finds, and which ends with it. Bytes only. Its reads are the session's
   // own waits: a cancellation neither refuses nor rejects them.
 
-  stateGet(scope: VmScope, key: string): Promise<Uint8Array | null> {
+  /** `null` for a key with no value. */
+  stateGet(key: string): Promise<Uint8Array | null> {
     return quiet(
-      this.ask((vm) => vm.getState(scope, key, this.optionsOf(key))).then((value) =>
+      this.ask((vm) => vm.getState('invocation', key, this.optionsOf(key))).then((value) =>
         value === undefined ? null : (value as Uint8Array),
       ),
     );
   }
 
-  stateKeys(scope: VmScope): Promise<string[]> {
-    return quiet(this.ask((vm) => vm.getStateKeys(scope, this.optionsOf())).then((keys) => keys as string[]));
+  stateSet(key: string, value: Uint8Array): void {
+    this.act((vm) => vm.setState('invocation', key, value, false, this.optionsOf(key)));
   }
 
-  stateSet(scope: VmScope, key: string, value: Uint8Array): void {
-    this.act((vm) => vm.setState(scope, key, value, false, this.optionsOf(key)));
+  stateClear(key: string): void {
+    this.act((vm) => vm.clearState('invocation', key, false, this.optionsOf(key)));
   }
 
-  stateClear(scope: VmScope, key: string): void {
-    this.act((vm) => vm.clearState(scope, key, false, this.optionsOf(key)));
-  }
-
-  stateClearAll(scope: VmScope): void {
-    this.act((vm) => vm.clearAllState(scope, false, this.optionsOf()));
+  stateKeys(): Promise<string[]> {
+    return quiet(this.ask((vm) => vm.getStateKeys('invocation', this.optionsOf())).then((keys) => keys as string[]));
   }
 
   // --- Signals: addressed to an invocation, by name
 
   /**
    * The signal `index` (from 0) of `name` this invocation received: its
-   * payload, `null` if it carries nothing, or a TerminalError if a failure.
+   * payload, no bytes if it carries nothing, or a TerminalError if a failure.
    */
-  signalRead(name: string, index: number): Promise<Uint8Array | null> {
+  signalRead(name: string, index: number): Promise<Uint8Array> {
     return quiet(
-      this.issue((vm) => vm.signalRead(name, index, this.optionsOf(`${name}#${index}`))).then((value) =>
-        value === undefined ? null : (value as Uint8Array),
+      this.issue((vm) => vm.signalRead(name, index, this.optionsOf(`${name}#${index}`))).then(
+        (value) => (value as Uint8Array | undefined) ?? new Uint8Array(),
       ),
     );
   }
 
-  /** A signal `name` to invocation `invocationId`, with `value`, a failure, or nothing. */
-  signalSend(invocationId: string, name: string, value?: Uint8Array | restate.TerminalError): void {
+  /**
+   * A signal `name` to invocation `invocationId`, with `value` or a failure:
+   * resolves once Restate applied it. A send, which a cancellation neither
+   * refuses nor rejects: an applied send cannot be taken back.
+   */
+  signalSend(invocationId: string, name: string, value: Uint8Array | restate.TerminalError): Promise<void> {
     const failure =
       value instanceof restate.TerminalError
         ? {
@@ -666,12 +666,9 @@ export class AttemptDriver {
           }
         : null;
     const bytes = value instanceof Uint8Array ? value : null;
-    this.act((vm) => vm.signalSend(invocationId, name, bytes, failure, false, this.optionsOf(name)));
-  }
-
-  /** Resolves once every action made before it is applied. A cancellation neither refuses nor rejects it. */
-  flushActions(): Promise<void> {
-    return quiet(this.ask((vm) => vm.flush(this.optionsOf())).then(() => undefined));
+    // Its result wanted, the VM returns a handle.
+    const send = (vm: Vm) => vm.signalSend(invocationId, name, bytes, failure, true, this.optionsOf(name)) as number;
+    return quiet(this.ask(send).then(() => undefined));
   }
 
   // --- Spans, shown in Restate's UI: the actions made inside one are nested

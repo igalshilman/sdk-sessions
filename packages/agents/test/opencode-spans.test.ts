@@ -155,7 +155,7 @@ describe('OpenCode spans in a turn', () => {
     });
   }, 30_000);
 
-  it('[T-47][A-52] ends a retried model request span with its bounded error and opens a new span for the retry', async () => {
+  it('[T-47][A-55] ends a retried model request span with its bounded error and opens a new span for the retry', async () => {
     const longDetail = `rate limit ${'x'.repeat(1_200)}`;
     let tries = 0;
     script.reply = () => {

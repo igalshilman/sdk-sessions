@@ -23,7 +23,7 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   the runtime as a container image, through testcontainers
   (`pnpm --filter e2e test:e2e`, about 40 s): attempts and their record
   (restart, suspension, a SIGTERM, a call answered to the next attempt,
-  signals, invocation state, spans and the commits under them, malformed ids,
+  signals, invocation storage, spans and the commits under them, malformed ids,
   a refused send, what the package logs), a saga's compensation,
   transactions under a cancellation, the spans of a pi turn and of a
   LangGraph turn, a pi tool that waits for a person's decision, the README's orders example run as a

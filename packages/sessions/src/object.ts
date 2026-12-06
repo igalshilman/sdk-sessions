@@ -12,7 +12,7 @@ import { type Rpc, rpcOf, type Send, sendOf } from './calls.ts';
 import type { DatabaseReader, Stoppable, Suspendable, Working } from './database.ts';
 import { ensureOf, ensuring, Schema, type Step } from './schema.ts';
 import { patchEndpoint } from './endpoint.ts';
-import type { AttemptDriver } from './driver.ts';
+import { type AttemptDriver, quiet } from './driver.ts';
 import type { AttemptHost } from './host.ts';
 import { Link } from './link.ts';
 import { type Database, Attempt, type ObjectConfig } from './session.ts';
@@ -129,6 +129,62 @@ export interface SessionContext {
    *   await ctx.span('save', () => ctx.db.transaction(async (tx) => { … }));
    */
   span<T>(name: string, fn: () => Promise<T>): Promise<T>;
+  /**
+   * What belongs to this invocation alone: its storage, and the signals it
+   * received; called with another invocation's id, a reference to send that
+   * invocation signals. Values and payloads are JSON, whatever the handler's
+   * `serde`. On an attempt not served by Restate (a test's), each call throws
+   * a `TerminalError`.
+   *
+   *   await ctx.invocation(invocationId).signal('approval').resolve(true);
+   */
+  readonly invocation: Invocation;
+}
+
+export interface Invocation {
+  /** Another invocation, by its id (`inv_…`), to send signals to. */
+  (invocationId: string): InvocationReference;
+  /**
+   * Every attempt of the invocation finds it, no other invocation does, and
+   * it ends with the invocation. `get` is `null` for a key never set or
+   * cleared; `keys` lists the keys that have a value.
+   */
+  readonly storage: {
+    get<T>(key: string): Promise<T | null>;
+    set(key: string, value: unknown): void;
+    clear(key: string): void;
+    keys(): Promise<string[]>;
+  };
+  /**
+   * The signals named `name` this invocation received, in arrival order,
+   * from 0, never consumed. Restate's admin API sends one:
+   * `POST /invocations/<id>/signals/<name>`.
+   */
+  signal<T = unknown>(name: string): SignalReceiver<T>;
+}
+
+interface SignalReceiver<T> {
+  /**
+   * The signal at `index`: its payload, or a rejection with the
+   * `TerminalError` it carries. A wait on Restate, as a `ctx.rpc` is. The
+   * receiver keeps no position: every call is a new read.
+   */
+  readAt(index: number): Promise<T>;
+}
+
+interface InvocationReference {
+  signal<T = unknown>(name: string): SignalReference<T>;
+}
+
+/**
+ * Each resolves once Restate applied the send: the signal is on its way to
+ * the invocation, which keeps it. An id that is not an invocation id rejects
+ * with a `TerminalError` (400), and nothing is sent.
+ */
+interface SignalReference<T> {
+  resolve(payload?: T): Promise<void>;
+  /** A string is the message of a `TerminalError` of code 500. */
+  reject(reason: string | restate.TerminalError): Promise<void>;
 }
 
 /**
@@ -297,11 +353,60 @@ export function contextOf(
     stoppable: (fn) => stop.stoppable(fn),
     suspendable: (fn) => stop.suspendable(fn),
     span: (name, fn) => (host.driver === undefined ? fn() : host.driver.inSpan(name, fn)),
+    invocation: invocationOf(host),
   };
   return Object.freeze(HOST.on(context, host));
 }
 
-/** The attempt behind a handler's or a view's context: for {@link openScope} and the protocol's additions below. */
+/** The VM's driver of the attempt over `host`. */
+function driverOf(host: AttemptHost): AttemptDriver {
+  if (host.driver === undefined) throw new restate.TerminalError('ctx.invocation needs an attempt served by Restate');
+  return host.driver;
+}
+
+// The driver is looked up on each call: a test's host has none. A read is quiet, as the driver's are: the
+// attempt's end rejects it, also when nothing awaits it.
+function invocationOf(host: AttemptHost): Invocation {
+  const { json } = restate.serde;
+  const own: Pick<Invocation, 'storage' | 'signal'> = {
+    storage: {
+      get: <T>(key: string) =>
+        quiet(
+          driverOf(host)
+            .stateGet(key)
+            .then((bytes) => (bytes === null ? null : (json.deserialize(bytes) as T))),
+        ),
+      set: (key, value) => driverOf(host).stateSet(key, json.serialize(value)),
+      clear: (key) => driverOf(host).stateClear(key),
+      keys: () => driverOf(host).stateKeys(),
+    },
+    signal: <T>(name: string) => ({
+      readAt: (index: number) =>
+        quiet(
+          driverOf(host)
+            .signalRead(name, index)
+            .then((bytes) => json.deserialize(bytes) as T),
+        ),
+    }),
+  };
+  return Object.assign((invocationId: string) => referenceTo(host, invocationId), own);
+}
+
+function referenceTo(host: AttemptHost, invocationId: string): InvocationReference {
+  return {
+    signal: (name) => ({
+      resolve: (payload) => driverOf(host).signalSend(invocationId, name, restate.serde.json.serialize(payload)),
+      reject: (reason) =>
+        driverOf(host).signalSend(
+          invocationId,
+          name,
+          typeof reason === 'string' ? new restate.TerminalError(reason) : reason,
+        ),
+    }),
+  };
+}
+
+/** The attempt behind a handler's or a view's context: for {@link openScope}. */
 const HOST = new Link<AttemptHost>('a session object’s context');
 
 /**
@@ -502,91 +607,4 @@ export function sessionObject<
   });
   OBJECT.on(made, { object, entries });
   return made;
-}
-
-// --- What the explicit recovery protocol adds, for libraries (provisional:
-// the user-facing shape is still to design). Each works from a handler's or a
-// view's context of an attempt on the VM, and throws a TerminalError from any
-// other. `readSignal` is a wait on Restate as a `ctx.rpc` is: an owed
-// cancellation fails it before it is made, and one that arrives while it waits
-// rejects it (see stop.ts). The invocation state's reads (`get`, `keys`) and
-// `flush` are the session's own waits: a cancellation neither refuses nor
-// rejects them.
-
-/** The VM's driver of the attempt whose context `ctx` is. */
-function driverOf(ctx: SessionContext | ViewContext, of: string): AttemptDriver {
-  const driver = HOST.of(ctx)?.driver;
-  if (driver === undefined) throw new restate.TerminalError(`${of} takes the context of an attempt served by Restate`);
-  return driver;
-}
-
-/**
- * The invocation's own state: every attempt of the invocation finds it, no
- * other invocation does, and it ends with the invocation. Bytes only. For
- * progress a handler must find again on its next attempt (what it already
- * did), apart from the object's database.
- */
-export interface InvocationState {
-  get(key: string): Promise<Uint8Array | null>;
-  set(key: string, value: Uint8Array): void;
-  clear(key: string): void;
-  clearAll(): void;
-  keys(): Promise<string[]>;
-}
-
-/** Throws a TerminalError if `ctx` is a view's: a view writes and sends nothing. */
-function refusedInView(ctx: SessionContext | ViewContext, of: string): void {
-  if (!('working' in ctx))
-    throw new restate.TerminalError(`${of} takes a handler's context: a view writes and sends nothing`);
-}
-
-/**
- * The invocation state of the invocation whose context `ctx` is: see
- * {@link InvocationState}. A view's reads it; its writes throw a TerminalError.
- */
-export function invocationState(ctx: SessionContext | ViewContext): InvocationState {
-  const view = !('working' in ctx);
-  const writes = (of: string) => {
-    if (view) refusedInView(ctx, `invocationState(ctx).${of}`);
-  };
-  const driver = driverOf(ctx, 'invocationState');
-  return {
-    get: (key) => driver.stateGet('invocation', key),
-    set: (key, value) => (writes('set'), driver.stateSet('invocation', key, value)),
-    clear: (key) => (writes('clear'), driver.stateClear('invocation', key)),
-    clearAll: () => (writes('clearAll'), driver.stateClearAll('invocation')),
-    keys: () => driver.stateKeys('invocation'),
-  };
-}
-
-/**
- * The `index`-th signal named `name` (from 0) the invocation of `ctx`
- * received: its payload, `null` if it carries nothing, or a TerminalError if
- * it carries a failure. It waits for it: an attempt shut down meanwhile
- * suspends, and the signal's arrival wakes the invocation. The caller keeps
- * the index. A signal is sent through Restate's admin API
- * (`POST /invocations/<id>/signals/<name>`) or {@link sendSignal}.
- */
-export function readSignal(ctx: SessionContext | ViewContext, name: string, index = 0): Promise<Uint8Array | null> {
-  return driverOf(ctx, 'readSignal').signalRead(name, index);
-}
-
-/**
- * Send the signal `name` to invocation `invocationId`, with `value`, a
- * failure, or nothing. An `invocationId` that is not an invocation id throws a
- * `TerminalError` (400): nothing is sent, and the handler may catch it.
- */
-export function sendSignal(
-  ctx: SessionContext | ViewContext,
-  invocationId: string,
-  name: string,
-  value?: Uint8Array | restate.TerminalError,
-): void {
-  refusedInView(ctx, 'sendSignal');
-  driverOf(ctx, 'sendSignal').signalSend(invocationId, name, value);
-}
-
-/** Resolves once every action the attempt of `ctx` made before it is applied by Restate. */
-export function flush(ctx: SessionContext | ViewContext): Promise<void> {
-  return driverOf(ctx, 'flush').flushActions();
 }

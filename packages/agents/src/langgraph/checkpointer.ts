@@ -15,7 +15,22 @@ import {
   type PendingWrite,
   type SerializerProtocol,
 } from '@langchain/langgraph-checkpoint';
-import type { Database, DatabaseReader, SqlValue } from '@restatedev/sessions';
+import type { Database, DatabaseReader, SessionContext, SqlValue } from '@restatedev/sessions';
+
+/** Key under `config.configurable` carrying the run's `SessionContext` (invisible to JSON/Object.entries/metadata). */
+export const CONTEXT = Symbol.for('@restatedev/agents/langgraph/context');
+
+const ctxOf = (config?: { configurable?: object }) =>
+  config?.configurable ? (config.configurable as { [CONTEXT]?: SessionContext })[CONTEXT] : undefined;
+
+/** Read the current invocation's `SessionContext` from a tool's or node's run config. */
+export function sessionContext(config?: { configurable?: object }): SessionContext {
+  const ctx = ctxOf(config);
+  if (!ctx) throw new Error('sessionContext: no session context in config; run through ask() or runConfig()');
+  return ctx;
+}
+
+const HAS_TABLES = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'langgraph_checkpoints'";
 
 const CREATE_CHECKPOINTS = `CREATE TABLE IF NOT EXISTS langgraph_checkpoints (
   thread_id TEXT NOT NULL, checkpoint_ns TEXT NOT NULL DEFAULT '', checkpoint_id TEXT NOT NULL,
@@ -28,22 +43,16 @@ const CREATE_WRITES = `CREATE TABLE IF NOT EXISTS langgraph_writes (
   channel TEXT NOT NULL, type TEXT, value BLOB,
   PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id, task_id, idx))`;
 
-const SELECT_TUPLE = `SELECT thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata,
-  (SELECT json_group_array(json_object('task_id', pw.task_id, 'channel', pw.channel, 'type', pw.type,
-    'value', CAST(pw.value AS TEXT), 'task_path', pw.task_path, 'idx', pw.idx))
-   FROM langgraph_writes AS pw
-   WHERE pw.thread_id = langgraph_checkpoints.thread_id
-     AND pw.checkpoint_ns = langgraph_checkpoints.checkpoint_ns
-     AND pw.checkpoint_id = langgraph_checkpoints.checkpoint_id) AS pending_writes
-FROM langgraph_checkpoints`;
+const SELECT_CHECKPOINT =
+  'SELECT thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata FROM langgraph_checkpoints';
 
-interface PendingWriteColumn {
+interface WriteRow {
   task_id: string;
+  task_path: string;
+  idx: number;
   channel: string;
   type: string | null;
-  value: string | null;
-  task_path: string | null;
-  idx: number | null;
+  value: Uint8Array | null;
 }
 
 interface CheckpointRow {
@@ -54,125 +63,137 @@ interface CheckpointRow {
   type: string | null;
   checkpoint: Uint8Array;
   metadata: Uint8Array;
-  pending_writes: string;
 }
 
+/** Zero-copy view so a Node Buffer from SQLite comes back from `loadsTyped('bytes', …)` as a plain `Uint8Array`. */
+const asBytes = (value: Uint8Array | null) =>
+  value ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : new Uint8Array();
+
 /** Sort pending writes in JS so order matches live execution regardless of SQL collation. */
-const sortWrites = (columns: PendingWriteColumn[]) =>
-  columns
-    .map((column) => ({ key: writesSortKey(column.task_path ?? '', column.task_id, column.idx ?? 0), column }))
+const sortWrites = (rows: WriteRow[]) =>
+  rows
+    .map((row) => ({ key: writesSortKey(row.task_path, row.task_id, row.idx), row }))
     .toSorted((a, b) => compareWritesSortKeys(a.key, b.key))
-    .map(({ column }) => column);
+    .map(({ row }) => row);
 
-/** LangGraph checkpointer backed by a session object's SQL database (`ctx.db`). */
+/** LangGraph checkpointer backed by the run's session database (or an explicit database for direct reads/deletes). */
 export class SqlCheckpointSaver extends BaseCheckpointSaver {
-  readonly #db: Database | DatabaseReader;
-  #ready: Promise<void> | undefined;
+  readonly #db: Database | DatabaseReader | undefined;
+  readonly #ready = new WeakMap<Database | DatabaseReader, Promise<void>>();
 
-  constructor(db: Database | DatabaseReader, serde?: SerializerProtocol) {
+  constructor(db?: Database | DatabaseReader, serde?: SerializerProtocol) {
     super(serde);
     this.#db = db;
   }
 
-  #writer(): Database {
-    if (!('transaction' in this.#db)) throw new Error("SqlCheckpointSaver: a view's database reads only");
-    return this.#db;
+  #dbOf(config?: RunnableConfig): Database | DatabaseReader {
+    const db = ctxOf(config)?.db ?? this.#db;
+    if (!db) throw new Error('SqlCheckpointSaver: no database in run config or constructor');
+    return db;
   }
 
-  async #tablesExist(): Promise<boolean> {
-    if (this.#ready) {
-      await this.#ready;
+  #writer(config?: RunnableConfig): Database {
+    const db = this.#dbOf(config);
+    if (!('transaction' in db)) throw new Error("SqlCheckpointSaver: a view's database reads only");
+    return db;
+  }
+
+  async #tablesExist(db: Database | DatabaseReader): Promise<boolean> {
+    const ready = this.#ready.get(db);
+    if (ready) {
+      await ready;
       return true;
     }
-    const row = await this.#db.get(
-      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'langgraph_checkpoints'",
-    );
-    if (row !== undefined) this.#ready = Promise.resolve();
+    const row = await db.get(HAS_TABLES);
+    if (row !== undefined) this.#ready.set(db, Promise.resolve());
     return row !== undefined;
   }
 
   async #createTables(db: Database): Promise<void> {
-    const row = await db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'langgraph_checkpoints'");
-    if (row !== undefined) return;
-    await db.transaction(async (tx) => {
-      await tx.execute(CREATE_CHECKPOINTS);
-      await tx.execute(CREATE_WRITES);
-    });
+    try {
+      if ((await db.get(HAS_TABLES)) !== undefined) return;
+      await db.transaction(async (tx) => {
+        await tx.execute(CREATE_CHECKPOINTS);
+        await tx.execute(CREATE_WRITES);
+      });
+    } catch (error) {
+      this.#ready.delete(db);
+      throw error;
+    }
   }
 
-  async #ensureTables(): Promise<Database> {
-    const db = this.#writer();
-    if (!this.#ready) {
-      const ready = this.#createTables(db);
-      this.#ready = ready;
-      ready.catch(() => {
-        if (this.#ready === ready) this.#ready = undefined;
-      });
+  async #ensureTables(config: RunnableConfig): Promise<Database> {
+    const db = this.#writer(config);
+    let ready = this.#ready.get(db);
+    if (!ready) {
+      ready = this.#createTables(db);
+      this.#ready.set(db, ready);
     }
-    await this.#ready;
+    await ready;
     return db;
   }
 
-  async #toTuple(row: CheckpointRow, givenConfig?: RunnableConfig): Promise<CheckpointTuple> {
-    const writes = sortWrites(JSON.parse(row.pending_writes) as PendingWriteColumn[]);
+  async #toTuple(
+    db: Database | DatabaseReader,
+    row: CheckpointRow,
+    givenConfig?: RunnableConfig,
+  ): Promise<CheckpointTuple> {
+    const writes = await db.query<WriteRow>(
+      `SELECT task_id, task_path, idx, channel, type, value FROM langgraph_writes
+       WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id = ?`,
+      [row.thread_id, row.checkpoint_ns, row.checkpoint_id],
+    );
     const pendingWrites = await Promise.all(
-      writes.map(async (w): Promise<CheckpointPendingWrite> => [
+      sortWrites(writes).map(async (w): Promise<CheckpointPendingWrite> => [
         w.task_id,
         w.channel,
-        await this.serde.loadsTyped(w.type ?? 'json', w.value ?? ''),
+        await this.serde.loadsTyped(w.type ?? 'json', asBytes(w.value)),
       ]),
     );
     const checkpoint = (await this.serde.loadsTyped(row.type ?? 'json', row.checkpoint)) as Checkpoint;
     if (checkpoint.v < 4 && row.parent_checkpoint_id !== null) {
-      const sendsRow = await this.#db.get<{ pending_sends: string }>(
-        `SELECT json_group_array(json_object('type', ps.type, 'value', CAST(ps.value AS TEXT))) AS pending_sends
-         FROM langgraph_writes AS ps
-         WHERE ps.thread_id = ? AND ps.checkpoint_id = ? AND ps.channel = '${TASKS}'
-         ORDER BY ps.idx`,
+      const sends = await db.query<{ type: string | null; value: Uint8Array | null }>(
+        `SELECT type, value FROM langgraph_writes
+         WHERE thread_id = ? AND checkpoint_id = ? AND channel = '${TASKS}'
+         ORDER BY task_id, idx`,
         [row.thread_id, row.parent_checkpoint_id],
       );
-      const sends = JSON.parse(sendsRow?.pending_sends ?? '[]') as { type: string; value: string }[];
       checkpoint.channel_values ??= {};
       checkpoint.channel_values[TASKS] = await Promise.all(
-        sends.map(({ type, value }) => this.serde.loadsTyped(type, value)),
+        sends.map(({ type, value }) => this.serde.loadsTyped(type ?? 'json', asBytes(value))),
       );
       const versions = Object.values(checkpoint.channel_versions);
       checkpoint.channel_versions[TASKS] =
         versions.length > 0 ? maxChannelVersion(...versions) : this.getNextVersion(undefined);
     }
+    const base = { thread_id: row.thread_id, checkpoint_ns: row.checkpoint_ns };
     return {
-      config: givenConfig ?? {
-        configurable: { thread_id: row.thread_id, checkpoint_ns: row.checkpoint_ns, checkpoint_id: row.checkpoint_id },
-      },
+      config: givenConfig ?? { configurable: { ...base, checkpoint_id: row.checkpoint_id } },
       checkpoint,
       metadata: (await this.serde.loadsTyped(row.type ?? 'json', row.metadata)) as CheckpointMetadata,
       parentConfig: row.parent_checkpoint_id
-        ? {
-            configurable: {
-              thread_id: row.thread_id,
-              checkpoint_ns: row.checkpoint_ns,
-              checkpoint_id: row.parent_checkpoint_id,
-            },
-          }
+        ? { configurable: { ...base, checkpoint_id: row.parent_checkpoint_id } }
         : undefined,
       pendingWrites,
     };
   }
 
   async getTuple(config: RunnableConfig): Promise<CheckpointTuple | undefined> {
-    if (!(await this.#tablesExist())) return undefined;
+    const db = this.#dbOf(config);
+    if (!(await this.#tablesExist(db))) return undefined;
     const { thread_id, checkpoint_ns = '', checkpoint_id } = config.configurable ?? {};
     const args: SqlValue[] = [thread_id as string, checkpoint_ns as string];
     if (checkpoint_id) args.push(checkpoint_id as string);
-    const row = await this.#db.get<CheckpointRow>(
-      `${SELECT_TUPLE} WHERE thread_id = ? AND checkpoint_ns = ? ${checkpoint_id ? 'AND checkpoint_id = ?' : 'ORDER BY checkpoint_id DESC LIMIT 1'}`,
+    const row = await db.get<CheckpointRow>(
+      `${SELECT_CHECKPOINT} WHERE thread_id = ? AND checkpoint_ns = ? ${checkpoint_id ? 'AND checkpoint_id = ?' : 'ORDER BY checkpoint_id DESC LIMIT 1'}`,
       args,
     );
-    return row === undefined ? undefined : this.#toTuple(row, checkpoint_id ? config : undefined);
+    return row === undefined ? undefined : this.#toTuple(db, row, checkpoint_id ? config : undefined);
   }
 
   async *list(config: RunnableConfig, options?: CheckpointListOptions): AsyncGenerator<CheckpointTuple> {
-    if (!(await this.#tablesExist())) return;
+    const db = this.#dbOf(config);
+    if (!(await this.#tablesExist(db))) return;
     const { limit, before, filter } = options ?? {};
     const { thread_id, checkpoint_ns, checkpoint_id } = config.configurable ?? {};
     const where: string[] = [];
@@ -198,20 +219,22 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
       where.push('jsonb(CAST(metadata AS TEXT))->? = ?');
       args.push(`$.${key}`, JSON.stringify(value));
     }
-    let sql = SELECT_TUPLE;
+    let sql = SELECT_CHECKPOINT;
     if (where.length > 0) sql += ` WHERE ${where.join(' AND ')}`;
     sql += ' ORDER BY checkpoint_id DESC';
     if (limit !== undefined) sql += ` LIMIT ${Number.parseInt(String(limit), 10)}`;
-    for (const row of await this.#db.query<CheckpointRow>(sql, args)) yield await this.#toTuple(row);
+    for (const row of await db.query<CheckpointRow>(sql, args)) yield await this.#toTuple(db, row);
   }
 
   async put(config: RunnableConfig, checkpoint: Checkpoint, metadata: CheckpointMetadata): Promise<RunnableConfig> {
     if (!config.configurable) throw new Error('Empty configuration supplied.');
-    const threadId = config.configurable.thread_id as string | undefined;
-    const checkpointNs = (config.configurable.checkpoint_ns as string | undefined) ?? '';
-    const parentId = (config.configurable.checkpoint_id as string | undefined) ?? null;
+    const {
+      thread_id: threadId,
+      checkpoint_ns: checkpointNs = '',
+      checkpoint_id: parentId = null,
+    } = config.configurable;
     if (!threadId) throw new Error('Missing "thread_id" field in passed "config.configurable".');
-    const db = await this.#ensureTables();
+    const db = await this.#ensureTables(config);
     const [[type1, serializedCheckpoint], [type2, serializedMetadata]] = await Promise.all([
       this.serde.dumpsTyped(copyCheckpoint(checkpoint)),
       this.serde.dumpsTyped(metadata),
@@ -221,27 +244,33 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
       `INSERT OR REPLACE INTO langgraph_checkpoints
        (thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [threadId, checkpointNs, checkpoint.id, parentId, type1, serializedCheckpoint, serializedMetadata],
+      [
+        threadId as string,
+        checkpointNs as string,
+        checkpoint.id,
+        parentId as string | null,
+        type1,
+        serializedCheckpoint,
+        serializedMetadata,
+      ],
     );
     return { configurable: { thread_id: threadId, checkpoint_ns: checkpointNs, checkpoint_id: checkpoint.id } };
   }
 
   async putWrites(config: RunnableConfig, writes: PendingWrite[], taskId: string, taskPath?: string): Promise<void> {
     if (!config.configurable) throw new Error('Empty configuration supplied.');
-    const threadId = config.configurable.thread_id as string | undefined;
-    const checkpointNs = (config.configurable.checkpoint_ns as string | undefined) ?? '';
-    const checkpointId = config.configurable.checkpoint_id as string | undefined;
+    const { thread_id: threadId, checkpoint_ns: checkpointNs = '', checkpoint_id: checkpointId } = config.configurable;
     if (!threadId) throw new Error('Missing thread_id field in config.configurable.');
     if (!checkpointId) throw new Error('Missing checkpoint_id field in config.configurable.');
-    const db = await this.#ensureTables();
+    const db = await this.#ensureTables(config);
     const conflict = writes.every(([channel]) => channel in WRITES_IDX_MAP) ? 'OR REPLACE' : 'OR IGNORE';
     const rows = await Promise.all(
       writes.map(async ([channel, value], idx): Promise<SqlValue[]> => {
         const [type, serialized] = await this.serde.dumpsTyped(value);
         return [
-          threadId,
-          checkpointNs,
-          checkpointId,
+          threadId as string,
+          checkpointNs as string,
+          checkpointId as string,
           taskId,
           taskPath ?? '',
           WRITES_IDX_MAP[channel] ?? idx,
@@ -265,7 +294,7 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
 
   async deleteThread(threadId: string): Promise<void> {
     const db = this.#writer();
-    if (!(await this.#tablesExist())) return;
+    if (!(await this.#tablesExist(db))) return;
     await db.transaction(async (tx) => {
       await tx.execute('DELETE FROM langgraph_checkpoints WHERE thread_id = ?', [threadId]);
       await tx.execute('DELETE FROM langgraph_writes WHERE thread_id = ?', [threadId]);

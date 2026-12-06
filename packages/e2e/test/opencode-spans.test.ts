@@ -177,7 +177,7 @@ describe.skipIf(skip)("the spans of an OpenCode turn in Restate's record, agains
     expect(late).toEqual([]);
   }, 30_000);
 
-  it('[T-47][T-42][A-52] a failing tool ends its span with the error; a 400 model error ends its span and fails terminally', async () => {
+  it('[T-47][T-42][A-55] a failing tool ends its span with the error; a 400 model error ends its span and fails terminally', async () => {
     const broken = await send('OpenCodeSpans/broken/chat', 'broken');
     expect(await attach(broken)).toMatchObject({ status: 200, body: 'answered after 1 tool results' });
     expect((await spansOf(broken)).shown.map((s) => [s.name, s.ended, s.failure])).toEqual([

@@ -19,6 +19,7 @@ them — pi, LangGraph or OpenCode (`@restatedev/agents`). Find the question you
 | [Retries](sessions/retries.md)                 | write a handler that is safe to run again from its first line                     |
 | [Calls and sends](sessions/calls-and-sends.md) | call other services, send messages, send with a transaction, use idempotency keys |
 | [Long work](sessions/long-work.md)             | keep an attempt alive through slow work, and let it suspend on a call             |
+| [Signals](sessions/signals.md)                 | wait for signals sent to an invocation, and keep its own state across attempts    |
 | [Cancellation](sessions/cancellation.md)       | know what a cancellation does to a handler, its calls and its database            |
 | [Views](sessions/views.md)                     | read a key's database while a handler writes it                                   |
 | [Operations](sessions/operations.md)           | serve, configure the cache and the object store, know the limits                  |
@@ -26,15 +27,15 @@ them — pi, LangGraph or OpenCode (`@restatedev/agents`). Find the question you
 
 ## Agent frameworks
 
-| Page                             | Read it to                                                                  |
-| -------------------------------- | --------------------------------------------------------------------------- |
-| [Overview](agents/README.md)     | see the layers a turn passes through, and choose the factory or the pieces  |
-| [pi](agents/pi.md)               | run pi with `withPi`                                                        |
-| [LangGraph](agents/langgraph.md) | run LangGraph with `SqlCheckpointSaver`, `ask`, `messages` and `spans`      |
-| [OpenCode](agents/opencode.md)   | run OpenCode with `ask` and `messages`                                      |
-| [Turns](agents/turns.md)         | know what a turn is, how it ends, and where the frameworks differ           |
-| [Tools](agents/tools.md)         | write a tool that survives a retry, does long work, or waits on a service   |
-| [Limits](agents/limits.md)       | know what the integrations do that you may not expect, and what to do today |
+| Page                             | Read it to                                                                     |
+| -------------------------------- | ------------------------------------------------------------------------------ |
+| [Overview](agents/README.md)     | see the layers a turn passes through                                           |
+| [pi](agents/pi.md)               | run pi with `openStorage`, `ask`, `messages` and `spans`                       |
+| [LangGraph](agents/langgraph.md) | run a compiled LangGraph graph with `SqlCheckpointSaver`, `ask` and `messages` |
+| [OpenCode](agents/opencode.md)   | run OpenCode with `ask` and `messages`                                         |
+| [Turns](agents/turns.md)         | know what a turn is, how it ends, and where the frameworks differ              |
+| [Tools](agents/tools.md)         | write a tool that survives a retry, does long work, or waits on a service      |
+| [Limits](agents/limits.md)       | know what the integrations do that you may not expect, and what to do today    |
 
 ## Reference
 

@@ -27,5 +27,3 @@ export { configOf, contextOf, HEAD_KEY, invoke, openScope, withAttempt } from '.
 // goes away (endpoint.ts).
 export { goAway, CONTENT_TYPE } from './handler.ts';
 export { manifestV6 } from './endpoint.ts';
-// What the protocol adds beyond calls and sends, for libraries (provisional).
-export { invocationState, readSignal, sendSignal, flush, type InvocationState } from './object.ts';
