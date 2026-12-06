@@ -85,7 +85,9 @@ each tool call is `tool <name>` (`tool transfer`), around the tool's
 `execute`, with what the tool does (a call to another service, a commit)
 nested under it. Two tool calls at work at once are two spans side by side.
 A step that fails ends its span with the error: the tool's, or the
-provider's (up to 1000 characters). pi's own commits, which store each step,
+provider's (up to 1000 characters); a stream that is aborted, or no longer
+read, before its response ends closes its span as `aborted` or `abandoned`.
+pi's own commits, which store each step,
 are shown beside the spans, not under them. A span left open when the
 attempt ends (a tool that suspends, a crash) has no end in that attempt, and
 the UI shows it "closed at attempt end"; the next attempt opens a new one
