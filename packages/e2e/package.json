@@ -2,35 +2,31 @@
   "name": "e2e",
   "version": "0.1.0",
   "private": true,
-  "description": "Tests against a real Restate server: the agents and sessions through crashes, the context without journal replay, Restate's own agent tools, and the SQL benchmark; and the packages as a user installs them",
+  "description": "Tests against a real Restate server: the sessions through crashes and versions, the context without journal replay, and the SQL benchmark; and the packages as a user installs them",
   "license": "MIT",
   "type": "module",
   "scripts": {
     "crash": "node crash.ts",
     "concurrency": "node concurrency.ts",
     "versions": "node versions.ts",
-    "tools": "node restate-tools.ts",
-    "steering": "node steering.ts",
     "bench": "node bench.ts",
-    "serve": "node serve.ts",
     "packaging": "node packaging.ts",
-    "agentlib": "node agentlib.ts",
     "explicit-recovery": "node explicit-recovery.ts",
     "leak": "node --expose-gc leak.ts",
-    "identity": "node identity.ts"
+    "turns": "node turns.ts",
+    "real-model": "node real-model.ts",
+    "test:e2e": "vitest run"
   },
   "dependencies": {
+    "@earendil-works/chord": "1.7.0",
     "@earendil-works/pi-ai": "1.7.0",
-    "@restatedev/agentlib": "0.2.0",
+    "@earendil-works/pi-durable": "1.7.0",
+    "@earendil-works/pi-schema": "1.7.0",
     "@restatedev/agents": "workspace:*",
-    "@restatedev/restate-sdk": "1.18.2",
-    "@restatedev/restate-sdk-clients": "1.18.2",
-    "@restatedev/restate-sdk-gen": "1.18.2",
-    "@restatedev/sessions": "workspace:*",
-    "zod": "4.6.7"
+    "@restatedev/sessions": "workspace:*"
   },
   "devDependencies": {
-    "@restatedev/restate-server": "1.8.0"
+    "testcontainers": "12.2.1"
   },
   "engines": {
     "node": ">=24"

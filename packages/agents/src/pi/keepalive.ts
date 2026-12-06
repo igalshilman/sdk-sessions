@@ -1,18 +1,30 @@
-// pi-durable makes a model's request in this process, through the model
-// registry (`runtime.models`): `streamSimple` for a turn's request, `fetchDeferred`
-// for one a provider answers later, `completeSimple` for a compaction's. A
-// request keeps the attempt alive (`ctx.working`) from its call to its end.
-// `Harness.open({ models })` takes the registry, so each of its requests is
-// covered by wrapping it, with nothing of pi-durable's own patched.
+// Wraps pi's model registry (`Harness.open({ models })`) so that each request
+// runs in a `ctx.stoppable` scope and gets the stop signal beside pi's own.
+// pi-durable makes every model request through this registry (`streamSimple`,
+// `fetchDeferred`, `completeSimple`), so the wrapper covers all of them without
+// patching pi-durable. A request the signal aborts ends as aborted. pi-durable
+// retries only a response that ended in an error, and commits an aborted one
+// as the run's failure.
 import type { Models } from '@earendil-works/pi-ai';
 import type { AssistantMessageEventStream } from '@earendil-works/pi-ai';
 import type * as restate from '@restatedev/sessions';
-import { keepAlive } from '../common.ts';
+import { openScope } from '@restatedev/sessions/internal';
 
-/** `Models`' methods that return an event stream: the request is out as it is called, and ends with the stream. */
+/** Every `Models` method takes its options third. */
+const OPTIONS = 2;
+
+function withSignal(args: unknown[], signal: AbortSignal): unknown[] {
+  const options = args[OPTIONS] as { signal?: AbortSignal } | undefined;
+  const given = options?.signal;
+  const copy = [...args];
+  copy[OPTIONS] = { ...options, signal: given ? AbortSignal.any([given, signal]) : signal };
+  return copy;
+}
+
+/** The request is open from the call until the stream ends. */
 const STREAMS = new Set<PropertyKey>(['stream', 'streamSimple', 'streamDeferred']);
 
-/** `Models`' methods that return a promise of the request's result: the request is out until it settles. */
+/** The request is open until the promise settles. */
 const REQUESTS = new Set<PropertyKey>([
   'complete',
   'completeSimple',
@@ -23,40 +35,27 @@ const REQUESTS = new Set<PropertyKey>([
 ]);
 
 /**
- * What a request of the model does with pi's batched commits (storage.ts): it
- * is an effect, so what pi committed before it is written, and its own
- * commits are not batched until it is over.
+ * Requests pi-durable makes while it stops a run: `cancelDeferred` cancels the
+ * provider's job after a cancellation. The stop signal has already aborted by
+ * then, so these run in `ctx.working`, without it, with the caller's options.
  */
-export interface Effects {
-  /** The request starts: commits are written at once until the returned function is called (once at most). */
-  started(): () => void;
-  /** Write what is batched. */
-  flush(): Promise<void>;
-}
+const STOPPING = new Set<PropertyKey>(['cancelDeferred']);
 
 /**
- * `stream`, kept alive until its response is over: it ends or fails (its
- * `result()` settles: pi-ai ends a stream that is aborted with an error
- * event), its consumer leaves it early, or `signal` aborts. Then `ended`
- * is called too: the same events, and no more, so a stream that none of
- * them reaches never ends its effect, and the batching stays off.
+ * Keeps `stream` alive until `result()` settles (pi-ai ends an aborted stream
+ * with an error event), the consumer stops iterating, or `signal` aborts.
  */
 function keptStream(
-  ctx: restate.SessionContext,
+  alive: { release(): void },
   stream: AssistantMessageEventStream,
-  signal: AbortSignal | undefined,
-  ended: () => void,
+  signal: AbortSignal,
 ): AssistantMessageEventStream {
-  const alive = keepAlive(ctx);
-  const release = () => {
-    alive();
-    ended();
-  };
+  const release = () => alive.release();
   stream.result().then(release, release);
-  signal?.addEventListener('abort', release, { once: true });
-  if (signal?.aborted) release();
+  signal.addEventListener('abort', release, { once: true });
+  if (signal.aborted) release();
   const iterate = stream[Symbol.asyncIterator].bind(stream);
-  // A consumer that stops iterating (a `break`, a throw) abandons the stream: the response is not waited for.
+  // A consumer that stops iterating (a `break`, a throw) abandons the stream.
   stream[Symbol.asyncIterator] = () => {
     const iterator = iterate();
     return {
@@ -76,12 +75,10 @@ function keptStream(
 }
 
 /**
- * `models`, each request of whose methods keeps the attempt of `ctx` alive as
- * long as it is out. With `effects`, each is also an effect: a stream's flush
- * is started as the stream is made and not waited for (the request has no
- * effect that must not repeat), a promise-returning method's is waited for.
+ * Wraps `models` so that each request keeps the attempt of `ctx` alive while
+ * it is open and is aborted by the stop signal (except `STOPPING`).
  */
-export function keptModels<M extends Models>(ctx: restate.SessionContext, models: M, effects?: Effects): M {
+export function keptModels<M extends Models>(ctx: restate.SessionContext, models: M): M {
   return new Proxy(models, {
     get(target, property) {
       const member: unknown = Reflect.get(target, property, target);
@@ -89,31 +86,24 @@ export function keptModels<M extends Models>(ctx: restate.SessionContext, models
       const method = member.bind(target) as (...args: unknown[]) => unknown;
       if (STREAMS.has(property)) {
         return (...args: unknown[]) => {
-          const options = args.at(-1) as { signal?: AbortSignal } | undefined;
-          const ended = effects?.started() ?? (() => {});
-          // A failed flush fails the attempt itself (storage.ts), and is never this request's error.
-          void effects?.flush().catch(() => {});
+          const alive = openScope(ctx);
+          const kept = withSignal(args, alive.signal);
+          const signal = (kept[OPTIONS] as { signal: AbortSignal }).signal;
           let stream: AssistantMessageEventStream;
           try {
-            stream = method(...args) as AssistantMessageEventStream;
+            stream = method(...kept) as AssistantMessageEventStream;
           } catch (error) {
-            ended();
+            alive.release();
             throw error;
           }
-          return keptStream(ctx, stream, options?.signal, ended);
+          return keptStream(alive, stream, signal);
         };
       }
       if (REQUESTS.has(property)) {
-        if (!effects) return (...args: unknown[]) => ctx.working(() => method(...args) as Promise<unknown>);
-        return async (...args: unknown[]) => {
-          const ended = effects.started();
-          try {
-            await effects.flush();
-            return await ctx.working(() => method(...args) as Promise<unknown>);
-          } finally {
-            ended();
-          }
-        };
+        const request = STOPPING.has(property)
+          ? (args: unknown[]) => ctx.working(() => method(...args) as Promise<unknown>)
+          : (args: unknown[]) => ctx.stoppable((signal) => method(...withSignal(args, signal)) as Promise<unknown>);
+        return (...args: unknown[]) => request(args);
       }
       return method;
     },

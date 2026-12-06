@@ -16,7 +16,7 @@ jobs:
     # killed every 4 minutes, two shop and two bank processes taking turns
     # (one of each with a small page cache), each living at least 2 s between
     # its random aborts, cancellations, and every service process's memory checked.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
@@ -31,6 +31,17 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      # The runtime with the explicit recovery protocol, which no release has
+      # yet: the binary of the image of its `session-objects-protocol` branch,
+      # which the scripts start (RESTATE_SERVER) with the protocol's flag on.
+      - name: Restate server from ghcr.io/restatedev/restate:session-objects-protocol
+        run: |
+          docker pull ghcr.io/restatedev/restate:session-objects-protocol
+          id=$(docker create ghcr.io/restatedev/restate:session-objects-protocol)
+          docker cp "$id:/usr/local/bin/restate-server" "$RUNNER_TEMP/restate-server"
+          docker rm "$id"
+          echo "RESTATE_SERVER=$RUNNER_TEMP/restate-server" >> "$GITHUB_ENV"
+      - run: '"$RESTATE_SERVER" --version'
       - run: pnpm --filter e2e crash
         env:
           SOAK_MINUTES: 45
@@ -44,49 +55,10 @@ jobs:
           path: /tmp/restate-sessions-examples-*
           if-no-files-found: ignore
 
-  restate-latest:
-    # The tests against a real server, on the newest restate-server release
-    # rather than the one package.json pins: a release that breaks them
-    # shows here before the pin moves.
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: packages/sessions/native
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - name: the newest restate-server
-        run: |
-          npm install --prefix "$RUNNER_TEMP/restate" @restatedev/restate-server@latest
-          echo "RESTATE_SERVER=$RUNNER_TEMP/restate/node_modules/@restatedev/restate-server-linux-x64/bin/restate-server" >> "$GITHUB_ENV"
-      - run: '"$RESTATE_SERVER" --version'
-      - run: pnpm --filter e2e concurrency
-      - run: pnpm --filter e2e explicit-recovery
-      - run: pnpm --filter e2e versions
-      - run: pnpm --filter e2e tools
-      - run: pnpm --filter e2e steering
-      - run: pnpm --filter e2e crash
-      - if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: restate-latest-logs
-          path: |
-            /tmp/restate-sessions-examples-*
-            /tmp/restate-sessions-versions-*
-            /tmp/recovery-*/server.log
-          if-no-files-found: ignore
-
   platforms:
-    # The package's tests, and the context against a real server, where
-    # every push does not run them: macOS, and arm64 Linux.
+    # The package's tests where every push does not run them, macOS and arm64
+    # Linux, and on arm64 Linux the suites against a real server too (the
+    # runtime's image is Linux only).
     strategy:
       fail-fast: false
       matrix:
@@ -109,14 +81,32 @@ jobs:
       - run: pnpm --filter @restatedev/sessions test
       - run: pnpm --filter @restatedev/sessions test:rust
       - run: pnpm --filter @restatedev/agents test
-      - run: pnpm --filter e2e concurrency
-      - run: pnpm --filter e2e explicit-recovery
-      - run: pnpm --filter e2e versions
+      # The runtime with the explicit recovery protocol, which no release has
+      # yet: the binary of the image of its `session-objects-protocol` branch,
+      # which the scripts start (RESTATE_SERVER) with the protocol's flag on.
+      - if: runner.os == 'Linux'
+        name: Restate server from ghcr.io/restatedev/restate:session-objects-protocol
+        run: |
+          docker pull ghcr.io/restatedev/restate:session-objects-protocol
+          id=$(docker create ghcr.io/restatedev/restate:session-objects-protocol)
+          docker cp "$id:/usr/local/bin/restate-server" "$RUNNER_TEMP/restate-server"
+          docker rm "$id"
+          echo "RESTATE_SERVER=$RUNNER_TEMP/restate-server" >> "$GITHUB_ENV"
+      - if: runner.os == 'Linux'
+        run: '"$RESTATE_SERVER" --version'
+      - if: runner.os == 'Linux'
+        run: pnpm --filter e2e concurrency
+      - if: runner.os == 'Linux'
+        run: pnpm --filter e2e explicit-recovery
+      - if: runner.os == 'Linux'
+        run: pnpm --filter e2e versions
+      - if: runner.os == 'Linux'
+        run: pnpm --filter e2e turns
 
   bench:
     # The end-to-end benchmark, kept as an artifact per night: numbers to
     # compare, not yet thresholds (those wait until the noise is known).
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -131,6 +121,17 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      # The runtime with the explicit recovery protocol, which no release has
+      # yet: the binary of the image of its `session-objects-protocol` branch,
+      # which the scripts start (RESTATE_SERVER) with the protocol's flag on.
+      - name: Restate server from ghcr.io/restatedev/restate:session-objects-protocol
+        run: |
+          docker pull ghcr.io/restatedev/restate:session-objects-protocol
+          id=$(docker create ghcr.io/restatedev/restate:session-objects-protocol)
+          docker cp "$id:/usr/local/bin/restate-server" "$RUNNER_TEMP/restate-server"
+          docker rm "$id"
+          echo "RESTATE_SERVER=$RUNNER_TEMP/restate-server" >> "$GITHUB_ENV"
+      - run: '"$RESTATE_SERVER" --version'
       - run: mkdir -p "$RUNNER_TEMP/bench"
       - run: pnpm --filter e2e bench "$RUNNER_TEMP/bench/e2e.json"
       - uses: actions/upload-artifact@v4

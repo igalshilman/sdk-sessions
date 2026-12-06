@@ -1,19 +1,18 @@
-// A session object served on the explicit recovery VM, against a real Restate
-// server: that the attempt runs there at all, that a commit's acked write is
-// acked (the whole sync design rests on it), that nothing is journaled as a
-// run; that work in `ctx.working` longer than the inactivity timeout finishes
+// A session object served on the explicit recovery protocol, against a real
+// Restate server: that the attempt runs there at all, that a commit's atomic
+// group is applied (a commit waits for its result), that nothing runs as a
+// journaled `run`; that work in `ctx.working` longer than the inactivity timeout finishes
 // in one attempt, even beside a call; and that outside it the attempt is shut
 // down: started again at once when it waits for nothing, suspended on a call
 // it waits for.
 //
 //   pnpm --filter e2e explicit-recovery
-import { spawn } from 'node:child_process';
 import { mkdtempSync, openSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as restate from '@restatedev/sessions';
-import { RESTATE_SERVER as SERVER } from './restate-server.ts';
+import { spawnServer } from './restate-server.ts';
 
 const ADMIN = 'http://127.0.0.1:9070';
 const INGRESS = 'http://127.0.0.1:8080';
@@ -40,15 +39,15 @@ const probe = restate.sessionObject({
   name: 'Recovery',
   schema: ['CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)'],
   handlers: {
-    /** Writes, commits, and counts: the commit's sync must be acked for this to answer. */
+    /** Writes, commits, and counts: the commit's atomic group must be applied for this to answer. */
     add: async (ctx: restate.SessionContext, body: string) => {
       await ctx.db.execute('INSERT INTO notes (body) VALUES (?)', [body]);
       const row = await ctx.db.get<{ n: number }>('SELECT count(*) AS n FROM notes');
       return row!.n;
     },
     /**
-     * Two calls awaited at once. This is what the selector existed to allow:
-     * the SDK's own loop lets one promise wait on Restate at a time, so two
+     * Two calls awaited at once. The SDK's own loop, which journaled
+     * handlers run on, lets one promise wait on Restate at a time: there two
      * of these would fail the attempt with `awaitNext already pending`.
      * (Two `ctx.db` reads would not do: the database runs its calls one at a
      * time, so they never wait on Restate together.)
@@ -111,7 +110,7 @@ const probe = restate.sessionObject({
 
 const dir = mkdtempSync(join(tmpdir(), 'recovery-'));
 const log = join(dir, 'server.log');
-const server = spawn(SERVER, ['--base-dir', join(dir, 'server')], {
+const server = spawnServer(['--base-dir', join(dir, 'server')], {
   env: {
     ...process.env,
     RESTATE_BIND_IP: '127.0.0.1',
@@ -178,35 +177,34 @@ const call = async (path: string, body: unknown) => {
   return { status: r.status, text: await r.text() };
 };
 
-// 1. The attempt runs on the VM, and its commit is durable: the acked write
-//    that is a sync must come back, or `add` never answers.
+// 1. The attempt runs on the VM, and its commit is durable: the result of the
+//    commit's atomic group must come back, or `add` never answers.
 const added = await call('Recovery/k1/add', 'first');
-check(
-  'a handler runs on the VM and its commit is acked (CommandAck on the negotiated protocol)',
-  added.text === '1',
-  added.text,
-);
+check('[A-10, A-36] a handler runs on the VM and its commit’s atomic group is applied', added.text === '1', added.text);
 
-// 2. Nothing is journaled as a run, and a commit's head write carries its sync.
+// 2. Nothing runs as a journaled `run`, and each commit is one atomic group,
+//    as the attempt record (`sys_journal_events`) shows them.
 const id = (
   await query<{ id: string }>(
     `SELECT id FROM sys_invocation WHERE target_service_name = 'Recovery' AND target_handler_name = 'add' LIMIT 1`,
   )
 )[0]?.id;
-const journal =
+const record =
   id === undefined
     ? []
-    : await query<{ entry_type: string; name: string }>(
-        `SELECT entry_type, name FROM sys_journal WHERE id = '${id}' ORDER BY index`,
-      );
-console.log('   journal:', journal.map((e) => `${e.entry_type}${e.name ? `(${e.name})` : ''}`).join(' '));
-check('no entry is a run: no `sync` run, and no `work` run', !journal.some((e) => /run/i.test(e.entry_type)));
+    : (
+        await query<{ event_json: string }>(`SELECT event_json FROM sys_journal_events WHERE id = '${id}' ORDER BY lsn`)
+      ).map((r) => JSON.parse(r.event_json) as { ty: string; kind?: string; name?: string });
+const actions = record.filter((e) => e.ty === 'ActionRecorded');
+console.log('   actions:', actions.map((e) => `${e.kind}${e.name ? `(${e.name})` : ''}`).join(' '));
+check('no action is a run', !actions.some((e) => /run/i.test(e.kind ?? '')));
+const groups = actions.filter((e) => e.kind === 'AtomicGroup');
 check(
-  'the commit wrote the head with its own sync, and no `v22/sync` clear',
-  journal.some((e) => e.name === 'v22/head') && !journal.some((e) => e.name === 'v22/sync'),
+  'each commit is one atomic group, and the database writes nothing outside them',
+  groups.length > 0 && groups.every((e) => e.name === 'commit') && !actions.some((e) => e.kind === 'SetState'),
 );
 
-// 3. Two reads of Restate awaited at once, which the selector existed to allow.
+// 3. Two reads of Restate awaited at once.
 const both = await call('Recovery/k1/both', null);
 check('two calls awaited at once both answer', both.text === '"ab"', both.text);
 
@@ -218,7 +216,7 @@ check('two calls awaited at once both answer', both.text === '"ab"', both.text);
 //    own retry count would pass vacuously when the row is already gone.
 const slow = await call('Recovery/k2/slow', INACTIVITY * 2.5);
 check(
-  'work in working past the inactivity timeout answers in one attempt: the heartbeat kept it alive',
+  '[S-8, S-9, A-4, A-35] work in working past the inactivity timeout answers in one attempt: the heartbeat kept it alive',
   slow.text === '1',
   `rows=${slow.text}, so that many attempts`,
 );
@@ -226,7 +224,7 @@ check(
 // 5. The same beside a call outstanding all along: still one attempt.
 const beside = await call('Recovery/k3/beside', INACTIVITY * 2.5);
 check(
-  'work in working beside an outstanding call answers in one attempt',
+  '[S-8, S-9, A-4] work in working beside an outstanding call answers in one attempt',
   beside.text === '1',
   `rows=${beside.text}, so that many attempts`,
 );
@@ -237,7 +235,7 @@ const unkeptAt = Date.now();
 const unkept = await call('Recovery/k4/unkept', INACTIVITY * 2);
 const unkeptTook = Date.now() - unkeptAt;
 check(
-  'work outside working past the inactivity timeout is cut off, and the next attempt starts at once',
+  '[S-1, S-2, S-10, S-11, A-4, A-14] work outside working past the inactivity timeout is cut off, and the next attempt starts at once',
   unkept.text === '2' && unkeptTook < INACTIVITY * 2,
   `attempts=${unkept.text}, took ${unkeptTook} ms`,
 );
@@ -248,7 +246,7 @@ const suspendsAt = Date.now();
 const suspends = await call('Recovery/k5/suspends', INACTIVITY * 3);
 const suspendsTook = Date.now() - suspendsAt;
 check(
-  'a wait on a call outside working suspends, and the next attempt starts when the call answers',
+  '[S-11, S-25, S-27, S-28, A-4, A-6] a wait on a call outside working suspends, and the next attempt starts when the call answers',
   suspends.text === '2' && suspendsTook >= INACTIVITY * 3,
   `attempts=${suspends.text}, took ${suspendsTook} ms`,
 );

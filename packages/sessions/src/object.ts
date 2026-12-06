@@ -1,239 +1,260 @@
 // Session objects: Restate virtual objects whose state is a SQL database per
-// key. Its handlers run one at a time per key, its views beside them; each
-// gets a context of its own, made of the key, the request, the database and
-// calls, and nothing else of the SDK's context:
-//
-//   const notes = restate.sessionObject({
-//     name: 'notes',
-//     schema: ['CREATE TABLE notes (text TEXT NOT NULL)'],
-//     handlers: {
-//       add: async (ctx, text: string) => {
-//         await ctx.db.execute('INSERT INTO notes (text) VALUES (?)', [text]);
-//       },
-//     },
-//     views: {
-//       list: async (ctx) => ctx.db.query<{ text: string }>('SELECT text FROM notes'),
-//     },
-//   });
+// key. Handlers run one at a time per key, and views run beside them. Each gets
+// a context with the key, the request, the database and calls.
 import * as restate from '@restatedev/restate-sdk';
-import type { Serde, VirtualObjectDefinition } from '@restatedev/restate-sdk-core';
-import { type CallOptions, type Rpc, rpcOf, type Send, sendOf, type Target } from './calls.ts';
-import type { DatabaseReader, Store, Working } from './database.ts';
+import {
+  type Duration,
+  millisOrDurationToMillis,
+  type Serde,
+  type VirtualObjectDefinition,
+} from '@restatedev/restate-sdk-core';
+import { type Rpc, rpcOf, type Send, sendOf } from './calls.ts';
+import type { DatabaseReader, Stoppable, Suspendable, Working } from './database.ts';
 import { ensureOf, ensuring, Schema, type Step } from './schema.ts';
 import { patchEndpoint } from './endpoint.ts';
+import type { AttemptDriver } from './driver.ts';
+import type { AttemptHost } from './host.ts';
 import { Link } from './link.ts';
-import { holding, Scope, scopeOf } from './scope.ts';
-import { type Database, Attempt, type ObjectConfig, type SqlHost, withAttempt } from './session.ts';
+import { type Database, Attempt, type ObjectConfig } from './session.ts';
+import type { Scope } from './stop.ts';
+
+/** A session object's request: the SDK's, with the number of the attempt, from 1. */
+export type SessionRequest = restate.Request & { readonly attempt: number };
 
 /**
- * The context of a session object's handler. A handler runs in attempts:
- * Restate starts a new one after a crash, a retryable error or a
- * suspension, and each runs the handler from its first line, finding what
- * the attempts before it committed. Its operations can be awaited together
+ * The context of a session object's handler. A handler runs in attempts.
+ * Restate starts a new attempt after a crash, a retryable error or a
+ * shutdown of the attempt. Each attempt runs the handler from its first
+ * line and finds what earlier attempts committed. Operations can be awaited together
  * (`Promise.all`, `Promise.race`).
  */
 export interface SessionContext {
-  /** The session's key. */
+  /** The key of this session object. */
   readonly key: string;
-  /** The request: its id (the same on every attempt), headers, target, and the attempt's signal. */
-  readonly request: restate.Request;
+  /** The request: id (the same on every attempt), headers, target, the attempt's number and `attemptCompletedSignal`. */
+  readonly request: SessionRequest;
   /**
    * The key's database. Each statement outside a transaction is its own
-   * commit, and `db.transaction` groups several; a commit is durable when
+   * commit, and `db.transaction` groups several. A commit is durable when
    * its promise resolves. Calls run one at a time, in call order.
    */
   readonly db: Database;
   /** Calls, typed (`ctx.rpc(object, key).handler(input)`) or literal. */
   readonly rpc: Rpc;
-  /** Sends, made at once; a transaction's (`tx.send`) are made once it commits. */
+  /** Sends, made immediately. A transaction's sends (`tx.send`) are made when it commits. */
   readonly send: Send;
-  /** Cancel an invocation, by its id: see {@link Cancel}. */
+  /** Cancel an invocation by its id: see {@link Cancel}. */
   readonly cancel: Cancel;
   /**
-   * Run `fn`, keeping the attempt alive while it runs: for work outside
-   * Restate that may outlast Restate's inactivity timeout (a minute, by
-   * default), such as a model's request.
+   * Run `fn` and keep the attempt alive while it runs: for work outside
+   * Restate that may outlast Restate's inactivity timeout (a minute by
+   * default), such as a model request.
    *
    *   const reply = await ctx.working(() => model.generate(prompt));
    *
-   * Outside it, an attempt Restate hears nothing from for that long is shut
-   * down: it suspends on the calls it waits for, and a new attempt runs the
-   * handler from the start when one answers (or at once, if it waits for
-   * none). So a wait of days holds no process, and work cut off that way is
-   * done again. Inside it, the attempt sends a heartbeat every 20 seconds
-   * (`RESTATE_SESSIONS_HEARTBEAT`, in milliseconds), whatever it waits for:
-   * keep a long wait on Restate (a call, a signal) out of it. The database's
-   * own calls keep the attempt alive by themselves.
+   * The work runs to its end. A cancellation reaches the handler as a
+   * `CancelledError`: pending `ctx.rpc` results reject with it, or else the
+   * next database call or `ctx.rpc` fails with it, before anything is
+   * written or sent. `ctx.send` never fails with it. To stop the work
+   * itself, use {@link stoppable}.
+   *
+   * Outside `working`, Restate shuts down an attempt it hears nothing from
+   * for that timeout. The attempt suspends on the calls it waits for, and a
+   * new attempt runs the handler from the start when one answers (or
+   * immediately, if it waits for none). So a wait of days holds no process,
+   * and work cut off this way is done again.
+   *
+   * Inside `working`, the attempt sends a heartbeat whenever it has been
+   * silent for a third of the handler's inactivity timeout (20 seconds for
+   * the default minute; `RESTATE_SESSIONS_HEARTBEAT`, in milliseconds,
+   * overrides it), whatever it waits for.
+   * Keep a long wait on Restate (a call, a signal) out of it, or wrap it in
+   * {@link suspendable}. Database calls keep the attempt alive by themselves.
    */
   readonly working: Working;
+  /**
+   * {@link working}, with a signal that stops the work:
+   *
+   *   const reply = await ctx.stoppable((signal) => model.generate(prompt, { signal }));
+   *
+   * The signal aborts with the `CancelledError` when Restate cancels the
+   * invocation, or with the error that ended the attempt if that comes
+   * first. It aborts only once: after a cancellation,
+   * `request.attemptCompletedSignal` tells when the attempt ends. A scope
+   * opened after either event gets an aborted signal.
+   *
+   * A cancellation that arrives while a scope is open, or is still owed when
+   * one opens, goes to the work through the signal, and not to the next
+   * database call or `ctx.rpc`. So the database calls the work makes as it
+   * stops are stored.
+   *
+   * Once a cancellation reaches the handler (through this signal or a failed
+   * call), a handler that then fails ends the invocation as cancelled,
+   * whatever it threw. One that returns answers it. With
+   * `explicitCancellation`, the signal aborts and nothing else happens: the
+   * handler decides how it ends.
+   */
+  readonly stoppable: Stoppable;
+  /**
+   * Run `fn` while the {@link working} and {@link stoppable} scopes around
+   * the call (at any depth) do not keep the attempt alive, until `fn`
+   * settles: for a wait on Restate inside kept-alive work, such as a
+   * framework tool that calls another service.
+   *
+   *   await ctx.working(async () => {
+   *     const order = await model.generate(prompt);
+   *     return ctx.suspendable(() => ctx.rpc(shop, 'main', { idempotencyKey: ctx.request.id }).place(order));
+   *   });
+   *
+   * If no other scope keeps the attempt alive, Restate may suspend it on
+   * what it waits for, and run the handler again from its first line when
+   * that answers. The work before the `suspendable` is done again, and a
+   * call inside it needs an idempotency key to reach the same invocation.
+   * Other work in the same scope, running meanwhile, is not kept alive
+   * either. A scope opened inside `fn` (a `ctx.working`, a database call)
+   * still keeps the attempt alive. Outside any scope, `fn` just runs.
+   * Cancellation is unchanged: a call result inside it rejects with the
+   * cancellation, and a `stoppable` scope around it gets its signal.
+   */
+  readonly suspendable: Suspendable;
+  /**
+   * Run `fn` inside a span `name`, shown in Restate's UI: the calls, sends and
+   * commits it makes are nested under it. It ends with `fn`, with its failure
+   * if it throws. On an attempt not served by Restate (a test's), just `fn`.
+   * A `db.transaction` opens no span of its own: its commit is inside the
+   * span it runs in, if any. To show a transaction as a span, wrap it:
+   *
+   *   await ctx.span('save', () => ctx.db.transaction(async (tx) => { … }));
+   */
+  span<T>(name: string, fn: () => Promise<T>): Promise<T>;
 }
 
 /**
- * The context of a session object's view: it runs beside the handlers, and
- * reads the database as committed when its invocation started, whatever they
- * commit meanwhile. It writes nothing, and sends nothing, but it can cancel an
- * invocation: a handler of its own object's, say, as a Stop button does.
+ * The context of a session object's view. A view runs beside the handlers
+ * and reads the database as committed when its invocation started, whatever
+ * the handlers commit meanwhile. It writes and sends nothing, but it can
+ * cancel an invocation, such as a handler of the same object (a Stop button).
  */
 export interface ViewContext {
   readonly key: string;
-  readonly request: restate.Request;
+  readonly request: SessionRequest;
   readonly db: DatabaseReader;
   readonly rpc: Rpc;
   readonly cancel: Cancel;
 }
 
 /**
- * Cancel invocation `invocationId` (such as `inv_1f…`), as Restate's admin
- * API does: made at once, and not awaited. Cancelling an invocation that
- * already ended does nothing, so a new attempt that cancels it again is
- * harmless.
+ * Cancel the invocation `invocationId` (such as `inv_1f…`), as the Restate
+ * admin API does. The cancel is sent immediately and is not awaited.
+ * Cancelling an invocation that already ended does nothing, so a retry that
+ * cancels it again is harmless. An `invocationId` that is not an invocation
+ * id throws a `TerminalError` (400): nothing is sent, and the handler may
+ * catch it and go on.
  *
  *   ctx.cancel(turn.invocationId);
  */
 export type Cancel = (invocationId: string) => void;
 
-/** A handler of `C`: its input, if any, annotated. */
 // oxlint-disable-next-line typescript/no-explicit-any
 type Fn<C> = (ctx: C, input: any) => Promise<unknown>;
 
-/** The SDK's options of a handler (`input`, `output`, `description`, `ingressPrivate`, ...). */
+/** The SDK handler options (`input`, `output`, `description`, `ingressPrivate`, ...). */
 // oxlint-disable-next-line typescript/no-explicit-any
 export type HandlerOptions = restate.ObjectHandlerOpts<any, any>;
 
-/** A handler or a view: a function, or one with options. */
+/** A handler or a view: a function, or `{ handler, ...options }`. */
 export type Entry<C> = Fn<C> | ({ handler: Fn<C> } & HandlerOptions);
 
-/** Each entry's function, as clients see it; none for entries left out (inferred as the constraint). */
+/** Each entry's function, as clients see it. Unknown when the entries are not inferred. */
 type Functions<H> = string extends keyof H ? unknown : { [K in keyof H]: H[K] extends { handler: infer F } ? F : H[K] };
 
-/**
- * The key of the object database's head, its first read as it opens:
- * `HEAD_KEY` in the addon's state format
- * (`packages/sessions/native/src/state/format.rs`).
- */
+/** The state key of the database head, the first read of an open (`HEAD_KEY` in shared-core `src/state/format.rs`). */
 export const HEAD_KEY = 'v22/head';
 
-/**
- * The options every session object has: an invocation starts with the
- * database's head only, not with every page. The rest of the database it
- * reads as it needs it: its tail entries and packs change keys with each
- * flush, so only the head can be named.
- */
+/** Preload only the database head: tail and pack keys change with each flush. */
 export const sqlOptions = { state: { preload: [HEAD_KEY] } } satisfies restate.ObjectOptions;
 
 /**
- * The metadata every session object has: Restate's UI hides the database
- * from the journal view (its head, tail, manifests and packs in the object's
- * state, `v22/...`; and the `sync` runs after its writes).
+ * Marks a session object's handlers for discovery: they are on the explicit
+ * recovery protocol (`protocolFamily` in manifest v6, endpoint.ts). The
+ * database's actions are recorded as nothing, so Restate's UI shows none of
+ * its pages.
  */
-export const sqlMetadata = {
-  'dev.restate.tooling.journal.hidden.names': 'sync',
-  'dev.restate.tooling.journal.hidden.name.prefix': 'v22/',
-};
+export const PROTOCOL_FAMILY = 'EXPLICIT_RECOVERY';
 
-/** The SDK's runtime context, as far as the session needs it beyond its public type. */
-type Runtime = { invocationEndPromise: SqlHost['invocationEndPromise']; defaultSerde: SqlHost['defaultSerde'] };
-
-/** What an attempt needs of the SDK's context: a test's fake has these. */
-export type AttemptContext = Pick<
-  restate.ObjectContext,
-  'key' | 'request' | 'get' | 'set' | 'clear' | 'stateKeys' | 'run' | 'genericSend' | 'genericCall' | 'invocation'
-> &
-  Runtime;
-
-/** What an attempt's session needs of the SDK's context `ctx`. */
-export function host(
-  ctx: restate.ObjectContext | restate.ObjectSharedContext | AttemptContext,
-  shared: boolean,
-): SqlHost {
-  const runtime = ctx as unknown as Runtime;
-  const exclusive = ctx as restate.ObjectContext;
-  return {
-    shared,
-    key: ctx.key,
-    invocationEndPromise: runtime.invocationEndPromise,
-    defaultSerde: runtime.defaultSerde,
-    request: () => ctx.request(),
-    get: (name, serde, entry) => ctx.get(name, serde, entry),
-    set: (name, value, serde, entry) => exclusive.set(name, value, serde, entry),
-    clear: (name, entry) => exclusive.clear(name, entry),
-    stateKeys: () => ctx.stateKeys(),
-    run: (name, action) => exclusive.run(name, action),
-    vm: (ctx as { vm?: SqlHost['vm'] }).vm,
-    takeCancellation: (ctx as { takeCancellation?: SqlHost['takeCancellation'] }).takeCancellation,
-    working: workingOf(ctx),
-    genericSend: (send) => ctx.genericSend(send),
-  };
-}
-
-/** A session object's: its config, which its attempts get, and its definition, once made. */
 interface ObjectState {
   readonly config: ObjectConfig;
-  definition?: object;
 }
 
-/** A handler or view of a session object: its function, kind, serdes, and object. */
 interface HandlerEntry {
   fn: Fn<never>;
   view: boolean;
-  explicit: boolean;
-  /** How its input and output are encoded, as its options set them; JSON by default. */
-  inputSerde: Serde<unknown>;
-  outputSerde: Serde<unknown>;
-  /** The handler option of the same name: which errors end the invocation rather than retrying. */
-  asTerminalError?: (error: unknown) => Error | undefined;
+  /** The entry's own SDK options (`{ handler, ...options }`), and its object's. */
+  options: HandlerOptions;
+  objectOptions: restate.ObjectOptions | undefined;
   object: ObjectState;
 }
 
 /**
- * The handler or view `name` of `definition`, if it is a session object's:
- * what {@link serveSession} needs to run an attempt of it on the VM.
+ * What an attempt of an entry runs with: its options resolved as the SDK
+ * resolves a handler's (`createExecutionOptions`, `registerHandlerIO` and
+ * discovery in the SDK's `endpoint/components.js`), the handler's own first,
+ * then its object's, then the endpoint's default service options.
+ */
+export interface ResolvedEntry {
+  view: boolean;
+  /** `explicitCancellation`. */
+  explicit: boolean;
+  /** `serde`: what `input` and `output` default to, and the typed clients' calls and sends. */
+  defaultSerde: Serde<unknown>;
+  inputSerde: Serde<unknown>;
+  outputSerde: Serde<unknown>;
+  /** Which errors end the invocation instead of being retried. */
+  asTerminalError?: (error: unknown) => restate.TerminalError | undefined;
+  /** The object's hooks (else the endpoint's default), then the handler's. */
+  hooks: readonly restate.HooksProvider[];
+  /** Restate's inactivity timeout, in milliseconds, as the handler, else its object, else the endpoint's defaults set it. */
+  inactivityTimeoutMs?: number;
+}
+
+/**
+ * What {@link serveSession} needs to run entry `name`, if `definition` is a
+ * session object, on an endpoint whose default service options are
+ * `defaults`.
  */
 export function handlerEntry(
   definition: object,
   name: string,
-):
-  | {
-      view: boolean;
-      explicit: boolean;
-      inputSerde: Serde<unknown>;
-      outputSerde: Serde<unknown>;
-      asTerminalError?: (error: unknown) => Error | undefined;
-    }
-  | undefined {
+  defaults: restate.DefaultServiceOptions = {},
+): ResolvedEntry | undefined {
   const entry = OBJECT.of(definition)?.entries.get(name);
-  if (entry === undefined) return undefined;
-  const { view, explicit, inputSerde, outputSerde, asTerminalError } = entry;
-  return { view, explicit, inputSerde, outputSerde, asTerminalError };
+  return entry === undefined ? undefined : resolved(entry, defaults);
 }
 
-/** Whether `definition` is a session object: it has handlers this package runs. */
+function resolved({ view, options: h, objectOptions }: HandlerEntry, defaults: restate.DefaultServiceOptions) {
+  const o: restate.ObjectOptions = { ...defaults, ...objectOptions };
+  const defaultSerde = (h.serde ?? o.serde ?? restate.serde.json) as Serde<unknown>;
+  const asTerminalError = h.asTerminalError ?? o.asTerminalError;
+  return {
+    view,
+    explicit: (h.explicitCancellation ?? o.explicitCancellation) === true,
+    defaultSerde,
+    inputSerde: (h.input as Serde<unknown> | undefined) ?? defaultSerde,
+    outputSerde: (h.output as Serde<unknown> | undefined) ?? defaultSerde,
+    ...(asTerminalError !== undefined ? { asTerminalError } : {}),
+    hooks: [...(o.hooks ?? []), ...(h.hooks ?? [])],
+    inactivityTimeoutMs: timeoutMs(h.inactivityTimeout ?? o.inactivityTimeout),
+  } satisfies ResolvedEntry;
+}
+
 export const isSessionObject = (definition: object): boolean => OBJECT.of(definition) !== undefined;
 
-/** A session object's own, on its definition: for {@link invoke} and {@link withStoreWrapper}. */
 const OBJECT = new Link<{ object: ObjectState; entries: Map<string, HandlerEntry> }>('a session object');
 
-/**
- * The definition (`sessionObject`'s) of the object whose handler or view
- * `ctx` is the context of: what a library keeps per object lives on it.
- */
-export const definitionOf = (ctx: SessionContext | ViewContext): object | undefined => scopeOf(ctx)?.definition;
-
-/** What `definition`'s attempts get, if it is a session object: for a test's attempts of its own. */
+/** For tests that run attempts without Restate. */
 export const configOf = (definition: object): ObjectConfig | undefined => OBJECT.of(definition)?.object.config;
 
-/**
- * Wrap the stores of `definition`'s attempts with `wrap`: fault injection, in
- * tests. A definition that is no session object has no store: it is left as
- * it is.
- */
-export function withStoreWrapper<D extends object>(definition: D, wrapper: (store: Store) => Store): D {
-  const object = OBJECT.of(definition);
-  if (object !== undefined) object.object.config.wrapStore = wrapper;
-  return definition;
-}
-
-/** The reads of `db`, which apply a library's schema as `db` does (`Schema.ensure`). */
+/** The reads of `db`, keeping its `Schema.ensure` support. */
 function readerOf(db: Database): DatabaseReader {
   const reader: DatabaseReader = {
     query: (sql, params) => db.query(sql, params),
@@ -244,83 +265,86 @@ function readerOf(db: Database): DatabaseReader {
   return Object.freeze(ensure ? ensuring(reader, ensure) : reader);
 }
 
-/**
- * The context of a handler (or, with `view`, of a view) over the SDK's
- * context `ctx`, with the database `db`: what an attempt gets, and a test's
- * over a context of its own. With `explicitCancellation`, a handler's with
- * that option, which {@link cancelled} and {@link cancelCalls} take.
- */
-export function contextOf(ctx: AttemptContext, db: Database, options: { view: true; definition?: object }): ViewContext;
+/** What {@link contextOf} takes beside its host and database. */
+interface ContextOptions {
+  /** The serde of a typed client's calls and sends to a handler that declares none: the `serde` option, JSON by default. */
+  serde?: Serde<unknown>;
+}
+
+/** The context of a handler (or, with `view`, of a view) over `host`. Tests use it too. */
+export function contextOf(host: AttemptHost, db: Database, options: { view: true } & ContextOptions): ViewContext;
+export function contextOf(host: AttemptHost, db: Database, options?: { view?: false } & ContextOptions): SessionContext;
 export function contextOf(
-  ctx: AttemptContext,
+  host: AttemptHost,
   db: Database,
-  options?: { view?: false; explicitCancellation?: boolean; definition?: object },
-): SessionContext;
-export function contextOf(
-  ctx: AttemptContext,
-  db: Database,
-  {
-    view = false,
-    explicitCancellation = false,
-    definition,
-  }: { view?: boolean; explicitCancellation?: boolean; definition?: object } = {},
+  { view = false, serde }: { view?: boolean } & ContextOptions = {},
 ): SessionContext | ViewContext {
-  const rpc = rpcOf(ctx);
-  const cancel = cancelOf(ctx);
-  // It holds the attempt's scope (scope.ts), then is frozen.
-  const scope = new Scope(ctx as unknown as restate.ObjectContext, { explicitCancellation, definition });
-  const context: SessionContext | ViewContext = holding(
-    view
-      ? { key: ctx.key, request: ctx.request(), db: readerOf(db), rpc, cancel }
-      : {
-          key: ctx.key,
-          request: ctx.request(),
-          db,
-          rpc,
-          send: sendOf((send) => void ctx.genericSend(send)),
-          cancel,
-          // An attempt the SDK serves (a test's) has nothing to keep alive.
-          working: workingOf(ctx) ?? ((fn) => (async () => fn())()),
-        },
-    scope,
-  );
-  return Object.freeze(context);
+  const { key, request, stop } = host;
+  const rpc = rpcOf((call) => host.call(call), serde);
+  // An id that is not one throws a TerminalError (400): the VM checks it as Restate parses it.
+  const cancel: Cancel = (invocationId) => host.cancel(invocationId);
+  if (view) return Object.freeze(HOST.on({ key, request, db: readerOf(db), rpc, cancel }, host));
+  const context: SessionContext = {
+    key,
+    request,
+    db,
+    rpc,
+    send: sendOf((send) => host.send(send), serde),
+    cancel,
+    working: (fn) => stop.working(fn),
+    stoppable: (fn) => stop.stoppable(fn),
+    suspendable: (fn) => stop.suspendable(fn),
+    span: (name, fn) => (host.driver === undefined ? fn() : host.driver.inSpan(name, fn)),
+  };
+  return Object.freeze(HOST.on(context, host));
 }
 
-/** The `working` of an attempt on the VM's context `ctx` (`handler.ts`); none on the SDK's. */
-const workingOf = (ctx: object): Working | undefined => (ctx as { working?: Working }).working;
+/** The attempt behind a handler's or a view's context: for {@link openScope} and the protocol's additions below. */
+const HOST = new Link<AttemptHost>('a session object’s context');
 
-/** {@link Cancel} over the SDK's context `ctx`. */
-const cancelOf =
-  (ctx: Pick<restate.ObjectContext, 'invocation'>): Cancel =>
-  (invocationId) => {
-    // Not an id (the SDK's parser checks no more): a retry would fail the same way.
-    if (!invocationId.startsWith('inv')) throw new restate.TerminalError(`not an invocation id: ${invocationId}`);
-    ctx.invocation(restate.InvocationIdParser.fromString(invocationId)).cancel();
-  };
-
-/** One attempt of `entry` over `ctx`: its own context and session, which ends with it. */
-function attempt({ fn, view, explicit, object }: HandlerEntry, ctx: AttemptContext, input: unknown): Promise<unknown> {
-  const session = new Attempt(host(ctx, view), object.config);
-  session.openNow();
-  const { definition } = object;
-  const context = view
-    ? contextOf(ctx, session.db, { view: true, definition })
-    : contextOf(ctx, session.db, { explicitCancellation: explicit, definition });
-  return withAttempt(() => fn(context as never, input as never), session);
+/**
+ * Open a `ctx.stoppable` scope until `scope.release()`, for framework hooks. A
+ * `pinned` scope is not paused by `ctx.suspendable`: for a framework whose next
+ * attempt would lose the result of work suspended inside it.
+ */
+export function openScope(ctx: SessionContext, { pinned = false }: { pinned?: boolean } = {}): Scope {
+  const host = HOST.of(ctx);
+  if (host === undefined || !('working' in ctx)) throw new TypeError("openScope takes a handler's context");
+  return host.stop.open({ stoppable: true, pinned });
 }
 
 /**
- * `entry` as the SDK's handler, which only a transport `endpoint.ts` does not
- * reach can call: it routes a session object's invocation to the explicit
- * recovery VM ahead of this, on every endpoint built from `NodeEndpoint` —
- * `restate.endpoint()`, `restate.serve` and `connect`'s tunnel alike.
- *
- * Reaching here means the endpoint is one the patch does not cover, a fetch
- * endpoint being the one that exists. A session object cannot run on the
- * SDK's journaled VM: it is never replayed, and awaiting two things at once
- * fails the attempt with `awaitNext already pending`. So it is refused, rather
- * than half-served.
+ * Run `handler`, then end `session`. A handler that fails after the
+ * cancellation was delivered fails with `CancelledError`, decided when the
+ * handler settles, not after the session is saved.
+ */
+export async function withAttempt<T>(
+  handler: () => Promise<T>,
+  session: Attempt,
+  stop: AttemptHost['stop'],
+): Promise<T> {
+  let value: T;
+  try {
+    value = await handler();
+  } catch (error) {
+    return session.end({ error: stop.cancelled ? new restate.CancelledError() : error });
+  }
+  return session.end({ value });
+}
+
+function attempt(entry: HandlerEntry, host: AttemptHost, input: unknown, run: ResolvedEntry): Promise<unknown> {
+  const { fn, view, object } = entry;
+  const { defaultSerde: serde } = run;
+  const session = new Attempt(host, view, { ...object.config, serde });
+  session.openNow();
+  const context = view ? contextOf(host, session.db, { view: true, serde }) : contextOf(host, session.db, { serde });
+  return withAttempt(async () => fn(context as never, input), session, host.stop);
+}
+
+/**
+ * The SDK handler of an entry, reached only on an endpoint the patch in
+ * endpoint.ts does not cover (a fetch endpoint). It refuses: a session object
+ * cannot run on the journaled SDK VM.
  */
 function wrap(objectName: string, name: string) {
   return () => {
@@ -334,20 +358,55 @@ function wrap(objectName: string, name: string) {
 }
 
 /**
- * Run handler or view `name` of `definition` for one attempt over `ctx`, a
- * context of a test's own, without Restate: for tests.
+ * Run entry `name` of `definition` for one attempt over `host`: from
+ * handler.ts, with its options as {@link handlerEntry} resolved them on the
+ * endpoint, or from a test.
  */
-export function invoke(definition: { name: string }, name: string, ctx: AttemptContext, input?: unknown) {
+export function invoke(
+  definition: { name: string },
+  name: string,
+  host: AttemptHost,
+  input?: unknown,
+  run?: ResolvedEntry,
+) {
   const entry = OBJECT.of(definition)?.entries.get(name);
   if (entry === undefined) throw new Error(`${definition.name}.${name} is no handler or view of a session object`);
-  return attempt(entry, ctx, input);
+  return attempt(entry, host, input, run ?? resolved(entry, {}));
 }
 
-/** Whether `value` is a handler of the SDK's already. */
 const isSdkHandler = (value: object) => Object.getOwnPropertySymbols(value).some((s) => s.description === 'Handler');
 
-/** The SDK's handler of entry `name` of `object`. */
-function handlerOf(objectName: string, name: string, entry: unknown, view: boolean, object: ObjectState) {
+/** An inactivity timeout of the SDK's options, in milliseconds. */
+const timeoutMs = (timeout: Duration | number | undefined) =>
+  timeout === undefined ? undefined : millisOrDurationToMillis(timeout);
+
+/**
+ * The SDK options a session object refuses, where `options` sets them: the
+ * state options, which it sets itself (the database owns the state), and
+ * `onJournalMismatchErrors`, which has nothing to act on (an attempt is never
+ * replayed, so no journal mismatches).
+ */
+export function refuseOptions(where: string, options: object | undefined): void {
+  if (options === undefined) return;
+  if ('state' in options || 'enableLazyState' in options) {
+    throw new Error(`${where}: a session object sets its state options itself: leave out state and enableLazyState`);
+  }
+  if ('onJournalMismatchErrors' in options) {
+    throw new Error(
+      `${where}: onJournalMismatchErrors is not supported for session objects: their attempts are never replayed, ` +
+        'so there is no journal to mismatch',
+    );
+  }
+}
+
+function handlerOf(
+  objectName: string,
+  name: string,
+  entry: unknown,
+  view: boolean,
+  object: ObjectState,
+  objectOptions: restate.ObjectOptions | undefined,
+) {
   const [fn, options] =
     typeof entry === 'function'
       ? [entry, {}]
@@ -365,22 +424,9 @@ function handlerOf(objectName: string, name: string, entry: unknown, view: boole
         'Put journaled work in a restate.object, service or workflow, and call it with ctx.rpc',
     );
   }
-  const opts = options as HandlerOptions;
-  const explicit = (options as HandlerOptions).explicitCancellation === true;
-  const serdes = options as {
-    input?: Serde<unknown>;
-    output?: Serde<unknown>;
-    asTerminalError?: (error: unknown) => Error | undefined;
-  };
-  const made: HandlerEntry = {
-    fn: fn as Fn<never>,
-    view,
-    explicit,
-    inputSerde: serdes.input ?? (restate.serde.json as Serde<unknown>),
-    outputSerde: serdes.output ?? (restate.serde.json as Serde<unknown>),
-    asTerminalError: serdes.asTerminalError,
-    object,
-  };
+  refuseOptions(`${objectName}.${name}`, options);
+  const opts = { ...options } as HandlerOptions;
+  const made: HandlerEntry = { fn: fn as Fn<never>, view, options: opts, objectOptions, object };
   const sdk = wrap(objectName, name) as never;
   const handler = view ? restate.handlers.object.shared(opts, sdk) : restate.handlers.object.exclusive(opts, sdk);
   return { handler, entry: made };
@@ -390,16 +436,27 @@ function handlerOf(objectName: string, name: string, entry: unknown, view: boole
  * A virtual object whose state is a SQL database per key.
  *
  * - `schema`: the steps that make each key's database, in order, applied
- *   once per key by the first handler that uses it. A step that ran never
- *   changes: a change is a step of its own.
- * - `handlers`: they run one at a time per key, each with a
- *   {@link SessionContext}.
- * - `views`: they run beside the handlers, each with a {@link ViewContext}:
- *   they read, and write nothing.
+ *   once per key. A step that ran never changes: a change is a new step.
+ * - `handlers`: run one at a time per key, each with a {@link SessionContext}.
+ * - `views`: run beside the handlers, each with a {@link ViewContext}. They
+ *   only read.
  *
- * Each is a function, or `{ handler, ...options }` with the SDK's handler
+ * Each entry is a function, or `{ handler, ...options }` with SDK handler
  * options. A name is a handler or a view, not both. `description`,
- * `metadata` and `options` are the SDK's object fields.
+ * `metadata` and `options` are the SDK object fields.
+ *
+ *   const notes = restate.sessionObject({
+ *     name: 'notes',
+ *     schema: ['CREATE TABLE notes (text TEXT NOT NULL)'],
+ *     handlers: {
+ *       add: async (ctx, text: string) => {
+ *         await ctx.db.execute('INSERT INTO notes (text) VALUES (?)', [text]);
+ *       },
+ *     },
+ *     views: {
+ *       list: async (ctx) => ctx.db.query<{ text: string }>('SELECT text FROM notes'),
+ *     },
+ *   });
  */
 export function sessionObject<
   P extends string,
@@ -415,17 +472,12 @@ export function sessionObject<
   metadata?: Record<string, string>;
   options?: restate.ObjectOptions;
 }): VirtualObjectDefinition<P, Functions<H> & Functions<V>> {
-  // Every way the SDK hands out a request handler now routes this object's
-  // invocations to the explicit recovery VM (`endpoint.ts`). Installed here
-  // rather than on import: the package declares `sideEffects: false`.
+  // Here rather than on import, because the package declares `sideEffects: false` (see endpoint.ts).
   patchEndpoint();
   const { name, schema, handlers = {}, views = {}, description, metadata, options } = definition;
   const both = Object.keys(handlers).filter((key) => key in views);
   if (both.length > 0) throw new Error(`${name}: ${both.join(', ')} is a handler and a view: name one otherwise`);
-  // Its state is its database's: which keys an invocation starts with is the session object's own.
-  if (options && ('state' in options || 'enableLazyState' in options)) {
-    throw new Error(`${name}: a session object sets its state options itself: leave out state and enableLazyState`);
-  }
+  refuseOptions(name, options);
   const object: ObjectState = { config: { schema: schema ? new Schema(name, schema) : undefined } };
   const sdkHandlers: Record<string, (ctx: restate.ObjectContext, input?: unknown) => Promise<unknown>> = {};
   const entries = new Map<string, HandlerEntry>();
@@ -434,7 +486,7 @@ export function sessionObject<
     [true, views],
   ] as const) {
     for (const [key, value] of Object.entries(map)) {
-      const { handler, entry } = handlerOf(name, key, value, view, object);
+      const { handler, entry } = handlerOf(name, key, value, view, object, options);
       sdkHandlers[key] = handler;
       entries.set(key, entry);
     }
@@ -443,99 +495,96 @@ export function sessionObject<
     name,
     description,
     handlers: sdkHandlers,
-    metadata: { ...sqlMetadata, ...metadata },
+    ...(metadata !== undefined ? { metadata } : {}),
     options: { ...sqlOptions, ...options },
   });
-  object.definition = made;
   OBJECT.on(made, { object, entries });
   return made;
 }
 
-/** The scope of `ctx`, a session object's handler's context. */
-function scopeOfHandler(ctx: SessionContext, of: string) {
-  const scope = scopeOf(ctx);
-  if (scope === undefined) throw new restate.TerminalError(`${of} takes a session object's ctx`);
-  return scope;
+// --- What the explicit recovery protocol adds, for libraries (provisional:
+// the user-facing shape is still to design). Each works from a handler's or a
+// view's context of an attempt on the VM, and throws a TerminalError from any
+// other. `readSignal` is a wait on Restate as a `ctx.rpc` is: an owed
+// cancellation fails it before it is made, and one that arrives while it waits
+// rejects it (see stop.ts). The invocation state's reads (`get`, `keys`) and
+// `flush` are the session's own waits: a cancellation neither refuses nor
+// rejects them.
+
+/** The VM's driver of the attempt whose context `ctx` is. */
+function driverOf(ctx: SessionContext | ViewContext, of: string): AttemptDriver {
+  const driver = HOST.of(ctx)?.driver;
+  if (driver === undefined) throw new restate.TerminalError(`${of} takes the context of an attempt served by Restate`);
+  return driver;
 }
 
 /**
- * Call `target`, and resolve to the id of the call's invocation (`inv_1f…`),
- * not waiting for its result: for a library that waits for it by
- * {@link attach}. It is a call, not a send: a handler with
- * `explicitCancellation` whose `cancelCalls` cancels the calls of its
- * attempt cancels this one too, as a send's would not be.
- *
- * Its result is left as it comes. A call of a workflow's `run` whose run of
- * that id started already fails ("the workflow method was already
- * invoked"), whatever its idempotency key, but its invocation id is that
- * run's: so a new attempt that calls again gets the id of the run an
- * earlier one started, and its `cancelCalls` cancels that run.
+ * The invocation's own state: every attempt of the invocation finds it, no
+ * other invocation does, and it ends with the invocation. Bytes only. For
+ * progress a handler must find again on its next attempt (what it already
+ * did), apart from the object's database.
  */
-export async function start(ctx: SessionContext, target: Target & CallOptions): Promise<string> {
-  const { service, key, handler, input, inputSerde, idempotencyKey, headers } = target;
-  const called = scopeOfHandler(ctx, 'start').sdk.genericCall({
-    service,
-    method: handler,
-    key,
-    parameter: input,
-    inputSerde: inputSerde ?? restate.serde.json,
-    outputSerde: restate.serde.binary,
-    idempotencyKey,
-    headers,
-  });
-  return String(await called.invocationId);
+export interface InvocationState {
+  get(key: string): Promise<Uint8Array | null>;
+  set(key: string, value: Uint8Array): void;
+  clear(key: string): void;
+  clearAll(): void;
+  keys(): Promise<string[]>;
+}
+
+/** Throws a TerminalError if `ctx` is a view's: a view writes and sends nothing. */
+function refusedInView(ctx: SessionContext | ViewContext, of: string): void {
+  if (!('working' in ctx))
+    throw new restate.TerminalError(`${of} takes a handler's context: a view writes and sends nothing`);
 }
 
 /**
- * The result of invocation `invocationId` (such as {@link start}'s), once it
- * ends: its output, or its terminal error. Waiting for it cancels nothing
- * when the attempt ends: the invocation is its own.
+ * The invocation state of the invocation whose context `ctx` is: see
+ * {@link InvocationState}. A view's reads it; its writes throw a TerminalError.
  */
-export function attach<O = unknown>(
-  ctx: SessionContext,
+export function invocationState(ctx: SessionContext | ViewContext): InvocationState {
+  const view = !('working' in ctx);
+  const writes = (of: string) => {
+    if (view) refusedInView(ctx, `invocationState(ctx).${of}`);
+  };
+  const driver = driverOf(ctx, 'invocationState');
+  return {
+    get: (key) => driver.stateGet('invocation', key),
+    set: (key, value) => (writes('set'), driver.stateSet('invocation', key, value)),
+    clear: (key) => (writes('clear'), driver.stateClear('invocation', key)),
+    clearAll: () => (writes('clearAll'), driver.stateClearAll('invocation')),
+    keys: () => driver.stateKeys('invocation'),
+  };
+}
+
+/**
+ * The `index`-th signal named `name` (from 0) the invocation of `ctx`
+ * received: its payload, `null` if it carries nothing, or a TerminalError if
+ * it carries a failure. It waits for it: an attempt shut down meanwhile
+ * suspends, and the signal's arrival wakes the invocation. The caller keeps
+ * the index. A signal is sent through Restate's admin API
+ * (`POST /invocations/<id>/signals/<name>`) or {@link sendSignal}.
+ */
+export function readSignal(ctx: SessionContext | ViewContext, name: string, index = 0): Promise<Uint8Array | null> {
+  return driverOf(ctx, 'readSignal').signalRead(name, index);
+}
+
+/**
+ * Send the signal `name` to invocation `invocationId`, with `value`, a
+ * failure, or nothing. An `invocationId` that is not an invocation id throws a
+ * `TerminalError` (400): nothing is sent, and the handler may catch it.
+ */
+export function sendSignal(
+  ctx: SessionContext | ViewContext,
   invocationId: string,
-  outputSerde: Serde<O> = restate.serde.json as Serde<O>,
-): Promise<O> {
-  const { sdk } = scopeOfHandler(ctx, 'attach');
-  return sdk.invocation(restate.InvocationIdParser.fromString(invocationId)).attach(outputSerde);
+  name: string,
+  value?: Uint8Array | restate.TerminalError,
+): void {
+  refusedInView(ctx, 'sendSignal');
+  driverOf(ctx, 'sendSignal').signalSend(invocationId, name, value);
 }
 
-/** The SDK's context behind `ctx`, a handler's with `explicitCancellation: true`. */
-function explicitOf(ctx: SessionContext, of: string) {
-  const scope = scopeOfHandler(ctx, of);
-  if (!scope.explicitCancellation) {
-    throw new restate.TerminalError(`${of} takes the ctx of a handler with explicitCancellation: true`);
-  }
-  return restate.internal.asInternal(scope.sdk);
+/** Resolves once every action the attempt of `ctx` made before it is applied by Restate. */
+export function flush(ctx: SessionContext | ViewContext): Promise<void> {
+  return driverOf(ctx, 'flush').flushActions();
 }
-
-/**
- * Resolves when Restate cancels the invocation of `ctx`, a handler's with
- * `explicitCancellation: true`, whose awaits are left as they are: for a
- * library that stops its own work then (a model's request, say).
- *
- * It watches for the cancellation, and holds nothing: awaited alone, it does
- * not suspend the invocation, and Restate is not told that the handler waits
- * (a heartbeat, in `ctx.working`, tells Restate the attempt makes progress
- * instead). The cancel signal comes while Restate keeps
- * the invocation's input open. Once Restate closed it (the handler sent and
- * got nothing for the inactivity timeout), a cancellation resolves this at
- * the handler's next await of Restate's, which suspends the invocation and
- * resumes it at once, or not at all if it awaits nothing more.
- *
- * So it is not a way to park a handler until it is cancelled. One that
- * awaits this and nothing else is not suspended: its attempt is shut down at
- * the inactivity timeout and started again at once, and so on until the
- * cancellation comes.
- */
-export const cancelled = async (ctx: SessionContext): Promise<void> => {
-  await explicitOf(ctx, 'cancelled').cancellation();
-};
-
-/**
- * Cancel the calls the attempt of `ctx` made, as a cancelled invocation's
- * would be: a handler's with `explicitCancellation: true`.
- */
-export const cancelCalls = async (ctx: SessionContext): Promise<void> => {
-  await explicitOf(ctx, 'cancelCalls').cancelPreviousCalls();
-};

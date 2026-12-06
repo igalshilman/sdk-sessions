@@ -75,6 +75,24 @@ describe("a key's other database", () => {
     expect(map).toEqual(stored);
   });
 
+  it('[S-35] is refused once the handler returned, while the attempt ends the databases it opened', async () => {
+    let slow = false;
+    const held = Promise.withResolvers<void>();
+    const attempt = sqlAttempt({ map: new Map(), onAwait: () => (slow ? held.promise : Promise.resolve()) });
+    const ended = attempt.end(async () => {
+      slow = true;
+      // Its open waits on the store, and the attempt's end waits for it.
+      void database(attempt.db, 'library')
+        .values('SELECT 1')
+        .catch(() => {});
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Code still running after the handler returned.
+    expect(() => database(attempt.db, 'late')).toThrow(/ended/);
+    held.resolve();
+    await ended;
+  });
+
   it('is refused once the handler ended', async () => {
     const attempt = sqlAttempt({ map: new Map() });
     await attempt.end(async () => {});

@@ -1,10 +1,30 @@
-// The restate-server the tests against a Restate server start: RESTATE_SERVER
-// if set, or else the release that @restatedev/restate-server installs for
-// this platform (its version is in package.json).
-import { createRequire } from 'node:module';
+// The restate-server the tests against a Restate server start: the binary
+// RESTATE_SERVER names, which must serve the explicit recovery protocol. No
+// released restate-server does: take the one in the runtime's image, as CI
+// does. The server is started with the protocol's experimental flag on.
+import { type ChildProcess, spawn, type SpawnOptions } from 'node:child_process';
 
-const fromPackage = createRequire(createRequire(import.meta.url).resolve('@restatedev/restate-server/package.json'));
+const IMAGE = 'ghcr.io/restatedev/restate:session-objects-protocol';
 
-export const RESTATE_SERVER =
-  process.env.RESTATE_SERVER ??
-  fromPackage.resolve(`@restatedev/restate-server-${process.platform}-${process.arch}/bin/restate-server`);
+/** Why there is no server to start: what to set, and how to get the binary. */
+const unset = `RESTATE_SERVER is not set. The suites start a restate-server with the explicit recovery protocol, which no
+released server has. Take the one in the runtime's image (it needs glibc 2.39 or later):
+
+  id=$(docker create ${IMAGE})
+  docker cp "$id:/usr/local/bin/restate-server" ./restate-server && docker rm "$id"
+  RESTATE_SERVER=$PWD/restate-server pnpm --filter e2e <suite>`;
+
+/** The binary to start, or a failure saying what to set. */
+export function restateServer(): string {
+  const binary = process.env.RESTATE_SERVER;
+  if (!binary) throw new Error(unset);
+  return binary;
+}
+
+/** Start the restate-server with `args`, its environment `options.env` (else this process's) and the protocol's flag. */
+export function spawnServer(args: string[], options: SpawnOptions = {}): ChildProcess {
+  return spawn(restateServer(), args, {
+    ...options,
+    env: { ...(options.env ?? process.env), RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL: 'true' },
+  });
+}

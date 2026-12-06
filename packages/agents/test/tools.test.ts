@@ -1,413 +1,86 @@
-// Restate's own tools (@restatedev/agents' call, send, workflow and signal), run
-// with a fake context that records the calls they make.
+// A pi tool kept alive and stopped by the attempt's stop signal, offline, on
+// the slow service's scripted model (test/slow.ts, shaped as the examples),
+// with a tool that works itself and calls nothing: while it works the attempt
+// is kept alive (a scope is open), and a cancellation aborts its work at once,
+// through the signal pi hands it, and ends the turn with the `CancelledError`;
+// the attempt's end aborts it too, and the retried attempt goes on. A tool
+// that ignores its signal runs to its end: pi waits for it before the turn
+// ends as cancelled.
+import { performance } from 'node:perf_hooks';
 import * as restate from '@restatedev/sessions';
-import { call, sessionObject, send, signal, subagent, tool, workflow, type Tool } from '@restatedev/agents';
-import { withCompanion } from '../src/companion.ts';
-import { type AttemptContext, contextOf, invoke } from '@restatedev/sessions/internal';
-import { fakeContext, type Made, memoryDatabase } from '@restatedev/sessions/test/support';
 import { describe, expect, it } from 'vitest';
-import { z } from 'zod';
-import { settleCalls as settle } from '../src/calls.ts';
-import { Conversation, type Entry } from '../src/conversation.ts';
-import { calling, type Item, ITEMS } from './fakes/items.ts';
-import { scopes } from './support.ts';
+import { answer as pi, slow } from './slow.ts';
+import { asked } from './fakes/slow.ts';
+import { objectOf, until } from './attempt.ts';
 
-/** Whether a turn that called `call_1` and stored `output` (an error if `error`) as its result has the call's result. */
-function storedAs(output: string, error = false) {
-  const entries: Entry<Item>[] = [
-    { n: 0, item: { role: 'user', text: 'go' }, prompt: 'p0' },
-    { n: 1, item: calling('call_1') },
-    { n: 2, item: error ? { result: 'call_1', output: `Error: ${output}` } : { result: 'call_1', output } },
-  ];
-  const turn = new Conversation(undefined as unknown as restate.Database, ITEMS, entries).turn;
-  return (id: string, failed?: string) => turn.stored(id, failed);
-}
+/** The runs of the tool's work since `from`. */
+const worked = (from: number) => asked.slice(from).filter((r) => r.text === '(work)');
 
-const orders = restate.service({ name: 'orders', handlers: { status: async (_ctx, _order: string) => 'shipped' } });
-const carts = restate.object({
-  name: 'carts',
-  handlers: { add: async (_ctx: restate.ObjectContext, _item: string) => 1 },
-});
-const refund = restate.workflow({
-  name: 'refund',
-  handlers: { run: async (_ctx: restate.WorkflowContext, _order: string) => 'refunded' },
-});
+describe('pi, a tool that works itself', () => {
+  it('is kept alive while it works, and answers once it is done: the model is asked twice', async () => {
+    const from = asked.length;
+    const o = objectOf(slow, async () => undefined);
+    const run = o.run('inv1', (ctx) => pi(ctx, 'First', { seconds: 0.05, workSeconds: 0.5 }));
+    await until(() => worked(from).length > 0, 'the tool’s work');
+    expect(o.open()).toBeGreaterThan(0);
+    expect(await run.result).toMatch(/^Answered after 0.05 s/);
+    expect(worked(from)).toEqual([expect.objectContaining({ how: 'answered' })]);
+    expect(asked.slice(from).filter((r) => r.text !== '(work)')).toHaveLength(2);
+  }, 20_000);
 
-/** A context, keyed `alice`, of invocation `inv1`, recording what is called and sent, with the object's database in `state`. */
-function context(state = new Map<string, Uint8Array>(), working?: ReturnType<typeof scopes>['working']) {
-  const made: Record<string, unknown>[] = [];
-  // The SDK's context behind the handler's: what the agent calls and sends.
-  const sdk = {
-    ...(working ? { working } : {}),
-    key: 'alice',
-    request: () => ({ id: 'inv1', target: { service: 'assistant', handler: 'chat', key: 'alice' } }),
-    // A call's invocation is the workflow run's of its key, as Restate's is.
-    genericCall: ((c: Record<string, unknown>) => {
-      made.push({ kind: 'call', ...c });
-      const result = Promise.resolve(c.method === 'wait' ? 'approved' : `${String(c.method)} done`);
-      return Object.assign(result, { invocationId: Promise.resolve(`inv_${String(c.service)}_${String(c.key)}`) });
-    }) as (c: Record<string, unknown>) => Promise<unknown>,
-    genericSend: (c: Record<string, unknown>) => void made.push({ kind: 'send', ...c }),
-    invocation: (id: string) => ({
-      attach: async () => {
-        made.push({ kind: 'attach', id });
-        return 'run done';
-      },
-    }),
-  };
-  // An object with a companion, as `sessionObject()` makes one.
-  const ctx = contextOf(sdk as unknown as AttemptContext, memoryDatabase(state), {
-    definition: withCompanion({ name: 'assistant' }),
-  });
-  return { made, ctx, sdk };
-}
-
-/** The tool `t` run as the model's tool call `call_1`, with `input` as the model gave it. */
-function run(t: Tool, input: Record<string, unknown>) {
-  const { made, ctx } = context();
-  return t.run(input, { ctx, callId: 'call_1' }).then((result) => ({ result, made }));
-}
-
-const fields = (t: Tool) => Object.keys(z.toJSONSchema(t.input).properties ?? {});
-
-describe('tool', () => {
-  it('answers arguments that do not fit its input with what is wrong, and does not run', async () => {
-    const t = subagent(sessionObject({ name: 'coder', handlers: { chat: async () => 'done' } }));
-    const { result, made } = await run(t, { name: 'Fizz Buzz', task: 'Write it' });
-    expect(result).toMatch(/^Error: the arguments do not fit the tool's input:/);
-    expect(result).toMatch(/name/);
-    expect(made).toEqual([]);
-  });
-
-  it('runs kept alive only with keepalive', async () => {
-    const kept = scopes();
-    const { ctx } = context(undefined, kept.working);
-    const seen: Record<string, number> = {};
-    const of = (name: string, keepalive?: boolean) =>
-      tool({
-        name,
-        description: name,
-        input: z.object({}),
-        keepalive,
-        run: () => {
-          seen[name] = kept.open;
-          return 'done';
-        },
-      });
-    await of('quick').run({}, { ctx, callId: 'call_1' });
-    await of('long', true).run({}, { ctx, callId: 'call_2' });
-    expect(seen).toEqual({ quick: 0, long: 1 });
-    expect(kept.open).toBe(0);
-  });
-});
-
-describe('call', () => {
-  it("calls a service's handler, once per tool call", async () => {
-    const t = call(orders, 'status', { description: 'An order', input: z.object({ order: z.string() }) });
-    expect(t.name).toBe('orders_status');
-    expect(fields(t)).toEqual(['order']);
-    const { result, made } = await run(t, { order: '103' });
-    expect(result).toBe('status done');
-    expect(made).toMatchObject([
-      { kind: 'call', service: 'orders', method: 'status', key: undefined, parameter: { order: '103' } },
+  it('is stopped by a cancellation: its work ends as aborted at once, the turn with the CancelledError, and the next message is one request', async () => {
+    const from = asked.length;
+    const o = objectOf(slow, async () => undefined);
+    const first = o.run('inv1', (ctx) => pi(ctx, 'First', { seconds: 0.05, workSeconds: 30 }));
+    await until(() => worked(from).length > 0, 'the tool’s work');
+    expect(o.open()).toBeGreaterThan(0);
+    const cancelled = performance.now();
+    first.cancel();
+    await expect(first.result).rejects.toBeInstanceOf(restate.CancelledError);
+    expect(performance.now() - cancelled).toBeLessThan(1_000);
+    const [work] = worked(from);
+    expect(work).toMatchObject({ how: 'aborted' });
+    expect(work!.ended! - cancelled).toBeLessThan(1_000);
+    // No model request is answered after the cancellation.
+    for (const request of asked.slice(from).filter((r) => r.began >= cancelled)) expect(request.how).toBe('aborted');
+    const before = asked.length;
+    const second = await o.run('inv2', (ctx) => pi(ctx, 'Second', { seconds: 0.05 })).result;
+    expect(second).toMatch(/^Answered after 0.05 s/);
+    expect(asked.slice(before).map(({ text, how }) => ({ text, how }))).toEqual([
+      { text: expect.stringContaining('Second'), how: 'answered' },
     ]);
-    expect(made[0]?.idempotencyKey).toBe('inv1:call_1');
-  });
-
-  it("asks the model for an object's key, unless it is given", async () => {
-    const chosen = call(carts, 'add', { description: 'Add', input: z.object({ item: z.string() }) });
-    expect(fields(chosen)).toEqual(['key', 'item']);
-    expect((await run(chosen, { key: 'bob', item: 'pear' })).made[0]).toMatchObject({
-      key: 'bob',
-      parameter: { item: 'pear' },
-    });
-
-    const own = call(carts, 'add', {
-      description: 'Add',
-      input: z.object({ item: z.string() }),
-      key: (ctx) => ctx.key,
-    });
-    expect(fields(own)).toEqual(['item']);
-    expect((await run(own, { item: 'pear' })).made[0]).toMatchObject({ key: 'alice', parameter: { item: 'pear' } });
-  });
-
-  it('passes no input to a handler that takes none', async () => {
-    const t = call(orders, 'status', { description: 'All' });
-    expect(fields(t)).toEqual([]);
-    expect((await run(t, {})).made[0]?.parameter).toBeUndefined();
-  });
+  }, 20_000);
 });
 
-describe('send', () => {
-  it('sends once per tool call, after a delay, and does not wait', async () => {
-    const t = send(orders, 'status', {
-      description: 'Later',
-      input: z.object({ order: z.string() }),
-      delay: { minutes: 5 },
-    });
-    const { result, made } = await run(t, { order: '103' });
-    expect(result).toBe('sent to orders/status');
-    expect(made).toMatchObject([
-      { kind: 'send', service: 'orders', delay: { minutes: 5 }, idempotencyKey: 'inv1:call_1' },
-    ]);
-  });
+describe('pi, a tool whose attempt ends while it works', () => {
+  it('is stopped at once, and the retried attempt goes on with the turn and answers', async () => {
+    const from = asked.length;
+    const o = objectOf(slow, async () => undefined);
+    const first = o.run('inv1', (ctx) => pi(ctx, 'First', { seconds: 0.05, workSeconds: 30 }));
+    await until(() => worked(from).length > 0, 'the tool’s work');
+    const killed = performance.now();
+    first.kill();
+    await until(() => worked(from)[0]!.how !== undefined, 'the work’s end', 1_000);
+    expect(worked(from)[0]).toMatchObject({ how: 'aborted' });
+    expect(worked(from)[0]!.ended! - killed).toBeLessThan(1_000);
+    const retried = await o.run('inv1', (ctx) => pi(ctx, 'First', { seconds: 0.05, workSeconds: 0.05 })).result;
+    expect(retried).toMatch(/^Answered after 0.05 s/);
+  }, 20_000);
 });
 
-describe('workflow', () => {
-  it('runs a workflow of its own per tool call, to its result: called, then waited for by its invocation id', async () => {
-    const t = workflow(refund, { description: 'Refund', input: z.object({ order: z.string() }) });
-    expect(t.name).toBe('refund');
-    const { result, made } = await run(t, { order: '103' });
-    expect(result).toBe('run done');
-    // Its result is not awaited: Restate refuses a second call of a run,
-    // which a new attempt makes, but its invocation id is the run's.
-    expect(made).toMatchObject([
-      { kind: 'call', service: 'refund', method: 'run', key: 'alice-call_1', parameter: { order: '103' } },
-      { kind: 'attach', id: 'inv_refund_alice-call_1' },
-    ]);
-    expect(made[0]?.idempotencyKey).toBeUndefined();
-  });
-
-  it('a new attempt waits for the run the first started, under the same id', async () => {
-    const t = workflow(refund, { description: 'Refund', input: z.object({ order: z.string() }) });
-    const state = new Map<string, Uint8Array>();
-    const first = context(state);
-    await t.run({ order: '103' }, { ctx: first.ctx, callId: 'call_1' });
-    const again = context(state);
-    await t.run({ order: '103' }, { ctx: again.ctx, callId: 'call_1' });
-    expect(again.made).toMatchObject([
-      { kind: 'call', key: 'alice-call_1' },
-      { kind: 'attach', id: 'inv_refund_alice-call_1' },
-    ]);
-  });
-
-  it("call of a workflow's run runs it as the workflow tool does", async () => {
-    const t = call(refund, 'run', { description: 'Refund', input: z.object({ order: z.string() }) });
-    const { result, made } = await run(t, { key: 'r1', order: '103' });
-    expect(result).toBe('run done');
-    expect(made).toMatchObject([
-      { kind: 'call', service: 'refund', method: 'run', key: 'r1', parameter: { order: '103' } },
-      { kind: 'attach', id: 'inv_refund_r1' },
-    ]);
-  });
-});
-
-describe('signal', () => {
-  it("waits on the agent's own companion, at its key, once per tool call, for what the model says", async () => {
-    const t = signal('approval', { description: 'Wait for a manager', input: z.object({ order: z.string() }) });
-    expect(t.name).toBe('wait_for_approval');
-    expect(fields(t)).toEqual(['order']);
-    const { result, made } = await run(t, { order: '103' });
-    expect(result).toBe('approved');
-    expect(made).toMatchObject([
-      {
-        service: 'assistant.prebuilt.restate',
-        key: 'alice',
-        method: 'wait',
-        parameter: { id: 'inv1:call_1', name: 'approval', input: { order: '103' } },
-        idempotencyKey: 'inv1:call_1',
-      },
-    ]);
-  });
-});
-
-describe('tool', () => {
-  it('runs `run`, which may answer at once, with the tool call and its idempotency key', async () => {
-    const t = tool({
-      name: 'echo',
-      description: 'Echo',
-      input: z.object({ text: z.string() }),
-      run: ({ text }, { callId, idempotencyKey }) => ({ text, callId, idempotencyKey }),
-    });
-    expect(JSON.parse((await run(t, { text: 'hi' })).result)).toEqual({
-      text: 'hi',
-      callId: 'call_1',
-      idempotencyKey: 'inv1:call_1',
-    });
-  });
-});
-
-describe("Restate's tools", () => {
-  it('make a call again with the call id of the attempt that first made it', async () => {
-    const t = call(orders, 'status', { description: 'An order', input: z.object({ order: z.string() }) });
-    const state = new Map<string, Uint8Array>();
-    // An attempt makes the call, and ends (a crash, a suspension) before it answers.
-    const first = context(state);
-    const made = Promise.withResolvers<void>();
-    first.sdk.genericCall = () => (made.resolve(), new Promise(() => {}));
-    void t.run({ order: '103' }, { ctx: first.ctx, callId: 'call_1' });
-    // Stored before it is made.
-    await made.promise;
-    // The next attempt's model makes it again, as a new tool call: it is the same call.
-    const next = context(state);
-    await t.run({ order: '103' }, { ctx: next.ctx, callId: 'call_2' });
-    // With another input, it is another call.
-    await t.run({ order: '104' }, { ctx: next.ctx, callId: 'call_3' });
-    // Once answered, the same input is a call of its own.
-    await t.run({ order: '103' }, { ctx: next.ctx, callId: 'call_4' });
-    expect(next.made.map((m) => m.idempotencyKey)).toEqual(['inv1:call_1', 'inv1:call_3', 'inv1:call_4']);
-  });
-
-  it('make a call that answered again, until the framework stored its result', async () => {
-    const t = call(orders, 'status', { description: 'An order', input: z.object({ order: z.string() }) });
-    const state = new Map<string, Uint8Array>();
-    // An attempt makes the call, which answers; it crashes before the framework stores the result.
-    const first = context(state);
-    await t.run({ order: '103' }, { ctx: first.ctx, callId: 'call_1' });
-    // The next attempt's model makes it again, as a new tool call: it is the same call.
-    const next = context(state);
-    await t.run({ order: '103' }, { ctx: next.ctx, callId: 'call_2' });
-    // The framework stores its result (under the new id), which a publish settles.
-    await settle(next.ctx, (id) => id === 'call_2');
-    // A later attempt's model making it again makes a call of its own.
-    const last = context(state);
-    await t.run({ order: '103' }, { ctx: last.ctx, callId: 'call_3' });
-    expect([...first.made, ...next.made, ...last.made].map((m) => m.idempotencyKey)).toEqual([
-      'inv1:call_1',
-      'inv1:call_1',
-      'inv1:call_3',
-    ]);
-  });
-
-  it('make a call that answered again, after the framework gave it an interruption error', async () => {
-    const t = call(orders, 'status', { description: 'An order', input: z.object({ order: z.string() }) });
-    const state = new Map<string, Uint8Array>();
-    const first = context(state);
-    await t.run({ order: '103' }, { ctx: first.ctx, callId: 'call_1' });
-    // Resumed, the DeepSeek Harness gives the call an error, which is not its result: the model makes it again.
-    const next = context(state);
-    await settle(next.ctx, storedAs('Tool execution was interrupted', true));
-    await t.run({ order: '103' }, { ctx: next.ctx, callId: 'call_2' });
-    expect(next.made.map((m) => m.idempotencyKey)).toEqual(['inv1:call_1']);
-  });
-
-  it('make a call that failed for good as a call of its own, once the framework stored its error', async () => {
-    const t = call(orders, 'status', { description: 'An order', input: z.object({ order: z.string() }) });
-    const state = new Map<string, Uint8Array>();
-    const first = context(state);
-    first.sdk.genericCall = async (c: Record<string, unknown>) => {
-      first.made.push({ kind: 'call', ...c });
-      throw new restate.TerminalError('busy, try again');
-    };
-    const failed = await t.run({ order: '103' }, { ctx: first.ctx, callId: 'call_1' });
-    expect(failed).toBe('Error: busy, try again');
-    // The framework stored that error as the call's result; the attempt then
-    // ended (a suspension), and the model, resumed, tries again.
-    const next = context(state);
-    await settle(next.ctx, storedAs(failed));
-    await t.run({ order: '103' }, { ctx: next.ctx, callId: 'call_2' });
-    expect(next.made.map((m) => m.idempotencyKey)).toEqual(['inv1:call_2']);
-  });
-
-  it('make a call whose result is stored as a call of its own, in an attempt that made none yet', async () => {
-    const t = call(orders, 'status', { description: 'An order', input: z.object({ order: z.string() }) });
-    const state = new Map<string, Uint8Array>();
-    const first = context(state);
-    await t.run({ order: '103' }, { ctx: first.ctx, callId: 'call_1' });
-    // The framework stored its result, and the attempt ended before a publish settled it.
-    const next = context(state);
-    await settle(next.ctx, (id) => id === 'call_1');
-    await t.run({ order: '103' }, { ctx: next.ctx, callId: 'call_2' });
-    expect(next.made.map((m) => m.idempotencyKey)).toEqual(['inv1:call_2']);
-  });
-
-  it('make two calls of the same input in one attempt', async () => {
-    const t = call(orders, 'status', { description: 'An order', input: z.object({ order: z.string() }) });
-    const { ctx, made } = context();
-    await Promise.all([
-      t.run({ order: '103' }, { ctx, callId: 'call_1' }),
-      t.run({ order: '103' }, { ctx, callId: 'call_2' }),
-    ]);
-    expect(made.map((m) => m.idempotencyKey)).toEqual(['inv1:call_1', 'inv1:call_2']);
-  });
-});
-
-describe('subagent', () => {
-  it('hands a task to the agent keyed after this one and the task, once per tool call', async () => {
-    const t = subagent(carts, { description: 'a cart agent', handler: 'add' });
-    expect(t.name).toBe('carts');
-    expect(fields(t)).toEqual(['name', 'task']);
-    const { result, made } = await run(t, { name: 'pears', task: 'add pears' });
-    expect(result).toBe('add done');
-    expect(made).toMatchObject([
-      { service: 'carts', key: 'alice.pears', method: 'add', parameter: 'add pears', idempotencyKey: 'inv1:call_1' },
-    ]);
-  });
-});
-
-describe('tool', () => {
-  it("answers a terminal error as the model's result, and lets any other fail the attempt", async () => {
-    const lookup = tool({
-      name: 'lookup',
-      description: 'Look an order up',
-      input: z.object({ order: z.string() }),
-      run: async ({ order }) => {
-        if (order === 'lost') throw new Error('connection reset');
-        throw new restate.TerminalError(`no order ${order}`);
-      },
-    });
-    expect((await run(lookup, { order: '7' })).result).toBe('Error: no order 7');
-    await expect(run(lookup, { order: 'lost' })).rejects.toThrow('connection reset');
-  });
-});
-
-/** An object with `handlers`, as a function that defines it. */
-const named = (handlers: Record<string, () => Promise<void>>) => () => sessionObject({ name: 'assistant', handlers });
-
-/** The names of the handlers of `o`, a sessionObject(). */
-const handlersOf = (o: object) => Object.keys((o as { object: object }).object);
-
-describe('object', () => {
-  it("refuses handlers of its own named as @restatedev/agents' own", () => {
-    expect(named({ signal: async () => {} })).toThrow("`signal` is a handler of @restatedev/agents' own");
-    expect(named({ pending: async () => {} })).toThrow("`pending` is a handler of @restatedev/agents' own");
-    expect(named({ clear: async () => {} })).toThrow("`clear` is a handler of @restatedev/agents' own");
-    // @ts-expect-error: a handler every object has
-    expect(() => sessionObject({ name: 'assistant', handlers: { signal: async () => {} } })).toThrow('`signal`');
-  });
-
-  it('has `clear` and `sync` only as an agent: one with a `messages` view', () => {
-    const desk = sessionObject({ name: 'desk', handlers: { chat: async () => '' } });
-    const agent = sessionObject({
-      name: 'agent',
-      handlers: { chat: async () => '' },
-      views: { messages: async () => ({ messages: [], more: false, cursor: 0 }) },
-    });
-    expect(handlersOf(desk)).not.toContain('clear');
-    expect(handlersOf(desk)).not.toContain('sync');
-    expect(handlersOf(agent)).toEqual(expect.arrayContaining(['clear', 'sync', 'erase']));
-  });
-
-  it('stops the message it answers, as its companion says, with a key of the request: a restarted `stop` stops the same', async () => {
-    const desk = sessionObject({ name: 'desk', handlers: { chat: async () => '' } });
-    const turn = restate.InvocationIdParser.fromString('inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl').toString();
-    const stop = async (answering: string | null) => {
-      const calls: Made[] = [];
-      const cancels: string[] = [];
-      const answer = () => ({ answering: answering && { invocationId: answering, since: '' }, waiting: [] });
-      const ctx = fakeContext({
-        map: new Map(),
-        service: 'desk',
-        key: 'alice',
-        id: 'inv_stop',
-        calls,
-        cancels,
-        answer,
-      });
-      return { stopped: await invoke(desk, 'stop', ctx), calls, cancels };
-    };
-    const { stopped, calls, cancels } = await stop(turn);
-    expect(stopped).toEqual({ stopped: turn });
-    expect(cancels).toEqual([turn]);
-    expect(calls).toEqual([
-      {
-        service: 'desk.prebuilt.restate',
-        method: 'status',
-        key: 'alice',
-        parameter: undefined,
-        idempotencyKey: 'inv_stop:stop',
-      },
-    ]);
-    expect(await stop(null)).toMatchObject({ stopped: { stopped: null }, cancels: [] });
-  });
+describe('a tool that ignores its signal, cancelled while it works', () => {
+  it('[C-4][A-20] pi: the tool runs to its end, and the turn then ends with the CancelledError', async () => {
+    const from = asked.length;
+    const o = objectOf(slow, async () => undefined);
+    const first = o.run('inv1', (ctx) => pi(ctx, 'First', { seconds: 0.05, workSeconds: 0.5, heeds: false }));
+    await until(() => worked(from).length > 0, 'the tool’s work');
+    first.cancel();
+    await expect(first.result).rejects.toBeInstanceOf(restate.CancelledError);
+    const ended = performance.now();
+    const [work] = worked(from);
+    expect(work).toMatchObject({ how: 'answered' });
+    expect(work!.ended!).toBeLessThanOrEqual(ended);
+    // The model is not asked for the tool's result: its request is aborted as it starts.
+    expect(asked.slice(from).filter((r) => r.text !== '(work)' && r.how === 'answered')).toHaveLength(1);
+  }, 20_000);
 });

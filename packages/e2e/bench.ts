@@ -5,7 +5,7 @@
 // replies, tool calls and tool output, as generated text that compresses
 // about as such text does; with PAYLOAD=random, random bytes, which do not.
 //
-//   pnpm --filter e2e bench [out.json]   (RESTATE_SERVER=/path/to/restate-server to use another)
+//   pnpm --filter e2e bench [out.json]   (RESTATE_SERVER=/path/to/restate-server: see restate-server.ts)
 //
 // It starts the server in a temporary directory and the objects in a child
 // process (so that a phase can restart them, cold), and prints one JSON row
@@ -20,7 +20,7 @@ import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as restate from '@restatedev/sessions';
 import { row } from '@restatedev/sessions/test/sql';
-import { RESTATE_SERVER } from './restate-server.ts';
+import { spawnServer } from './restate-server.ts';
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY, v);
   CREATE TABLE IF NOT EXISTS counter(id INTEGER PRIMARY KEY, n INTEGER);
@@ -235,7 +235,7 @@ async function phase(
 async function drive(out?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'sql-bench-'));
   const log = openSync(join(dir, 'server.log'), 'a');
-  const restateServer = spawn(RESTATE_SERVER, ['--base-dir', join(dir, 'server')], {
+  const restateServer = spawnServer(['--base-dir', join(dir, 'server')], {
     env: { ...process.env, RESTATE_BIND_IP: '127.0.0.1', RESTATE_LISTEN_MODE: 'tcp', RESTATE_LOG_FILTER: 'warn' },
     stdio: ['ignore', log, log],
   });

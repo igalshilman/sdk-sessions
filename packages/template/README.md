@@ -1,10 +1,10 @@
-# Tutorial: a wallet, from a database to agents
+# Tutorial: a wallet, from a database to an assistant
 
 In this tutorial you build one application step by step: a wallet for every
 user. It starts as a Restate virtual object, gets its own SQL database,
 learns to move money safely between wallets, and ends with an AI assistant
-that pays your friends, asks you before large transfers, and delegates to a
-savings coach.
+on pi that keeps its conversation in a database of its own and deposits into
+your wallet.
 
 Each lesson is one file that runs on its own: the wallet so far, trimmed to
 what the lesson needs, plus one new idea. The comment at the top of each file
@@ -24,17 +24,24 @@ where the lesson is:
 
 ```sh
 node src/01_object.ts                                                           # the lesson, on port 9080
-npx @restatedev/restate-server                                                  # Restate, in another terminal
-npx @restatedev/restate -y deployments register --force http://localhost:9080   # tell Restate where it is
+docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
+  -e RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true \
+  ghcr.io/restatedev/restate:session-objects-protocol
+npx @restatedev/restate -y deployments register --force http://host.docker.internal:9080   # tell Restate where it is
 curl localhost:8080/wallet/alice/hello
 ```
+
+Restate runs from the image of the runtime's `session-objects-protocol`
+branch, with the explicit recovery protocol's flag on
+([getting started](../../docs/getting-started.md#run-it)).
+It runs in Docker, so it reaches the lesson at `host.docker.internal`.
 
 To move on, stop the lesson, start the next one, and run the `register`
 command again. Keep Restate running: the wallets you filled in one lesson are
 still there in the next, just as a real application keeps its data across
 releases.
 
-Lessons 09 to 16 use OpenAI's models, with your API key in `OPENAI_API_KEY`.
+Lesson 09 uses OpenAI's models, with your API key in `OPENAI_API_KEY`.
 
 ## Part 1 · A database per key
 
@@ -54,38 +61,26 @@ Lessons 09 to 16 use OpenAI's models, with your API key in `OPENAI_API_KEY`.
 | [`07_calls.ts`](src/07_calls.ts)             | Calling another object, with an idempotency key               |
 | [`08_sends.ts`](src/08_sends.ts)             | Transfers: a send that is delivered only if the debit commits |
 
-## Part 3 · Agents
+## Part 3 · An assistant
 
-| Lesson                                           | You learn                                               |
-| ------------------------------------------------ | ------------------------------------------------------- |
-| [`09_prompt.ts`](src/09_prompt.ts)               | Asking a model from a handler, once                     |
-| [`10_agent.ts`](src/10_agent.ts)                 | An assistant in every wallet, with its own conversation |
-| [`11_tools.ts`](src/11_tools.ts)                 | Tools that read the wallet's database                   |
-| [`12_tool_writes.ts`](src/12_tool_writes.ts)     | A tool that moves money, once per tool call             |
-| [`13_restate_tools.ts`](src/13_restate_tools.ts) | Handlers as tools: paying a friend by their handle      |
-| [`14_approval.ts`](src/14_approval.ts)           | A person in the loop: confirming large transfers        |
-| [`15_subagents.ts`](src/15_subagents.ts)         | Delegating to another agent: a savings coach            |
-
-## Appendix
-
-| Lesson                                     | You learn                                          |
-| ------------------------------------------ | -------------------------------------------------- |
-| [`16_pi_durable.ts`](src/16_pi_durable.ts) | What `pi.prompt` does, written out with pi-durable |
+| Lesson                     | You learn                                                                                            |
+| -------------------------- | ---------------------------------------------------------------------------------------------------- |
+| [`09_pi.ts`](src/09_pi.ts) | pi on a session object with `withPi`: a conversation that survives a crash, and stops when cancelled |
 
 ## Tips
 
 - Restate's UI, at <http://localhost:9070>, shows every request and what it
   did, including the retries of lesson 06.
-- A request that waits (such as lesson 14's confirmation) keeps waiting
-  after you move on, and Restate retries it against whatever lesson serves
-  port 9080 then. Cancel it in the UI if it gets in the way.
-- To start over with empty wallets, stop Restate and delete the
-  `restate-data` directory it created.
+- A request that fails keeps being retried after you move on, against
+  whatever lesson serves port 9080 then. Cancel it in the UI if it gets in
+  the way.
+- To start over with empty wallets, stop Restate and start it again: the
+  container keeps its data only while it runs (`docker run --rm`).
 
 ## Next
 
-- [`@restatedev/sessions`](../sessions/README.md) and
-  [`@restatedev/agents`](../agents/README.md) cover everything the lessons use,
-  in full.
-- [The examples](../examples/README.md) are larger applications built the
-  same way.
+- [`@restatedev/sessions`](../sessions/README.md) covers everything the
+  lessons use, in full, and [`@restatedev/agents`](../agents/README.md) the
+  pi integration.
+- [The examples](../examples/README.md) put pi on a session object, with a
+  tool that moves money in another object.

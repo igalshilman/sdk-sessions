@@ -1,10 +1,10 @@
 /**
- * SQL in a virtual object: every key has a SQLite database of its own,
- * stored in Restate with the object's state. No database to run.
+ * SQL in a virtual object: every key has its own SQLite database, stored in
+ * Restate with the object's state. No database to run.
  *
  *   node basic/notes.ts
- *   npx @restatedev/restate-server   # Restate, in another terminal
- *   npx @restatedev/restate deployments register http://localhost:9080
+ *   # Restate, in another terminal, from its image: docs/getting-started.md, "Run it"
+ *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/notes/alice/add --json '"Buy milk"'
  *   curl localhost:8080/notes/alice/list
  */

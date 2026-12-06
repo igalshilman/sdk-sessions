@@ -17,6 +17,7 @@
  *   curl localhost:8080/wallet/alice/transfer --json '{"to": "bob", "amount": 30}'      # alice's balance after the transfer
  *   curl localhost:8080/wallet/bob/history                                              # ends with 30, from alice
  *   curl localhost:8080/wallet/alice/transfer --json '{"to": "bob", "amount": 5000}'    # fails, and bob gets nothing
+ *   curl localhost:8080/wallet/alice/transfer --json '{"to": "alice", "amount": 5}'     # fails: a transfer needs another wallet
  */
 import * as restate from '@restatedev/sessions';
 
@@ -41,8 +42,11 @@ const wallet = restate.sessionObject({
       return balanceOf(ctx.db);
     },
 
-    transfer: (ctx, { to, amount }: { to: string; amount: number }) =>
-      ctx.db.transaction(async (tx) => {
+    transfer: (ctx, { to, amount }: { to: string; amount: number }) => {
+      // The debit and the deposit share the transfer's id, which `entries` holds once: to the same wallet, the
+      // deposit would be ignored and the money lost.
+      if (to === ctx.key) throw new restate.TerminalError('A transfer needs another wallet');
+      return ctx.db.transaction(async (tx) => {
         // The transfer's id, the same on every attempt (06). Bob's wallet records it too.
         const id = ctx.request.id;
         // A retry finds the transfer already committed, with its send: it does nothing more.
@@ -53,7 +57,8 @@ const wallet = restate.sessionObject({
           tx.send(wallet, to).deposit({ id, amount, note: `from ${ctx.key}` }); // delivered once this commits
         }
         return balanceOf(tx);
-      }),
+      });
+    },
   },
   views: {
     balance: async (ctx) => balanceOf(ctx.db),

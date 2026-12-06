@@ -1,19 +1,27 @@
-// Serving one invocation of a session object's handler on the explicit
-// recovery VM (`driver.ts`), rather than through the SDK's journaled context,
-// which replays and would hold such a handler to one await at a time.
+// Serving one attempt of a session object's handler on the explicit recovery
+// protocol (`driver.ts`), rather than through the SDK's journaled context.
 //
 // The core takes a stream — the request's headers and body, and where to write
-// the response — so that a test can drive it with wire bytes and `serve.ts`
+// the response — so that a test can drive it with wire bytes and `endpoint.ts`
 // can hand it an HTTP/2 one. It is reached only for a session object's
 // handler; everything else a deployment serves stays the SDK's.
 import * as restate from '@restatedev/restate-sdk';
-import { millisOrDurationToMillis, type Serde } from '@restatedev/restate-sdk-core';
-import { AttemptDriver, AttemptFailed, AttemptShutDown } from './driver.ts';
-import { handlerEntry, invoke, type AttemptContext } from './object.ts';
-import { Vm, type VmHeader } from './vm.ts';
+import { millisOrDurationToMillis, type Duration } from '@restatedev/restate-sdk-core';
+import { AttemptDriver, AttemptFailed, AttemptShutDown, quiet } from './driver.ts';
+import type { AttemptHost } from './host.ts';
+import { type Invocation, type Log, silent } from './log.ts';
+import { handlerEntry, invoke, type SessionRequest } from './object.ts';
+import { refusedStatus, Vm, type VmHeader } from './vm.ts';
 
-/** The lowest service protocol version the VM accepts; the SDK serves anything below. */
-export const MIN_PROTOCOL = 7;
+/** The content type of the explicit recovery protocol's invocations, version 1. */
+export const CONTENT_TYPE = 'application/vnd.restate.invocation.explicitrecovery.v1';
+
+/**
+ * How long the response waits, after the attempt's last message, for Restate
+ * to close the request: Restate closes first, then the attempt (D35). One
+ * that never does is closed anyway.
+ */
+export const CLOSE_TIMEOUT_MS = 30_000;
 
 /** One invocation on the wire: what the core reads, and where it writes. */
 export interface Stream {
@@ -26,22 +34,6 @@ export interface Stream {
   close(): void;
 }
 
-/**
- * Whether this package serves `headers`' invocation, or the SDK does. The VM
- * accepts the service protocol V7 and V8 only.
- *
- * A Restate that speaks less once reached the SDK's VM through the selector.
- * That is gone, and a session object cannot run on a VM that replays, so an
- * older server cannot serve one at all: `endpoint.ts` answers such an
- * invocation itself rather than handing it on. Everything that is not a
- * session object is still the SDK's at any version it supports.
- */
-export function servedHere(headers: Readonly<Record<string, string | string[] | undefined>>): boolean {
-  const type = headers['content-type'];
-  const match = /application\/vnd\.restate\.invocation\.v(\d+)/.exec((Array.isArray(type) ? type[0] : type) ?? '');
-  return match !== null && Number(match[1]) >= MIN_PROTOCOL;
-}
-
 /** `headers` as the VM takes them. */
 function vmHeaders(headers: Readonly<Record<string, string | string[] | undefined>>): VmHeader[] {
   return Object.entries(headers).flatMap(([key, value]) =>
@@ -49,46 +41,86 @@ function vmHeaders(headers: Readonly<Record<string, string | string[] | undefine
   );
 }
 
+/** The attempts this process is serving, with what closes each one's response: a SIGTERM ends them (`goAway`). */
+const live = new Map<AttemptDriver, () => void>();
+
+/**
+ * The process is going away: end every attempt it serves with an unasked
+ * `ShutdownMessage` and close its response at once; Restate starts each
+ * again, elsewhere. Returns how many there were.
+ */
+export function goAway(): number {
+  const attempts = [...live];
+  for (const [driver, close] of attempts) {
+    driver.goAway();
+    close();
+  }
+  return attempts.length;
+}
+
 /**
  * Run one attempt of `definition`'s handler `name` over `stream`, and end its
- * response. `bidirectional` is false on a request/response transport, which
- * cannot serve such a handler: the VM fails the invocation at once, pausing
- * it, since no response could reach it.
+ * response. A request of another protocol family or version is answered with
+ * the status the VM refuses it with (415), and nothing runs. `log` gets a
+ * line for that refusal, for an attempt that fails and is retried, and for
+ * one the VM failed (a protocol failure): the error's message, never the
+ * input or a header.
  */
 export async function serveSession(
   definition: { name: string },
   name: string,
   stream: Stream,
-  { bidirectional = true } = {},
+  defaults: restate.DefaultServiceOptions = {},
+  log: Log = silent,
 ): Promise<void> {
-  const entry = handlerEntry(definition, name);
+  const entry = handlerEntry(definition, name, defaults);
   if (entry === undefined) throw new Error(`${definition.name}/${name} is no handler or view of a session object`);
 
-  const vm = new Vm(vmHeaders(stream.headers), bidirectional);
+  let vm: Vm;
+  try {
+    vm = new Vm(vmHeaders(stream.headers));
+  } catch (error) {
+    const status = refusedStatus(error);
+    // Its text may quote a header: the caller logs what it throws.
+    if (status === undefined) throw new Error('the VM could not start the invocation', { cause: error });
+    log(
+      'warn',
+      `${definition.name}/${name}: answered ${status}: the request is not on the explicit recovery protocol, version 1`,
+    );
+    // Not a 500: Restate offers the next lower version of its range on a 415.
+    stream.writeHead(status, {});
+    stream.close();
+    return;
+  }
   const head = vm.getResponseHead();
   stream.writeHead(head.statusCode, Object.fromEntries(head.headers.map(({ key, value }) => [key, value])));
 
   const driver = new AttemptDriver(vm, (chunk) => stream.write(chunk), {
     service: definition.name,
     handler: name,
-    shared: entry.view,
     explicitCancellation: entry.explicit,
+    inactivityTimeoutMs: entry.inactivityTimeoutMs,
   });
   // The database's store acts on the VM from the runtime's thread, in the
   // addon; this is how it asks for the tick that writes what it sent.
   vm.setScheduler(() => driver.scheduleTick());
 
-  // The response ends with the attempt, once the tick wrote its last words:
-  // not when the handler returns. Restate starts the next attempt only once
-  // it has, and a handler that Restate shut down at work of its own (outside
-  // `ctx.working`) runs on until that work is done, its actions throwing.
+  // The response closes once the attempt's last message is written and the
+  // runtime closed its side (it closes first), or when the process goes
+  // away: not when the handler returns. A handler that Restate shut down at
+  // work of its own (outside `ctx.working`) runs on until that work is done,
+  // its actions throwing.
   let closed = false;
+  const whenClosed = Promise.withResolvers<void>();
   const close = () => {
     if (closed) return;
     closed = true;
+    live.delete(driver);
     stream.close();
+    whenClosed.resolve();
   };
-  driver.whenEnded(() => setTimeout(close, 0));
+  live.set(driver, close);
+  driver.whenClosable(close);
 
   // The input pump: the only reader of the request body. It runs until the
   // body ends, beside the handler.
@@ -109,6 +141,7 @@ export async function serveSession(
     }
   })();
 
+  let invocation: Invocation | undefined;
   try {
     await ready.promise;
     if (driver.over !== undefined || !driver.isReadyToExecute()) return;
@@ -116,88 +149,130 @@ export async function serveSession(
     // either: a terminal failure ends the invocation, where a retryable one
     // would have Restate send the same bytes forever. The SDK's own handler
     // does the same for input its journal codec cannot decode.
-    let input: unknown;
-    try {
-      input = entry.inputSerde.deserialize(driver.body);
-    } catch (error) {
-      throw new restate.TerminalError(`failed to deserialize the input: ${(error as Error).message}`, {
-        errorCode: 400,
-      });
-    }
-    const output = await invoke(definition, name, contextOf(driver, stream.headers, vm), input);
+    const request = driver.request(new Map(Object.entries(stream.headers)));
+    invocation = { id: request.id, service: definition.name, handler: name };
+    let output: Uint8Array | undefined;
+    // The hooks' handler interceptors wrap all of it, as the SDK's do.
+    await intercepted(
+      entry.hooks,
+      request,
+    )(async () => {
+      let input: unknown;
+      try {
+        input = entry.inputSerde.deserialize(driver.body);
+      } catch (error) {
+        throw new restate.TerminalError(`failed to deserialize the input: ${(error as Error).message}`, {
+          errorCode: 400,
+        });
+      }
+      output = entry.outputSerde.serialize(await invoke(definition, name, hostOf(driver, request, vm), input, entry));
+    });
     // A cancellation that arrived while the handler ran is still cancelling
     // its calls: they go out before the attempt ends, or not at all.
     await driver.cancellingCalls;
-    driver.endSuccess(entry.outputSerde.serialize(output));
+    driver.endSuccess(output!);
   } catch (error) {
     await driver.cancellingCalls;
-    endWith(driver, error, entry.asTerminalError);
+    endWith(driver, error, entry.asTerminalError, (message) => log('warn', message, invocation));
   } finally {
-    await pump;
-    // The attempt's last words are buffered: a turn lets the tick write them.
+    if (driver.over instanceof AttemptFailed) log('warn', `the attempt failed: ${driver.over.message}`, invocation);
+    // The attempt's last words are buffered: a turn lets the tick write them,
+    // and the response closes once Restate closed the request too.
     await new Promise((resolve) => setTimeout(resolve, 0));
+    if (!closed) {
+      const timeout = setTimeout(close, CLOSE_TIMEOUT_MS);
+      timeout.unref?.();
+      await Promise.race([pump, whenClosed.promise]);
+      // The end of the input reached the VM: the tick that follows closes.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      driver.scheduleTick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // Restate closed the request, and the VM has no last message to write:
+      // it was shut down before it started, say. Nothing more will come.
+      if (!closed && driver.over !== undefined) close();
+      clearTimeout(timeout);
+    }
     close();
   }
 }
 
-/** End the attempt the way `error` says to. */
-function endWith(driver: AttemptDriver, error: unknown, asTerminalError?: (error: unknown) => Error | undefined): void {
-  if (error instanceof AttemptShutDown) return; // the attempt is over; nothing more is sent
-  // The handler option of the same name: an error it names ends the
-  // invocation rather than being retried. The SDK applies it, so this does.
-  if (asTerminalError !== undefined && !(error instanceof restate.TerminalError)) {
-    const terminal = asTerminalError(error);
-    if (terminal !== undefined) {
-      driver.endFailure(
-        terminal instanceof restate.TerminalError ? terminal : new restate.TerminalError(terminal.message),
-      );
-      return;
-    }
-  }
-  if (error instanceof restate.TerminalError) {
-    driver.endFailure(error);
-    return;
-  }
-  if (error instanceof AttemptFailed) return; // the VM wrote why
-  const retryable = error as { retryAfter?: number };
-  const thrown = error instanceof Error ? error : new Error(String(error));
-  driver.fail(thrown.message, thrown.stack, retryable.retryAfter);
+/** What the SDK's hook context carries for its own instrumentation: whether the invocation is past replay. */
+const IS_PROCESSING = Symbol.for('@restatedev/restate-sdk/hooks.isProcessing');
+
+/**
+ * Run an attempt inside the `handler` interceptors of `hooks`, the first
+ * outermost, as the SDK does (`startUserHandler`, `composeInterceptors`):
+ * each provider is called once per attempt with the request. An interceptor
+ * and its `next()` reject with what ended the attempt once it ends (a
+ * shutdown, say), so that none waits on a function that may never return,
+ * as the SDK's `raceWithAttemptEnd` does. A session object's context has no
+ * `ctx.run`, so a `run` interceptor is never called, and an attempt is never
+ * a replay.
+ */
+function intercepted(
+  hooks: readonly restate.HooksProvider[],
+  request: SessionRequest,
+): (run: () => Promise<void>) => Promise<void> {
+  const interceptors = hooks.flatMap((provider) => {
+    const context = { request };
+    Object.defineProperty(context, IS_PROCESSING, { value: () => true, enumerable: false });
+    const handler = provider(context).interceptor?.handler;
+    return handler === undefined ? [] : [handler];
+  });
+  if (interceptors.length === 0) return (run) => run();
+  const signal = request.attemptCompletedSignal;
+  const ended = new Promise<never>((_, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+  ended.catch(() => {});
+  const racing = (promise: Promise<void>) => Promise.race([promise, ended]);
+  return (run) =>
+    interceptors.reduceRight<() => Promise<void>>(
+      (next, interceptor) => () => racing(interceptor(() => racing(next()))),
+      run,
+    )();
 }
 
 /**
- * What `invoke` needs of a handler's context, over `driver`: the members of
- * the SDK's that a session object's attempt uses, and no others.
+ * End the attempt the way `error` says to. The `asTerminalError` option
+ * applies as the SDK applies it (`ensureError`, `notifyError`): what it
+ * returns takes the error's place, and ends the invocation if it is a
+ * `TerminalError`; anything else fails the attempt, and Restate retries it.
  */
-function contextOf(
+function endWith(
   driver: AttemptDriver,
-  attemptHeaders: Readonly<Record<string, string | string[] | undefined>>,
-  vm: Vm,
-): AttemptContext {
-  const headers = new Map(Object.entries(attemptHeaders));
-  const request = driver.request(headers);
+  error: unknown,
+  asTerminalError: ((error: unknown) => restate.TerminalError | undefined) | undefined,
+  retried: (message: string) => void,
+): void {
+  if (error instanceof AttemptShutDown) return; // the attempt is over; nothing more is sent
+  if (error instanceof AttemptFailed) return; // the VM wrote why
+  const mapped = error instanceof restate.TerminalError ? error : asTerminalError?.(error) || error;
+  if (mapped instanceof restate.TerminalError) {
+    driver.endFailure(mapped);
+    return;
+  }
+  const { retryAfter } = mapped as { retryAfter?: number | Duration };
+  const thrown = mapped instanceof Error ? mapped : new Error(String(mapped));
+  // The VM takes a whole number of milliseconds.
+  const delay = retryAfter === undefined ? undefined : Math.round(millisOrDurationToMillis(retryAfter));
+  retried(
+    `the handler failed, and Restate retries it${delay === undefined ? '' : ` in ${delay} ms`}: ${thrown.name}: ${thrown.message}`,
+  );
+  driver.fail(thrown.message, thrown.stack, delay);
+}
 
-  /** The attempt's end, as `invocationEndPromise` gives it: a promise that rejects. */
-  const ending = Promise.withResolvers<never>();
-  ending.promise.catch(() => {});
-  driver.whenEnded(() => ending.reject(driver.over ?? new AttemptShutDown()));
-
-  const context = {
+/** The attempt over `driver`, as a session object handler sees it (object.ts). */
+function hostOf(driver: AttemptDriver, request: SessionRequest, vm: Vm): AttemptHost {
+  return {
     key: driver.key,
-    request: () => request,
-    // The object's state is the addon's: it reads and writes it as the VM's
-    // own commands, so nothing of it is implemented here. A session opened on
-    // a VM never asks (see `commitOnly` in `session.ts`); anything else that
-    // does is a mistake, and says so.
-    get: servedByVm('get'),
-    set: servedByVm('set'),
-    clear: servedByVm('clear'),
-    stateKeys: servedByVm('stateKeys'),
-    run: () => {
-      throw new restate.TerminalError(
-        'a session object has no ctx.run: put journaled work in a restate.object, service or workflow, and call it with ctx.rpc',
-      );
-    },
-    genericCall: (call: GenericCall) => {
+    request,
+    stop: driver.stop,
+    // The addon reads and writes the object state on the VM (see `openOnVm`).
+    vm,
+    driver,
+    call: (call) => {
       const { result, invocationId } = driver.call({
         service: call.service,
         handler: call.method,
@@ -206,80 +281,24 @@ function contextOf(
         idempotencyKey: call.idempotencyKey,
         headers: Object.entries(call.headers ?? {}).map(([key, value]) => ({ key, value })),
       });
-      // Marked handled: `start()` awaits only the invocation id, so nothing
-      // holds this, and it rejects when the callee fails, on a cancellation,
-      // and at the end of every attempt — including a successful one.
+      // Marked handled: a handler need not await a call (a lost race), and it
+      // rejects at the end of every attempt, even a successful one.
       const answered = quiet(
         result.then((value) => (call.outputSerde ?? restate.serde.json).deserialize(value ?? new Uint8Array())),
       );
       return Object.assign(answered, { invocationId });
     },
-    genericSend: (send: GenericSend) =>
-      void driver.send({
+    send: (send) =>
+      driver.send({
         service: send.service,
         handler: send.method,
         key: send.key,
         input: (send.inputSerde ?? restate.serde.json).serialize(send.parameter),
-        // `SendOptions.delay` is milliseconds or a `Duration`; the VM takes
-        // milliseconds.
+        // The VM takes milliseconds.
         delay: send.delay === undefined ? undefined : millisOrDurationToMillis(send.delay),
         idempotencyKey: send.idempotencyKey,
         headers: Object.entries(send.headers ?? {}).map(([key, value]) => ({ key, value })),
       }),
-    invocation: (invocationId: unknown) => ({
-      cancel: () => driver.cancel(String(invocationId)),
-      attach: (serde?: Serde<unknown>) =>
-        quiet(
-          driver
-            .attach(String(invocationId))
-            .then((value) => (serde ?? restate.serde.json).deserialize(value ?? new Uint8Array())),
-        ),
-    }),
-    cancellation: () => driver.cancellation(),
-    // A cancellation owed to the handler's next await, which a call of its
-    // database takes before it issues anything (`session.ts`).
-    takeCancellation: () => driver.takeCarriedCancellation(),
-    cancelPreviousCalls: () => driver.cancelPreviousCalls(),
-    // What `ctx.working` keeps alive, and the database's own calls too (`session.ts`).
-    working: <T>(fn: () => T | Promise<T>) => driver.working(fn),
-    invocationEndPromise: { promise: ending.promise },
-    defaultSerde: restate.serde.json,
-    // The addon reads and writes the object's state on this, rather than
-    // calling back into JavaScript for every page (see `openOnVm`).
-    vm,
+    cancel: (invocationId) => driver.cancel(invocationId),
   };
-  return context as unknown as AttemptContext;
-}
-
-/**
- * Mark a promise handled, so that one the handler never awaits does not bring
- * the process down when the attempt ends. The caller still sees the rejection.
- */
-function quiet<T>(promise: Promise<T>): Promise<T> {
-  promise.catch(() => {});
-  return promise;
-}
-
-/** What a state member of the context does if anything calls it. */
-const servedByVm = (of: string) => () => {
-  throw new restate.TerminalError(
-    `@restatedev/sessions: the VM serves the object's state in the addon; ctx.${of} is not called`,
-  );
-};
-
-/** `ctx.genericCall`'s argument, as this package makes it (`calls.ts`). */
-interface GenericCall {
-  service: string;
-  method: string;
-  key?: string;
-  parameter: unknown;
-  inputSerde?: Serde<unknown>;
-  outputSerde?: Serde<unknown>;
-  idempotencyKey?: string;
-  headers?: Record<string, string>;
-}
-
-/** `ctx.genericSend`'s argument. */
-interface GenericSend extends GenericCall {
-  delay?: number | Parameters<typeof millisOrDurationToMillis>[0];
 }

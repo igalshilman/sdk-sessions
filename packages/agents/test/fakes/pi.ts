@@ -15,9 +15,6 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@ear
 /** A model's reply to the conversation in `context`. */
 export type Respond = (context: TranscriptContext) => AssistantMessage;
 
-/** The options of each model call, in order (such as its `serviceTier`). */
-export const requests: Record<string, unknown>[] = [];
-
 /** A pi-ai provider `provider`, with one model `model`, answering with `respond`. */
 export function fakeProvider(provider: string, model: string, respond: Respond): Provider {
   const faux = fauxProvider({ provider, models: [{ id: model }] });
@@ -27,17 +24,7 @@ export function fakeProvider(provider: string, model: string, respond: Respond):
     return respond(context);
   };
   faux.setResponses([reply]);
-  // Each call's options, kept in `requests`.
-  return new Proxy(faux.provider, {
-    get(target, name, receiver) {
-      const value = Reflect.get(target, name, receiver) as unknown;
-      if ((name !== 'stream' && name !== 'streamSimple') || typeof value !== 'function') return value;
-      return (...args: unknown[]) => {
-        requests.push({ ...(args[2] as object) });
-        return (value as (...a: unknown[]) => unknown).apply(target, args);
-      };
-    },
-  });
+  return faux.provider;
 }
 
 /** The text of a message's content. */
@@ -50,7 +37,7 @@ export const textOf = (content: Message['content']): string =>
         .join('');
 
 /** The text of the conversation's last message. */
-export const lastText = (context: TranscriptContext) => textOf(context.messages.at(-1)!.content);
+const lastText = (context: TranscriptContext) => textOf(context.messages.at(-1)!.content);
 
 /** A reply in text. */
 export const say = (text: string) => fauxAssistantMessage(fauxText(text));
@@ -76,6 +63,3 @@ export const teller: Respond = (context) => {
   if (/audit/i.test(text)) return callTools([['audit', {}]]);
   return say('Ask me to "move 5 from 1 to 2", or to "audit" the books.');
 };
-
-/** The teller as the pi-ai provider `teller`, for MODEL=teller/teller (see fakes.ts). */
-export const tellerProvider = () => fakeProvider('teller', 'teller', teller);

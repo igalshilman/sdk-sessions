@@ -14,7 +14,7 @@
 //   only added), and rolled forward again, v2's step does not run twice: rows
 //   v1 wrote meanwhile keep the column empty.
 //
-//   pnpm --filter e2e versions   (RESTATE_SERVER=/path/to/restate-server to use another)
+//   pnpm --filter e2e versions   (RESTATE_SERVER=/path/to/restate-server: see restate-server.ts)
 import * as restate from '@restatedev/sessions';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, openSync, rmSync } from 'node:fs';
@@ -23,7 +23,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
-import { RESTATE_SERVER as SERVER } from './restate-server.ts';
+import { spawnServer } from './restate-server.ts';
 
 const INGRESS = 'http://127.0.0.1:8080';
 const ADMIN = 'http://127.0.0.1:9070';
@@ -135,7 +135,7 @@ async function main() {
   const dir = mkdtempSync(join(tmpdir(), 'restate-sessions-versions-'));
   const log = openSync(join(dir, 'log'), 'a');
   console.error(`logs in ${dir}`);
-  const server = spawn(SERVER, ['--base-dir', join(dir, 'server')], {
+  const server = spawnServer(['--base-dir', join(dir, 'server')], {
     env: { ...process.env, RESTATE_BIND_IP: '127.0.0.1', RESTATE_LISTEN_MODE: 'tcp' },
     stdio: ['ignore', log, log],
   });

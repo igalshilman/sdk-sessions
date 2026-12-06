@@ -16,7 +16,7 @@ type Mode = 'ready' | 'pending' | 'throw';
 /** A session of the addon whose calls answer as scripted: the next of `script`, else ready. */
 class Fake {
   script: Mode[] = [];
-  /** What the addon was called with, in order: `values:SQL`, `begin`, `commit:withCommit`, `rollback`. */
+  /** What the addon was called with, in order: `values:SQL`, `begin`, `commit:<what commits with it on the VM>`, `rollback`. */
   log: string[] = [];
   private readonly waiting: (() => void)[] = [];
 
@@ -85,7 +85,7 @@ function assertPromise(value: unknown, what: string): void {
 const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('a connection', () => {
-  test('ready, pending and ready calls made in one tick complete in call order', async () => {
+  test('[S-37] ready, pending and ready calls made in one tick complete in call order', async () => {
     const f = fakeSession();
     const db = await open('ready-1', store);
     f.script = ['ready', 'pending', 'ready'];
@@ -135,14 +135,14 @@ describe('a connection', () => {
     });
     assertPromise(committed, 'transaction');
     assert.equal(await committed, 'one');
-    assert.deepEqual(f.log, ['begin', 'sql:t1', 'sql:t2', 'commit:false']);
+    assert.deepEqual(f.log, ['begin', 'sql:t1', 'sql:t2', 'commit:undefined']);
 
     f.log.length = 0;
     await db.transaction(async (tx) => {
       await tx.execute('t3');
       tx.withCommit(() => ran.push('with'));
     });
-    assert.deepEqual(f.log, ['begin', 'sql:t3', 'commit:true']);
+    assert.deepEqual(f.log, ['begin', 'sql:t3', 'commit:undefined']);
     assert.deepEqual(ran, ['with']);
 
     f.log.length = 0;
@@ -173,7 +173,7 @@ describe('a connection', () => {
     assert.deepEqual(await db.values('after'), [['after']]);
   });
 
-  test('a call behind a transaction runs after it, whether the transaction was answered at once or not', async () => {
+  test('[S-37] a call behind a transaction runs after it, whether the transaction was answered at once or not', async () => {
     for (const script of [[], ['ready', 'pending'], ['pending']] as Mode[][]) {
       const f = fakeSession();
       const db = await open('ready-4', store);
@@ -187,7 +187,7 @@ describe('a connection', () => {
       }
       await held;
       assert.deepEqual(await behind, [['behind']]);
-      assert.deepEqual(f.log, ['begin', 'sql:inside', 'commit:false', 'sql:behind'], script.join());
+      assert.deepEqual(f.log, ['begin', 'sql:inside', 'commit:undefined', 'sql:behind'], script.join());
     }
   });
 });
@@ -200,7 +200,7 @@ async function attempt(run: (db: ReturnType<typeof sqlAttempt>['db'], f: Fake) =
 }
 
 describe("an attempt's ctx.db", () => {
-  test('every public call is a promise, ready or not, and they complete in call order', async () => {
+  test('[S-37] every public call is a promise, ready or not, and they complete in call order', async () => {
     await attempt(async (db, f) => {
       assert.deepEqual(await db.values('warm'), [['warm']]);
       f.script = ['ready', 'pending', 'ready'];
@@ -220,7 +220,7 @@ describe("an attempt's ctx.db", () => {
     });
   });
 
-  test('a query made right after a transaction runs after it, though its session was open and answered at once', async () => {
+  test('[S-37] a query made right after a transaction runs after it, though its session was open and answered at once', async () => {
     await attempt(async (db, f) => {
       await db.values('warm');
       f.log.length = 0;
@@ -229,7 +229,7 @@ describe("an attempt's ctx.db", () => {
       assertPromise(behind, 'the query');
       await held;
       assert.deepEqual(await behind, [['behind']]);
-      assert.deepEqual(f.log, ['begin', 'sql:inside', 'commit:false', 'sql:behind']);
+      assert.deepEqual(f.log, ['begin', 'sql:inside', 'commit:undefined', 'sql:behind']);
     });
   });
 
