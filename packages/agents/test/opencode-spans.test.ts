@@ -7,7 +7,8 @@ import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/sessions';
 import { database } from '@restatedev/sessions/internal';
 import { ask, type OpenCodeOptions } from '@restatedev/agents/opencode';
-import { bootOpenCode, SpanTracker } from '../src/opencode/host.ts';
+import { bootOpenCode } from '../src/opencode/host.ts';
+import { SpanTracker } from '../src/opencode/spans.ts';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { bankDyingIn, endOf, objectOf, type Span, until } from './attempt.ts';
@@ -85,7 +86,7 @@ async function runObservedTurn(withSpans: boolean) {
         await host.run(
           host.session.create({
             id: sid,
-            location: { directory: process.cwd() as never },
+            location: { directory: '/' as never },
             model: MODEL as never,
             agent: 'build' as never,
           }),

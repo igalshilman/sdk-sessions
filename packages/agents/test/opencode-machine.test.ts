@@ -124,10 +124,22 @@ describe('OpenCode machine isolation', () => {
       fetch: scriptedFetch,
       plugins: [scriptedPlugin, echoTool],
     };
-    const { answer, credentials } = await o.run('inv1', async (ctx) => ({
-      answer: await ask(ctx, opts, 'Hello'),
-      credentials: await database(ctx.db, 'opencode').query<Record<string, unknown>>('SELECT * FROM credential'),
-    })).result;
+    const { answer, credentials, sessions, dumpAll } = await o.run('inv1', async (ctx) => {
+      const db = database(ctx.db, 'opencode');
+      const reply = await ask(ctx, opts, 'Hello');
+      const tables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+      );
+      const rows = await Promise.all(
+        tables.map(({ name }) => db.query<Record<string, unknown>>(`SELECT * FROM "${name}"`)),
+      );
+      return {
+        answer: reply,
+        credentials: await db.query<Record<string, unknown>>('SELECT * FROM credential'),
+        sessions: await db.query<Record<string, unknown>>('SELECT * FROM session_v2'),
+        dumpAll: JSON.stringify(rows),
+      };
+    }).result;
 
     expect(answer).toBe('ok');
     expect(script.requests.length).toBeGreaterThanOrEqual(1);
@@ -135,8 +147,13 @@ describe('OpenCode machine isolation', () => {
       const dump = [...req.prompt.map((m) => `${m.role}:${textOf(m)}`), ...req.tools].join('\n');
       for (const [label, marker] of Object.entries(MARKERS)) expect(dump, `leaked ${label}`).not.toContain(marker);
       expect(dump, 'leaked working directory / environment block').not.toContain(tempRoot);
+      expect(dump, 'leaked process.cwd()').not.toContain(process.cwd());
       expect(dump, 'leaked <env> environment block').not.toContain('<env>');
     }
     expect(JSON.stringify(credentials)).not.toContain(MARKERS.authSecret);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]!.directory).toBe('/');
+    expect(dumpAll, 'stored database row leaked tempRoot').not.toContain(tempRoot);
+    expect(dumpAll, 'stored database row leaked process.cwd()').not.toContain(process.cwd());
   }, 30_000);
 });

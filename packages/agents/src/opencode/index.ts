@@ -5,10 +5,14 @@ import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/sessions';
 import { database } from '@restatedev/sessions/internal';
 import { Effect, Queue, Stream } from 'effect';
-import { type BootedHost, type BootOptions, bootOpenCode, SpanTracker } from './host.ts';
+import { type BootedHost, type BootOptions, bootOpenCode } from './host.ts';
+import { SpanTracker } from './spans.ts';
 
 const DATABASE_NAME = 'opencode';
 const SESSION_ID = 'ses_main' as Session.ID;
+// Neutral POSIX root: workerd sets EnvironmentHost.unavailableLayer so no host filesystem is read,
+// and Session.create stores this path instead of the process's working directory.
+const SESSION_DIRECTORY = '/';
 
 export type OpenCodeMessage = SessionMessage.Info;
 
@@ -129,7 +133,7 @@ async function ensureSession(host: BootedHost, options: OpenCodeOptions): Promis
     await host.run(
       host.session.create({
         id: SESSION_ID,
-        location: { directory: process.cwd() as never },
+        location: { directory: SESSION_DIRECTORY as never },
         ...(options.model && { model: options.model as never }),
         ...(options.agent && { agent: options.agent as never }),
       }),

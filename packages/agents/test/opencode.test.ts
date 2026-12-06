@@ -10,9 +10,11 @@ import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/sessions';
 import { database } from '@restatedev/sessions/internal';
 import { ask, messages, type OpenCodeMessage, type OpenCodeOptions } from '@restatedev/agents/opencode';
-import { bootOpenCode, sqlClientLayer } from '../src/opencode/host.ts';
-import { Effect } from 'effect';
+import { bootOpenCode } from '../src/opencode/host.ts';
+import { sqlClientLayer, unwrapTerminal } from '../src/opencode/sql.ts';
+import { Cause, Effect, Exit, Fiber } from 'effect';
 import { SqlClient } from 'effect/sql';
+import { SqlError } from 'effect/sql/SqlError';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { bankDyingIn, objectOf, until } from './attempt.ts';
@@ -259,7 +261,7 @@ describe('positional answer lookup', () => {
         await host.run(
           host.session.create({
             id: sid,
-            location: { directory: process.cwd() as never },
+            location: { directory: '/' as never },
             model: MODEL as never,
             agent: 'build' as never,
           }),
@@ -394,6 +396,7 @@ describe('retries, crashes, and tool idempotency', () => {
 });
 
 const failTerminal = () => Promise.reject(new restate.TerminalError('constraint failed'));
+const failureOf = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined);
 
 describe('database errors, transactions, and cleanup', () => {
   it('[T-43][T-45] preserves deterministic database TerminalError and refuses nested transactions', async () => {
@@ -414,10 +417,78 @@ describe('database errors, transactions, and cleanup', () => {
     ).rejects.toThrow(new restate.TerminalError('constraint failed'));
 
     await object.run('nested-tx', async (ctx) => {
-      const nested = Effect.flatMap(SqlClient.SqlClient, (sql) =>
-        sql.withTransaction(sql.withTransaction(Effect.void)),
-      ).pipe(Effect.provide(sqlClientLayer(database(ctx.db, 'opencode'))));
-      await expect(Effect.runPromise(nested)).rejects.toThrow(/nested transactions are not supported/);
+      const db = database(ctx.db, 'opencode');
+      await db.execute('CREATE TABLE tx_test (v TEXT NOT NULL)');
+      const runSql = <A, E>(eff: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+        Effect.runPromiseExit(eff.pipe(Effect.provide(sqlClientLayer(db))));
+
+      // 1. Commit: writes persist.
+      const committed = await runSql(
+        Effect.flatMap(SqlClient.SqlClient, (sql) =>
+          sql.withTransaction(sql.unsafe("INSERT INTO tx_test (v) VALUES ('ok')").pipe(Effect.as('done'))),
+        ),
+      );
+      expect(Exit.isSuccess(committed) && committed.value).toBe('done');
+      expect(await db.query('SELECT v FROM tx_test')).toEqual([{ v: 'ok' }]);
+
+      // 2. Rollback on failure: writes are rolled back and the effect's own failure comes out unchanged.
+      const failed = await runSql(
+        Effect.flatMap(SqlClient.SqlClient, (sql) =>
+          sql.withTransaction(
+            sql.unsafe("INSERT INTO tx_test (v) VALUES ('rolled-back')").pipe(Effect.andThen(Effect.fail('boom'))),
+          ),
+        ),
+      );
+      expect(failureOf(failed)).toBe('boom');
+      expect(await db.query('SELECT v FROM tx_test')).toEqual([{ v: 'ok' }]);
+
+      // 3. Rollback on interruption: fiber interruption rolls the transaction back before completing.
+      const entered = Promise.withResolvers<void>();
+      const interrupted = await runSql(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const fiber = yield* sql
+            .withTransaction(
+              sql.unsafe("INSERT INTO tx_test (v) VALUES ('interrupted')").pipe(
+                Effect.tap(() => Effect.sync(() => entered.resolve())),
+                Effect.andThen(Effect.never),
+              ),
+            )
+            .pipe(Effect.forkChild);
+          yield* Effect.promise(() => entered.promise);
+          yield* Fiber.interrupt(fiber);
+        }),
+      );
+      expect(Exit.isSuccess(interrupted)).toBe(true);
+      expect(await db.query('SELECT v FROM tx_test')).toEqual([{ v: 'ok' }]);
+
+      // 4. Nested transactions are refused as a SqlError.
+      const nestedErr = failureOf(
+        await runSql(
+          Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(sql.withTransaction(Effect.void))),
+        ),
+      );
+      expect(nestedErr).toBeInstanceOf(SqlError);
+      expect(String(nestedErr)).toMatch(/nested transactions are not supported/);
+
+      // 5. Commit failure surfaces as a SqlError (and preserves TerminalError via unwrapTerminal).
+      const commitFailDb: restate.Database = {
+        ...db,
+        transaction: (body) =>
+          db.transaction(async (tx) => {
+            await body(tx);
+            throw new restate.TerminalError('commit rejected');
+          }),
+      };
+      const commitErr = failureOf(
+        await Effect.runPromiseExit(
+          Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(Effect.succeed('body-ok'))).pipe(
+            Effect.provide(sqlClientLayer(commitFailDb)),
+          ),
+        ),
+      );
+      expect(commitErr).toBeInstanceOf(SqlError);
+      expect(unwrapTerminal(commitErr)).toEqual(new restate.TerminalError('commit rejected'));
     }).result;
   }, 30_000);
 
@@ -474,6 +545,44 @@ describe('cancellation', () => {
     const run = object.run('inv1', (ctx) => ask(ctx, optionsOf(), 'Hello'), { cancelled: true });
     await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
     expect(script.requests).toHaveLength(0);
+  }, 30_000);
+
+  it('[C-7][C-12][T-48][U-10][A-53] a turn cancelled while suspended or between attempts is resumed by the next invocation, whose tool re-runs under a new call id and the new invocation id', async () => {
+    const callIds: string[] = [];
+    const opts = optionsOf([], (id) => callIds.push(id));
+    const { object, inTool, calls } = bankDyingIn(bank, [1]);
+
+    // Attempt 1 of inv1 enters transfer (callee key inv1:transfer:1:2:5) and dies before returning.
+    const first = object.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
+    await inTool(1);
+    first.kill();
+    await first.result.catch(() => {});
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1].idempotencyKey).toBe('inv1:transfer:1:2:5');
+
+    // inv1 is cancelled while suspended / between attempts: its retry rejects at line 1 without booting OpenCode.
+    const requestsBeforeCancel = script.requests.length;
+    await expect(
+      object.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'), { cancelled: true }).result,
+    ).rejects.toBeInstanceOf(restate.CancelledError);
+    expect(script.requests.length).toBe(requestsBeforeCancel);
+
+    // Next invocation inv2 boots OpenCode: SessionRestart resumes inv1's left turn, re-running transfer under a
+    // new call id AND inv2's ctx.request.id (so the examples' `${ctx.request.id}:...` key invokes books a second time).
+    const ans2 = await object.run('inv2', (ctx) => ask(ctx, opts, 'Hello')).result;
+    expect(ans2).toBe('Ask me to "move 5 from 1 to 2", or to "audit" the books.');
+    expect(callIds).toHaveLength(2);
+    expect(callIds[1]).not.toBe(callIds[0]);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]![1].idempotencyKey).toBe('inv2:transfer:1:2:5');
+
+    // inv1's resumed turn finished in history before inv2's message was answered.
+    script.reply = () => {
+      throw new Error('must read stored answer');
+    };
+    expect(
+      await object.run('read', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2', { requestId: 'inv1' })).result,
+    ).toBe('Done: moved 5');
   }, 30_000);
 
   it('[C-12][C-14] cancelling during a streaming reply stores text only after OpenCode flushes its delta batch', async () => {
