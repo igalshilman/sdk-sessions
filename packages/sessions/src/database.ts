@@ -190,10 +190,14 @@ export type Stoppable = <T>(fn: (signal: AbortSignal) => T | Promise<T>) => Prom
 export type Suspendable = <T>(fn: () => T | Promise<T>) => Promise<T>;
 
 /** Open the database of `namespace` over `store`. A `reader` (a view) reads the state as of the open. */
-export async function open(namespace: string, store: Store, { reader = false } = {}): Promise<Connection> {
+export async function open(
+  namespace: string,
+  store: Store,
+  { reader = false, refused }: { reader?: boolean; refused?: () => Error | undefined } = {},
+): Promise<Connection> {
   const boundary = new Boundary(store);
   try {
-    return new Connection(await addon.open(namespace, boundary, reader), boundary);
+    return new Connection(await addon.open(namespace, boundary, reader), boundary, refused);
   } catch (error) {
     throw boundary.failed?.error ?? error;
   }
@@ -209,11 +213,16 @@ export async function open(namespace: string, store: Store, { reader = false } =
 export async function openOnVm(
   namespace: string,
   vm: Vm,
-  { name, reader = false, keepAlive }: { name?: string; reader?: boolean; keepAlive?: Working } = {},
+  {
+    name,
+    reader = false,
+    keepAlive,
+    refused,
+  }: { name?: string; reader?: boolean; keepAlive?: Working; refused?: () => Error | undefined } = {},
 ): Promise<Connection> {
   const boundary = new Boundary(undefined, keepAlive);
   try {
-    return new Connection(await boundary.alive(() => addon.openOnVm(namespace, vm, name, reader)), boundary);
+    return new Connection(await boundary.alive(() => addon.openOnVm(namespace, vm, name, reader)), boundary, refused);
   } catch (error) {
     // The open reads the head inside the addon, so `boundary.failed` is never
     // set: the end of the attempt must still reach the handler as such.
@@ -296,15 +305,25 @@ class Boundary implements Store {
   }
 }
 
+/** Wraps a gate refusal so {@link Sql.failure} never maps it to an {@link SqlError}. */
+class Refused {
+  readonly error: Error;
+  constructor(error: Error) {
+    this.error = error;
+  }
+}
+
 /** {@link DatabaseWriter} on an addon session, built on `queryColumnsNow`. */
 abstract class Sql implements DatabaseWriter {
   protected readonly native: NativeSession;
   protected readonly boundary: Boundary;
+  protected readonly refused: (() => Error | undefined) | undefined;
   private readonly over: DatabaseWriter;
 
-  constructor(native: NativeSession, boundary: Boundary) {
+  constructor(native: NativeSession, boundary: Boundary, refused?: () => Error | undefined) {
     this.native = native;
     this.boundary = boundary;
+    this.refused = refused;
     this.over = sqlOver((s, p) => this.queryColumnsNow(s, p));
   }
 
@@ -327,13 +346,23 @@ abstract class Sql implements DatabaseWriter {
     return this.over.execute(sql, params);
   }
 
+  /**
+   * The single gate before every addon work call: if the attempt has ended,
+   * refuses without calling the addon.
+   */
+  protected gate<T>(call: () => Answer<T>): Answer<T> {
+    const refusal = this.refused?.();
+    if (refusal !== undefined) throw new Refused(refusal);
+    return call();
+  }
+
   /** {@link request} that returns a ready value synchronously, with no keep-alive. */
   protected requestNow<T>(call: () => Answer<T>): Answer<T> {
     let result: Answer<T>;
     try {
-      result = this.boundary.aliveNow(call);
+      result = this.boundary.aliveNow(() => this.gate(call));
     } catch (error) {
-      return Promise.reject(this.failure(error));
+      return Promise.reject(error instanceof Refused ? error.error : this.failure(error));
     }
     if (!(result instanceof Promise)) return result;
     return result.catch((error: unknown) => {
@@ -343,15 +372,17 @@ abstract class Sql implements DatabaseWriter {
 
   /** The result of `call`, or its {@link failure}, whether the addon throws or rejects. */
   protected request<T>(call: () => Answer<T>): Promise<T> {
-    let alive: Promise<T>;
+    let result: Answer<T>;
     try {
-      alive = this.boundary.alive(call);
+      result = this.boundary.aliveNow(() => this.gate(call));
     } catch (error) {
-      return Promise.reject(this.failure(error));
+      return Promise.reject(error instanceof Refused ? error.error : this.failure(error));
     }
-    return alive.catch((error: unknown) => {
-      throw this.failure(error);
-    });
+    return result instanceof Promise
+      ? result.catch((error: unknown) => {
+          throw this.failure(error);
+        })
+      : Promise.resolve(result);
   }
 
   /**
@@ -429,27 +460,22 @@ export class Connection extends Sql {
    * records, or roll back if it rejects. A `COMMIT` or `ROLLBACK` statement
    * in it ends the session.
    */
-  transaction<T>(body: (tx: ConnectionTransaction) => Promise<T>, refused?: () => Error | undefined): Promise<T> {
-    return this.serial(() => this.run(body, refused));
+  transaction<T>(body: (tx: ConnectionTransaction) => Promise<T>): Promise<T> {
+    return this.serial(() => this.run(body));
   }
 
-  /** `refused`: an error once the transaction must not commit (its attempt has ended); it then rejects with it. */
-  private async run<T>(body: (tx: ConnectionTransaction) => Promise<T>, refused?: () => Error | undefined): Promise<T> {
+  private async run<T>(body: (tx: ConnectionTransaction) => Promise<T>): Promise<T> {
     await this.request(() => this.native.begin());
-    const tx = new OpenTransaction(this.native, this.boundary);
+    const tx = new OpenTransaction(this.native, this.boundary, this.refused);
     let result: T;
     try {
       result = await this.running.run(tx, () => body(tx));
       await tx.end();
     } catch (error) {
       await tx.end();
-      // Once the attempt ended, the session's close drops the transaction: nothing more reaches the addon.
-      if (refused?.() === undefined) await this.rollback();
+      await this.rollback();
       throw error;
     }
-    // Not committed: the session is closing, which drops the transaction.
-    const refusal = refused?.();
-    if (refusal !== undefined) throw refusal;
     const records = tx.recordsSet();
     // The commit sync runs the `withCommit` work; a commit with no writes has no sync, so it runs after.
     // On the VM, what the body gave `commitWith` goes in the commit's atomic group instead.
@@ -458,10 +484,13 @@ export class Connection extends Sql {
     this.boundary.withSync = runs;
     let unsynced: (() => void) | undefined;
     try {
-      await this.boundary.alive(() =>
-        withCommit === undefined ? this.native.commit(records) : this.native.commit(records, withCommit),
+      await this.boundary.aliveNow(() =>
+        this.gate(() =>
+          withCommit === undefined ? this.native.commit(records) : this.native.commit(records, withCommit),
+        ),
       );
     } catch (error) {
+      if (error instanceof Refused) throw error.error;
       // A failed COMMIT (a deferred constraint) leaves the transaction open:
       // without the rollback, later calls would run inside it.
       await this.rollback();
@@ -508,7 +537,7 @@ export class Connection extends Sql {
   /** Roll back, ignoring errors: the caller rethrows its own error, which explains the failure. */
   private async rollback(): Promise<void> {
     try {
-      await this.native.rollback();
+      await this.gate(() => this.native.rollback());
     } catch {}
   }
 }
