@@ -7,8 +7,10 @@
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/langgraph_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
  *   curl localhost:8080/langgraph_teller/alice/confirm --json '"Please move 3 from account 2 to account 1"'
+ *   curl localhost:8080/langgraph_teller/alice/chatWithId --json '{"id": "order-7", "message": "Please move 4 from account 1 to account 3"}'
+ *   curl localhost:8080/langgraph_teller/alice/chatWithId --json '{"id": "order-7", "message": "Please move 4 from account 1 to account 3"}'   # the same answer, no second turn
  *   curl localhost:8080/langgraph_teller/alice/history
- *   curl localhost:8080/books/main/moves                      # the transfer, recorded once
+ *   curl localhost:8080/books/main/moves                      # each transfer, recorded once
  */
 import * as restate from '@restatedev/sessions';
 import { type BaseMessage, HumanMessage } from '@langchain/core/messages';
@@ -70,6 +72,12 @@ const teller = restate.sessionObject({
         });
         return { answer, check };
       }),
+    // #endregion
+    // #region request-id
+    // The caller's own id (an order number): asked again under it, by a retry or by another invocation, the message
+    // gets the answer of its first run, and makes no second turn.
+    chatWithId: (ctx, { id, message }: { id: string; message: string }) =>
+      langgraph(ctx, ({ ask }) => ask(message, { requestId: id })),
     // #endregion
     // #region invoke
     chatInSixSteps: (ctx, message: string) =>
