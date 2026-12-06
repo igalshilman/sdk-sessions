@@ -1,23 +1,7 @@
 # Getting started
 
 This page takes you from an empty directory to a session object that answers requests through Restate. It assumes
-Node 24 or later, Docker (for Restate), and, to build the package, a checkout of this repository, a Rust toolchain
-([rustup](https://rustup.rs)) and pnpm (`corepack enable`).
-
-## Build the package
-
-The npm registry does not have this version: its `@restatedev/sessions` of the same version number is another build.
-Build the package and its native addon in the checkout of this repository, and pack them:
-
-```sh
-pnpm install
-pnpm build                                      # the native addon, for this machine
-pnpm --filter @restatedev/sessions --filter ./packages/sessions/npm/<platform> pack --pack-destination /tmp/packs
-```
-
-`<platform>` is this machine's: `linux-x64-gnu`, `linux-arm64-gnu` (both glibc 2.35 or later) or `darwin-arm64`. On
-another machine, run the program from [`packages/examples`](../packages/examples/README.md) instead, after
-`pnpm install && pnpm build`.
+Node 24 or later and Docker (for Restate).
 
 ## Make a project
 
@@ -25,8 +9,12 @@ another machine, run the program from [`packages/examples`](../packages/examples
 mkdir notes && cd notes
 npm init -y
 npm pkg set type=module
-npm install /tmp/packs/*.tgz
+npm install @restatedev/sessions
 ```
+
+The package comes with its native addon, built for Linux on x64 and on arm64 (both glibc 2.35 or later) and for macOS
+on arm64. On another machine, run the program from [`packages/examples`](../packages/examples/README.md) instead, in a
+checkout of this repository, after `pnpm install && pnpm build`.
 
 ## Write a session object
 

@@ -15,20 +15,10 @@ curl localhost:8080/books/main/moves    # the transfer, recorded once
 
 ## Install
 
-The npm registry does not have this version of `@restatedev/agents`: its package of the same version number is another
-build. Build and pack it with `@restatedev/sessions` in the checkout of this repository, as
-[getting started](../getting-started.md#build-the-package) does, with `@restatedev/agents` added to the `pack`:
+In your project, install `@restatedev/agents` with `@restatedev/sessions` and pi's packages:
 
 ```sh
-pnpm install
-pnpm build
-pnpm --filter @restatedev/sessions --filter ./packages/sessions/npm/<platform> --filter @restatedev/agents pack --pack-destination /tmp/packs
-```
-
-Then, in your project, install the packs and pi's packages from npm:
-
-```sh
-npm install /tmp/packs/*.tgz @earendil-works/pi-durable@~1.7.0 @earendil-works/pi-ai@~1.7.0 @earendil-works/chord@~1.7.0
+npm install @restatedev/agents @restatedev/sessions @earendil-works/pi-durable@~1.7.0 @earendil-works/pi-ai@~1.7.0 @earendil-works/chord@~1.7.0
 ```
 
 The tool below builds its parameters with `@earendil-works/pi-schema`;
