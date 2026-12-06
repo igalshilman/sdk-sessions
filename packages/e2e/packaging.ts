@@ -334,6 +334,69 @@ writeFileSync(
 run(bin('tsc'), ['-p', app]);
 console.log('@restatedev/agents/langgraph type-checks');
 
+// And OpenCode, with its optional peers installed from the workspace.
+const openCodePeers = ['@opencode/core', '@opencode/plugin', '@opencode/server', 'effect'];
+const openCodeVersions = openCodePeers.map((name) => {
+  const manifest = JSON.parse(readFileSync(join(root, 'packages/agents/package.json'), 'utf8')) as {
+    peerDependencies: Record<string, string>;
+  };
+  return `${name}@${manifest.peerDependencies[name]}`;
+});
+run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error', ...openCodeVersions], { cwd: app });
+writeFileSync(
+  join(app, 'opencode.ts'),
+  `import type { Plugin } from '@opencode/plugin';
+import * as restate from '@restatedev/sessions';
+import { ask, messages, type OpenCodeOptions } from '@restatedev/agents/opencode';
+
+const plugin = (_ctx: restate.SessionContext): Plugin.Plugin => ({
+  id: 'pkg.test',
+  setup: async () => undefined,
+});
+
+const options: OpenCodeOptions = {
+  config: { default_agent: 'build' },
+  model: { providerID: 'openai', id: 'gpt-6-sol' },
+  agent: 'build',
+  plugins: (ctx) => [plugin(ctx)],
+};
+
+export const teller = restate.sessionObject({
+  name: 'opencode_teller',
+  handlers: {
+    chat: (ctx, message: string) => ask(ctx, options, message, { requestId: ctx.request.id }),
+    history: async (ctx) => (await messages(ctx, options)).map((m) => m.type),
+  },
+});
+const loaded = [ask, messages].every((f) => typeof f === 'function');
+console.log(loaded && Object.keys(teller).length > 0 ? '@restatedev/agents/opencode runs' : 'no OpenCode integration');
+
+// Types, not run: a view's context cannot be passed to \`ask\` or \`messages\`.
+// @ts-expect-error
+export const noAsk = (ctx: restate.ViewContext) => ask(ctx, options, 'Hello');
+// @ts-expect-error
+export const noMessages = (ctx: restate.ViewContext) => messages(ctx, options);
+`,
+);
+run(process.execPath, ['opencode.ts'], { cwd: app });
+writeFileSync(
+  join(app, 'tsconfig.json'),
+  JSON.stringify({
+    compilerOptions: {
+      target: 'esnext',
+      module: 'nodenext',
+      strict: true,
+      noEmit: true,
+      allowImportingTsExtensions: true,
+      types: [],
+      skipLibCheck: true,
+    },
+    include: ['agent.ts', 'attempts.ts', 'langgraph.ts', 'opencode.ts'],
+  }),
+);
+run(bin('tsc'), ['-p', app]);
+console.log('@restatedev/agents/opencode type-checks');
+
 // The tutorial as a reader copies it (without what the workspace's install put in it), its two packages and the
 // addons pointed at their tarballs as the project above has them, and installed with npm.
 const tutorial = join(at, 'wallet');

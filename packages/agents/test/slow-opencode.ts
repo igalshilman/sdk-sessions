@@ -172,7 +172,9 @@ export async function chat(ctx: restate.SessionContext, input: string | Turn) {
 }
 
 export async function history(ctx: restate.SessionContext) {
-  return (await messages(ctx, baseOptions)).map((m) => ({ role: m.type, text: textOfMessage(m) }));
+  return (await messages(ctx, baseOptions))
+    .filter((m) => m.type !== 'idle')
+    .map((m) => ({ role: m.type, text: textOfMessage(m) }));
 }
 
 export const slowOpenCode = restate.sessionObject({

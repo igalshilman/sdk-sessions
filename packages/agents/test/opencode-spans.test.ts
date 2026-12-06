@@ -68,6 +68,61 @@ beforeEach(() => {
   script.reply = teller;
 });
 
+async function runObservedTurn(withSpans: boolean) {
+  script.requests.length = 0;
+  const { object, calls } = bankDyingIn(bank, []);
+  let commits = 0;
+  const spans: Span[] = [];
+  const answer = await object.run(
+    'inv1',
+    async (ctx) => {
+      if (withSpans) return ask(ctx, optionsOf(ctx), 'Please move 5 from 1 to 2');
+      const host = await bootOpenCode(database(ctx.db, 'opencode'), {
+        config: { default_agent: 'build' },
+        fetch: scriptedFetch,
+        plugins: [scriptedPlugin, transferPlugin(ctx)],
+      });
+      try {
+        const sid = 'ses_main' as Session.ID;
+        const mid = 'msg_inv1' as SessionMessage.ID;
+        await host.run(
+          host.session.create({
+            id: sid,
+            location: { directory: process.cwd() as never },
+            model: MODEL as never,
+            agent: 'build' as never,
+          }),
+        );
+        await host.run(
+          host.session.prompt({
+            sessionID: sid,
+            id: mid,
+            text: 'Please move 5 from 1 to 2',
+            delivery: 'queue',
+            resume: true,
+          }),
+        );
+        await host.run(host.session.wait(sid));
+        const all = await host.run(host.session.messages({ sessionID: sid, order: 'asc' }));
+        const reply = all.findLast((m) => m.type === 'assistant');
+        return reply && reply.type === 'assistant'
+          ? reply.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('')
+          : '';
+      } finally {
+        await host.close();
+      }
+    },
+    { onSync: async () => void commits++, spans },
+  ).result;
+  return {
+    answer,
+    requests: script.requests.length,
+    calls: calls.map(([, c]) => [c.method, c.parameter, c.idempotencyKey]),
+    commits,
+    spans,
+  };
+}
+
 describe('OpenCode spans in a turn', () => {
   it('[T-47] records model and tool spans under the enclosing span; what a tool opens is beside its span', async () => {
     const { object } = bankDyingIn(bank, []);
@@ -89,63 +144,8 @@ describe('OpenCode spans in a turn', () => {
   }, 30_000);
 
   it('[T-47] observes only: a turn with SpanTracker makes the same requests, tool calls, messages, and commits as one without it', async () => {
-    const runTurn = async (withSpans: boolean) => {
-      script.requests.length = 0;
-      const { object, calls } = bankDyingIn(bank, []);
-      let commits = 0;
-      const spans: Span[] = [];
-      const answer = await object.run(
-        'inv1',
-        async (ctx) => {
-          if (withSpans) return ask(ctx, optionsOf(ctx), 'Please move 5 from 1 to 2');
-          const host = await bootOpenCode(database(ctx.db, 'opencode'), {
-            config: { default_agent: 'build' },
-            fetch: scriptedFetch,
-            plugins: [scriptedPlugin, transferPlugin(ctx)],
-          });
-          try {
-            const sid = 'ses_main' as Session.ID;
-            const mid = 'msg_inv1' as SessionMessage.ID;
-            await host.run(
-              host.session.create({
-                id: sid,
-                location: { directory: process.cwd() as never },
-                model: MODEL as never,
-                agent: 'build' as never,
-              }),
-            );
-            await host.run(
-              host.session.prompt({
-                sessionID: sid,
-                id: mid,
-                text: 'Please move 5 from 1 to 2',
-                delivery: 'queue',
-                resume: true,
-              }),
-            );
-            await host.run(host.session.wait(sid));
-            const all = await host.run(host.session.messages({ sessionID: sid, order: 'asc' }));
-            const reply = all.findLast((m) => m.type === 'assistant');
-            return reply && reply.type === 'assistant'
-              ? reply.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('')
-              : '';
-          } finally {
-            await host.close();
-          }
-        },
-        { onSync: async () => void commits++, spans },
-      ).result;
-      return {
-        answer,
-        requests: script.requests.length,
-        calls: calls.map(([, c]) => [c.method, c.parameter, c.idempotencyKey]),
-        commits,
-        spans,
-      };
-    };
-
-    const without = await runTurn(false);
-    const withIt = await runTurn(true);
+    const without = await runObservedTurn(false);
+    const withIt = await runObservedTurn(true);
     expect(without.spans).toEqual([]);
     expect(withIt.spans.map((s) => s.name)).toEqual([MODEL_SPAN, 'tool transfer', MODEL_SPAN]);
     expect({ answer: withIt.answer, requests: withIt.requests, calls: withIt.calls, commits: withIt.commits }).toEqual({
@@ -283,88 +283,88 @@ describe('OpenCode spans in a turn', () => {
   }, 30_000);
 });
 
+function fakePluginHost(opts: { throwOnHook?: number } = {}) {
+  let modelHook:
+    | ((made: { kind: string; sessionID: string; model: { providerID: string; id: string } }) => void)
+    | undefined;
+  let beforeHook: ((call: { id: string; tool: string }) => void) | undefined;
+  let afterHook: ((call: { id: string; status: string; error?: { message: string } }) => void) | undefined;
+  const disposed: string[] = [];
+  let subscribed = false;
+  let returned = false;
+  const queue: unknown[] = [];
+  let waiter: ((res: IteratorResult<unknown>) => void) | undefined;
+
+  const push = (ev: unknown) => {
+    if (waiter) {
+      const w = waiter;
+      waiter = undefined;
+      w({ value: ev, done: false });
+    } else {
+      queue.push(ev);
+    }
+  };
+
+  let hookIndex = 0;
+  const makeReg = (name: string) => {
+    hookIndex++;
+    if (opts.throwOnHook === hookIndex) return Promise.reject(new Error(`hook ${name} failed`));
+    return Promise.resolve({ dispose: async () => void disposed.push(name) });
+  };
+
+  const host = {
+    session: {
+      hook: (_name: string, cb: NonNullable<typeof modelHook>) => {
+        modelHook = cb;
+        return makeReg('model.request');
+      },
+    },
+    tool: {
+      hook: (name: string, cb: unknown) => {
+        if (name === 'execute.before') beforeHook = cb as typeof beforeHook;
+        else afterHook = cb as typeof afterHook;
+        return makeReg(name);
+      },
+    },
+    event: {
+      subscribe: () => {
+        subscribed = true;
+        return {
+          [Symbol.asyncIterator]: () => ({
+            next: () => {
+              if (returned) return Promise.resolve({ value: undefined, done: true });
+              if (queue.length > 0) return Promise.resolve({ value: queue.shift(), done: false });
+              return new Promise<IteratorResult<unknown>>((resolve) => {
+                waiter = resolve;
+              });
+            },
+            return: () => {
+              returned = true;
+              if (waiter) {
+                const w = waiter;
+                waiter = undefined;
+                w({ value: undefined, done: true });
+              }
+              return Promise.resolve({ value: undefined, done: true });
+            },
+          }),
+        };
+      },
+    },
+  };
+
+  return {
+    host,
+    emitModel: (sessionID: string, model = MODEL) => modelHook?.({ kind: 'primary', sessionID, model }),
+    emitBefore: (id: string, tool: string) => beforeHook?.({ id, tool }),
+    emitAfter: (id: string, status: 'ok' | 'error', message = '') =>
+      afterHook?.({ id, status, ...(status === 'error' ? { error: { message } } : {}) }),
+    emitEvent: push,
+    state: () => ({ disposed, subscribed, returned }),
+  };
+}
+
 describe('SpanTracker event-ordering edge cases', () => {
-  function fakePluginHost(opts: { throwOnHook?: number } = {}) {
-    let modelHook:
-      | ((made: { kind: string; sessionID: string; model: { providerID: string; id: string } }) => void)
-      | undefined;
-    let beforeHook: ((call: { id: string; tool: string }) => void) | undefined;
-    let afterHook: ((call: { id: string; status: string; error?: { message: string } }) => void) | undefined;
-    const disposed: string[] = [];
-    let subscribed = false;
-    let returned = false;
-    const queue: unknown[] = [];
-    let waiter: ((res: IteratorResult<unknown>) => void) | undefined;
-
-    const push = (ev: unknown) => {
-      if (waiter) {
-        const w = waiter;
-        waiter = undefined;
-        w({ value: ev, done: false });
-      } else {
-        queue.push(ev);
-      }
-    };
-
-    let hookIndex = 0;
-    const makeReg = (name: string) => {
-      hookIndex++;
-      if (opts.throwOnHook === hookIndex) return Promise.reject(new Error(`hook ${name} failed`));
-      return Promise.resolve({ dispose: async () => void disposed.push(name) });
-    };
-
-    const host = {
-      session: {
-        hook: (_name: string, cb: NonNullable<typeof modelHook>) => {
-          modelHook = cb;
-          return makeReg('model.request');
-        },
-      },
-      tool: {
-        hook: (name: string, cb: unknown) => {
-          if (name === 'execute.before') beforeHook = cb as typeof beforeHook;
-          else afterHook = cb as typeof afterHook;
-          return makeReg(name);
-        },
-      },
-      event: {
-        subscribe: () => {
-          subscribed = true;
-          return {
-            [Symbol.asyncIterator]: () => ({
-              next: () => {
-                if (returned) return Promise.resolve({ value: undefined, done: true });
-                if (queue.length > 0) return Promise.resolve({ value: queue.shift(), done: false });
-                return new Promise<IteratorResult<unknown>>((resolve) => {
-                  waiter = resolve;
-                });
-              },
-              return: () => {
-                returned = true;
-                if (waiter) {
-                  const w = waiter;
-                  waiter = undefined;
-                  w({ value: undefined, done: true });
-                }
-                return Promise.resolve({ value: undefined, done: true });
-              },
-            }),
-          };
-        },
-      },
-    };
-
-    return {
-      host,
-      emitModel: (sessionID: string, model = MODEL) => modelHook?.({ kind: 'primary', sessionID, model }),
-      emitBefore: (id: string, tool: string) => beforeHook?.({ id, tool }),
-      emitAfter: (id: string, status: 'ok' | 'error', message = '') =>
-        afterHook?.({ id, status, ...(status === 'error' ? { error: { message } } : {}) }),
-      emitEvent: push,
-      state: () => ({ disposed, subscribed, returned }),
-    };
-  }
-
   it('[T-47] closes an untied request span when step.failed or retry.scheduled arrives before step.started', async () => {
     const object = objectOf(bank, async () => undefined);
     const spans: Span[] = [];

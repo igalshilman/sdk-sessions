@@ -571,10 +571,10 @@ describe('cancellation', () => {
       async setup(plugin) {
         const stop = new AbortController();
         const stream = plugin.event.subscribe({ types: ['session.text.delta'], signal: stop.signal });
-        const it = stream[Symbol.asyncIterator]();
+        const events = stream[Symbol.asyncIterator]();
         const loop = (async () => {
           try {
-            for (let next = await it.next(); !next.done; next = await it.next()) {
+            for (let next = await events.next(); !next.done; next = await events.next()) {
               flushed.resolve();
             }
           } catch {
@@ -583,7 +583,7 @@ describe('cancellation', () => {
         })();
         return async () => {
           stop.abort();
-          await it.return?.()?.catch(() => {});
+          await events.return?.()?.catch(() => {});
           await loop;
         };
       },
