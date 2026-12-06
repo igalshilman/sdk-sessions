@@ -126,6 +126,12 @@ const pi = withPi({
 chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
 ```
 
+In Restate's UI, each model request and tool call of a turn is a span of its own, beside pi's commits. Here a turn of
+an agent with a scripted model makes a model request, runs a tool that calls another session object, makes a second
+request, runs two tools at once, and makes a last request:
+
+![Waterfall for an invocation of planner/alice/chat with one attempt: the spans model scripted/planner, tool check_stock with its call to stock/count, model scripted/planner, tool quote and tool reserve side by side, and model scripted/planner again, among pi's commits](docs/images/ui-pi-turn-waterfall.png)
+
 ## LangGraph on a session object
 
 Install `@restatedev/agents` with `@restatedev/sessions` and LangGraph's packages
@@ -157,6 +163,11 @@ chat: (ctx, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
 history: (ctx) =>
   langgraph(ctx, async ({ messages }) => (await messages()).map((m) => ({ role: m.getType(), text: m.text }))),
 ```
+
+In Restate's UI, each node's run, model request, and tool call of a turn is a span of its own, beside LangGraph's
+commits of each step. Here the same turn as above, on LangGraph:
+
+![Waterfall for an invocation of planner/alice/chat with one attempt: the spans node model and model scripted/planner, node tools and tool check_stock with its call to stock/count, node model again, node tools with tool quote and tool reserve side by side, and a last node model, with a commit after each step](docs/images/ui-langgraph-turn-waterfall.png)
 
 ## Documentation
 
