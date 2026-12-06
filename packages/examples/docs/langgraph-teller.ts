@@ -19,53 +19,51 @@ import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
-import { ask, messages, spans, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { ask, messages, runConfig, sessionContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import { books } from './tools-books.ts';
 
 const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
 
 // #region tool
-const transfer = (ctx: restate.SessionContext) =>
-  tool(
-    async (move, { toolCall }) => {
-      if (!toolCall?.id) throw new Error('a tool call without an id');
-      // The session's key and the call id: the same in every invocation that runs or resumes this call.
-      const idempotencyKey = `${ctx.key}:${toolCall.id}`;
-      return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
-    },
-    {
-      name: 'transfer',
-      description: 'Move an amount of money from one account to another.',
-      schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
-    },
-  );
+const transfer = tool(
+  async (move, config) => {
+    const ctx = sessionContext(config);
+    if (!config.toolCall?.id) throw new Error('a tool call without an id');
+    // The session's key and the call id: the same in every invocation that runs or resumes this call.
+    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
+    return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+  },
+  {
+    name: 'transfer',
+    description: 'Move an amount of money from one account to another.',
+    schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
+  },
+);
 // #endregion
 
 // #region app
-const app = (ctx: restate.SessionContext) => {
-  const tools = [transfer(ctx)];
-  return new StateGraph(MessagesAnnotation)
-    .addNode('model', async ({ messages: thread }) => ({ messages: [await model.bindTools(tools).invoke(thread)] }))
-    .addNode('tools', new ToolNode(tools))
-    .addEdge('__start__', 'model')
-    .addConditionalEdges('model', toolsCondition)
-    .addEdge('tools', 'model')
-    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
-};
+const tools = [transfer];
+const modelWithTools = model.bindTools(tools);
+const app = new StateGraph(MessagesAnnotation)
+  .addNode('model', async ({ messages: thread }) => ({ messages: [await modelWithTools.invoke(thread)] }))
+  .addNode('tools', new ToolNode(tools))
+  .addEdge('__start__', 'model')
+  .addConditionalEdges('model', toolsCondition)
+  .addEdge('tools', 'model')
+  .compile({ checkpointer: new SqlCheckpointSaver() });
 // #endregion
 
 const teller = restate.sessionObject({
   name: 'langgraph_teller',
   handlers: {
     // #region chat
-    chat: (ctx, message: string) => ask(ctx, app(ctx), message),
+    chat: (ctx, message: string) => ask(ctx, app, message),
     // #endregion
     // #region confirm
     // Two turns in one invocation: the second `ask` has an id of its own, the same on every attempt.
     confirm: async (ctx, message: string) => {
-      const compiled = app(ctx);
-      const answer = await ask(ctx, compiled, message);
-      const check = await ask(ctx, compiled, 'In one line: which accounts and amounts did you just move?', {
+      const answer = await ask(ctx, app, message);
+      const check = await ask(ctx, app, 'In one line: which accounts and amounts did you just move?', {
         requestId: `${ctx.request.id}:check`,
       });
       return { answer, check };
@@ -74,28 +72,20 @@ const teller = restate.sessionObject({
     // #region request-id
     // The caller's own id (an order number): asked again under it, by a retry or by another invocation, the message
     // gets the answer of its first run, and makes no second turn.
-    chatWithId: (ctx, { id, message }: { id: string; message: string }) =>
-      ask(ctx, app(ctx), message, { requestId: id }),
+    chatWithId: (ctx, { id, message }: { id: string; message: string }) => ask(ctx, app, message, { requestId: id }),
     // #endregion
     // #region invoke
     chatInSixSteps: (ctx, message: string) =>
       ctx.stoppable(async (signal) => {
-        const compiled = app(ctx);
-        const config = {
-          configurable: { thread_id: 'main' },
-          durability: 'sync' as const,
-          recursionLimit: 6,
-          signal,
-          callbacks: [spans(ctx, signal)],
-        };
-        const state = await compiled.getState(config);
+        const config = { ...runConfig(ctx, { signal }), recursionLimit: 6 };
+        const state = await app.getState(config);
         const said: BaseMessage[] = state.values.messages ?? [];
         const found = said.some((m) => m.id === ctx.request.id);
         // A retry of a run that finished: its answer.
         if (found && state.tasks.length === 0) return said.at(-1)!.text;
         // A retry of a run cut off resumes it (null); a new message has the request id as its id.
         const input = found ? null : { messages: [new HumanMessage({ id: ctx.request.id, content: message })] };
-        const result = await compiled.invoke(input, config);
+        const result = await app.invoke(input, config);
         return result.messages.at(-1)!.text;
       }),
     // #endregion

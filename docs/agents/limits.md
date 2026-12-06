@@ -127,7 +127,7 @@ and does not get the stop signal. Today: do long work in a tool.
 **A thread's storage grows with each step's whole state.** `SqlCheckpointSaver`
 keeps every checkpoint and stores the whole state per checkpoint (as
 `@langchain/langgraph-checkpoint-sqlite` does), so a thread's storage grows
-with its length. Today: call `saver.deleteThread(threadId)` when a thread is no
+with its length. Today: call `new SqlCheckpointSaver(ctx.db).deleteThread(threadId)` when a thread is no
 longer needed.
 
 **One scope for the whole run: concurrent work beside a suspending tool**

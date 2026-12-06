@@ -4,9 +4,9 @@ import { type AIMessage, type BaseMessage, HumanMessage, ToolMessage } from '@la
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { EmptyInputError, GraphRecursionError, InvalidUpdateError, type StateSnapshot } from '@langchain/langgraph';
 import * as restate from '@restatedev/sessions';
-import { SqlCheckpointSaver } from './checkpointer.ts';
+import { CONTEXT, SqlCheckpointSaver, sessionContext } from './checkpointer.ts';
 
-export { SqlCheckpointSaver } from './checkpointer.ts';
+export { SqlCheckpointSaver, sessionContext };
 
 const CUT_OFF = 'This tool call was cancelled before it finished.';
 const RETRYABLE_4XX = new Set([408, 409, 425, 429]);
@@ -115,9 +115,18 @@ class SpanHandler extends BaseCallbackHandler {
   }
 }
 
-/** Callback handler that records each model request, tool call and node of a run as a Restate span. */
-export function spans(ctx: restate.SessionContext, signal?: AbortSignal): BaseCallbackHandler {
-  return new SpanHandler(ctx, signal);
+/** Run config for a compiled graph: thread, session context, sync durability, stop signal, and spans. */
+export function runConfig(
+  ctx: restate.SessionContext,
+  options?: { thread?: string; signal?: AbortSignal },
+): RunnableConfig & { durability: 'sync'; callbacks: BaseCallbackHandler[] } {
+  const configurable = { thread_id: options?.thread ?? 'main', [CONTEXT]: ctx };
+  return {
+    configurable,
+    durability: 'sync',
+    ...(options?.signal ? { signal: options.signal } : {}),
+    callbacks: [new SpanHandler(ctx, options?.signal)],
+  };
 }
 
 /** Errors a retry would meet again, mapped to a `TerminalError` without provider text. */
@@ -169,10 +178,9 @@ export async function ask(
   options?: AskOptions,
 ): Promise<string> {
   const requestId = options?.requestId ?? ctx.request.id;
-  const thread = options?.thread ?? 'main';
   return ctx.stoppable(async (signal) => {
-    const handler = new SpanHandler(ctx, signal);
-    const config = { configurable: { thread_id: thread }, durability: 'sync' as const, signal, callbacks: [handler] };
+    const config = runConfig(ctx, { thread: options?.thread, signal });
+    const handler = config.callbacks[0] as SpanHandler;
     try {
       const state = await app.getState(config);
       const said = (state.values.messages ?? []) as BaseMessage[];

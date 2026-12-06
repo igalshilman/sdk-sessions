@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { int, obj } from '@earendil-works/pi-schema';
 import { defineTool } from '@earendil-works/pi-durable';
-import { ask, messages, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { ask, messages, sessionContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import { withPi } from '@restatedev/agents/pi';
 import { Teller } from './fakes/langgraph.ts';
 import { fakeProvider, teller, textOf } from './fakes/pi.ts';
@@ -36,19 +36,19 @@ const piTransfer = (ctx: restate.SessionContext) =>
     },
   });
 
-const langgraphTransfer = (ctx: restate.SessionContext) =>
-  tool(
-    async (move, { toolCall }) => {
-      if (!toolCall?.id) throw new Error('a tool call without an id');
-      const idempotencyKey = `${ctx.key}:${toolCall.id}`;
-      return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
-    },
-    {
-      name: 'transfer',
-      description: 'Move an amount of money from one account to another.',
-      schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
-    },
-  );
+const langgraphTransfer = tool(
+  async (move, config) => {
+    const ctx = sessionContext(config);
+    if (!config.toolCall?.id) throw new Error('a tool call without an id');
+    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
+    return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+  },
+  {
+    name: 'transfer',
+    description: 'Move an amount of money from one account to another.',
+    schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
+  },
+);
 
 describe("pi's teller (packages/examples/docs/pi-teller.ts)", () => {
   const bank = restate.sessionObject({ name: 'pi_teller', handlers: {} });
@@ -94,15 +94,16 @@ class QuietTeller extends CountingTeller {
   }
 }
 
-const appOf = (model: Teller) => (ctx: restate.SessionContext) => {
-  const tools = [langgraphTransfer(ctx)];
+const appOf = (model: Teller) => {
+  const tools = [langgraphTransfer];
+  const bound = model.bindTools(tools);
   return new StateGraph(MessagesAnnotation)
-    .addNode('model', async ({ messages: thread }) => ({ messages: [await model.bindTools(tools).invoke(thread)] }))
+    .addNode('model', async ({ messages: thread }) => ({ messages: [await bound.invoke(thread)] }))
     .addNode('tools', new ToolNode(tools))
     .addEdge('__start__', 'model')
     .addConditionalEdges('model', toolsCondition)
     .addEdge('tools', 'model')
-    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
+    .compile({ checkpointer: new SqlCheckpointSaver() });
 };
 
 const history = async (ctx: restate.ViewContext) =>
@@ -121,7 +122,7 @@ describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () =
     const model = new CountingTeller({});
     const app = appOf(model);
     const chatWithId = (ctx: restate.SessionContext, { id, message }: { id: string; message: string }) =>
-      ask(ctx, app(ctx), message, { requestId: id });
+      ask(ctx, app, message, { requestId: id });
     const { object, calls } = bankDyingIn(bank, []);
     const first = await object.run('inv1', (ctx) => chatWithId(ctx, ORDER)).result;
     const second = await object.run('inv2', (ctx) => chatWithId(ctx, ORDER)).result;
@@ -140,7 +141,7 @@ describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () =
   it('history: a row per tool call where the model said nothing, no empty rows, and no tool results', async () => {
     const app = appOf(new QuietTeller({}));
     const { object } = bankDyingIn(bank, []);
-    await object.run('inv1', (ctx) => ask(ctx, app(ctx), 'Please move 5 from 1 to 2')).result;
+    await object.run('inv1', (ctx) => ask(ctx, app, 'Please move 5 from 1 to 2')).result;
     const kept = await object.read(async (ctx) => (await messages(ctx.db)).map((m) => [m.getType(), m.text]));
     expect(kept).toEqual([
       ['human', 'Please move 5 from 1 to 2'],
@@ -167,8 +168,8 @@ describe("LangGraph's basic example (packages/examples/basic/langgraph.ts)", () 
   it('history: the user and assistant messages with their text and a row per tool call, no empty rows, after two turns', async () => {
     const app = appOf(new QuietTeller({}));
     const { object } = bankDyingIn(bank, []);
-    await object.run('inv1', (ctx) => ask(ctx, app(ctx), 'Please move 5 from 1 to 2')).result;
-    await object.run('inv2', (ctx) => ask(ctx, app(ctx), 'Hello')).result;
+    await object.run('inv1', (ctx) => ask(ctx, app, 'Please move 5 from 1 to 2')).result;
+    await object.run('inv2', (ctx) => ask(ctx, app, 'Hello')).result;
     expect(await object.read(history)).toEqual([
       { role: 'user', text: 'Please move 5 from 1 to 2' },
       { role: 'tool call', text: 'transfer' },

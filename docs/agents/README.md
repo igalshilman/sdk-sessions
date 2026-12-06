@@ -16,7 +16,7 @@ chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
 <!-- from: packages/examples/docs/langgraph-teller.ts#chat -->
 
 ```ts
-chat: (ctx, message: string) => ask(ctx, app(ctx), message),
+chat: (ctx, message: string) => ask(ctx, app, message),
 ```
 
 ## The layers
@@ -24,9 +24,9 @@ chat: (ctx, message: string) => ask(ctx, app(ctx), message),
 ```mermaid
 flowchart TD
     H["your handler<br/>chat, history"]
-    F["the integration<br/>withPi, ask / messages"]
+    F["the integration<br/>withPi, ask / messages / runConfig"]
     W["the framework<br/>pi-durable, LangGraph"]
-    P["the storage & spans<br/>openSqlKvStorage, SqlCheckpointSaver, spans"]
+    P["the storage & context<br/>openSqlKvStorage, SqlCheckpointSaver, sessionContext"]
     S["@restatedev/sessions<br/>ctx.db, ctx.request.id, ctx.stoppable, ctx.suspendable"]
     R["Restate<br/>one handler per key, retries, suspension, cancellation"]
     H --> F --> W --> P --> S --> R
@@ -36,7 +36,7 @@ flowchart TD
 a turn is asked, which tools the agent has, and what the caller gets back.
 
 **The integration** (`withPi` from `@restatedev/agents/pi`, and
-`SqlCheckpointSaver`, `ask`, `messages`, `spans` from
+`SqlCheckpointSaver`, `ask`, `messages`, `runConfig`, `sessionContext` from
 `@restatedev/agents/langgraph`) connects the framework to the key's database
 and provides a retry-safe turn under a request id (by default `ctx.request.id`),
 history reading, keep-alive and stop handling, and spans.

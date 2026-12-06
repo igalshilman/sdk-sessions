@@ -24,7 +24,7 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { ask as langgraphAsk, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { ask as langgraphAsk, sessionContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import {
   admin,
   attach,
@@ -132,23 +132,27 @@ class Scripted extends BaseChatModel {
 }
 
 /** LangGraph with the tool `wait`, which awaits the call the test answers in `ctx.suspendable`. */
-const langgraphApp = (ctx: restate.SessionContext) => {
-  const tools = [
-    tool(async (_args, { toolCall }) => ctx.suspendable(() => wait(ctx, `${ctx.key}:${toolCall!.id}`)), {
+const langgraphTools = [
+  tool(
+    async (_args, config) => {
+      const ctx = sessionContext(config);
+      return ctx.suspendable(() => wait(ctx, `${ctx.key}:${config.toolCall!.id}`));
+    },
+    {
       name: 'wait',
       description: 'Waits for an answer.',
       schema: z.object({}),
-    }),
-  ];
-  const model = new Scripted({});
-  return new StateGraph(MessagesAnnotation)
-    .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
-    .addNode('tools', new ToolNode(tools))
-    .addEdge('__start__', 'model')
-    .addConditionalEdges('model', toolsCondition)
-    .addEdge('tools', 'model')
-    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
-};
+    },
+  ),
+];
+const langgraphModel = new Scripted({}).bindTools(langgraphTools);
+const langgraphApp = new StateGraph(MessagesAnnotation)
+  .addNode('model', async ({ messages }) => ({ messages: [await langgraphModel.invoke(messages)] }))
+  .addNode('tools', new ToolNode(langgraphTools))
+  .addEdge('__start__', 'model')
+  .addConditionalEdges('model', toolsCondition)
+  .addEdge('tools', 'model')
+  .compile({ checkpointer: new SqlCheckpointSaver() });
 
 const logged = restate.sessionObject({
   name: 'Logged',
@@ -216,7 +220,7 @@ const logged = restate.sessionObject({
     /** A pi turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
     chat: async (ctx: restate.SessionContext, message: string) => pi(ctx, ({ ask }) => ask(message)),
     /** A LangGraph turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
-    graph: async (ctx: restate.SessionContext, message: string) => langgraphAsk(ctx, langgraphApp(ctx), message),
+    graph: async (ctx: restate.SessionContext, message: string) => langgraphAsk(ctx, langgraphApp, message),
   },
 });
 

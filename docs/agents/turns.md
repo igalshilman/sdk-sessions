@@ -123,7 +123,7 @@ the turn: `ask` rejects with a `TerminalError`, which Restate does not retry,
 and the caller gets that error. Its message names pi's reason only,
 `unanswered: model_error`; the provider's message, which can echo what the
 request carried, is on the turn's span (`withPi.ask`) in Restate's UI.
-In LangGraph an error in the run carrying an HTTP 4xx status other than 408,
+In LangGraph a model request error carrying an HTTP 4xx status other than 408,
 409, 425 and 429 (or LangChain's `ContextOverflowError`, or LangGraph's
 `GraphRecursionError`, `InvalidUpdateError` or `EmptyInputError`) ends the turn
 with a `TerminalError` that names the error or status only ("request refused

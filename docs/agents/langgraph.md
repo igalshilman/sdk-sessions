@@ -1,10 +1,11 @@
 # LangGraph
 
 This page shows how to run a LangGraph app on a session object with
-`SqlCheckpointSaver`, `ask`, `messages` and `spans`: its turns, each under a
-request id, its history in a view, its tools, and your own `invoke`. It also
-says what a crash, a retry and a cancellation do to a LangGraph turn. The code
-on this page is one file you can run,
+`SqlCheckpointSaver`, `ask`, `messages`, `runConfig` and `sessionContext`:
+define the tools and compile the graph once at module scope, run turns under a
+request id, read history in a view, and write your own `invoke`. It also says
+what a crash, a retry and a cancellation do to a LangGraph turn. The code on
+this page is one file you can run,
 [`packages/examples/docs/langgraph-teller.ts`](../../packages/examples/docs/langgraph-teller.ts);
 its top comment has the commands. Once it runs and is registered:
 
@@ -48,46 +49,74 @@ which ends the invocation with a `TerminalError` ("request refused (401)");
 Restate does not retry it. The provider's message is on the model request's
 span in Restate's UI ([when things go wrong](#when-things-go-wrong)).
 
-## Build the app
+## Define the tools and the graph
 
-Compile your LangGraph graph with `new SqlCheckpointSaver(ctx.db)`. LangGraph
-binds tools when the graph is built, so tools that need `ctx` are made per
-invocation:
+Define your tools and compile your graph once at module scope. A tool reads
+the invocation's `SessionContext` from its run config with
+`sessionContext(config)`:
+
+<!-- from: packages/examples/docs/langgraph-teller.ts#tool -->
+
+```ts
+const transfer = tool(
+  async (move, config) => {
+    const ctx = sessionContext(config);
+    if (!config.toolCall?.id) throw new Error('a tool call without an id');
+    // The session's key and the call id: the same in every invocation that runs or resumes this call.
+    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
+    return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+  },
+  {
+    name: 'transfer',
+    description: 'Move an amount of money from one account to another.',
+    schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
+  },
+);
+```
+
+Compile the graph once with `new SqlCheckpointSaver()`:
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#app -->
 
 ```ts
-const app = (ctx: restate.SessionContext) => {
-  const tools = [transfer(ctx)];
-  return new StateGraph(MessagesAnnotation)
-    .addNode('model', async ({ messages: thread }) => ({ messages: [await model.bindTools(tools).invoke(thread)] }))
-    .addNode('tools', new ToolNode(tools))
-    .addEdge('__start__', 'model')
-    .addConditionalEdges('model', toolsCondition)
-    .addEdge('tools', 'model')
-    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
-};
+const tools = [transfer];
+const modelWithTools = model.bindTools(tools);
+const app = new StateGraph(MessagesAnnotation)
+  .addNode('model', async ({ messages: thread }) => ({ messages: [await modelWithTools.invoke(thread)] }))
+  .addNode('tools', new ToolNode(tools))
+  .addEdge('__start__', 'model')
+  .addConditionalEdges('model', toolsCondition)
+  .addEdge('tools', 'model')
+  .compile({ checkpointer: new SqlCheckpointSaver() });
 ```
+
+One compiled `app` serves every invocation of every key concurrently. At run
+time, `ask` (and `runConfig`) carries `ctx` through LangGraph's run config, so
+`SqlCheckpointSaver` reads and writes that invocation's `ctx.db` and
+`sessionContext(config)` returns that invocation's `ctx` in any tool, node, or
+subgraph. Nothing of `ctx` is stored in a checkpoint or its metadata.
 
 Checkpoints go to `ctx.db`, in tables `langgraph_checkpoints` and
 `langgraph_writes`. Tables are created on first write in a handler. Every
 checkpoint is kept, with its full state at each step; call
-`saver.deleteThread(threadId)` to drop a thread ([limits](limits.md#langgraph)).
+`new SqlCheckpointSaver(ctx.db).deleteThread(threadId)` to drop a thread
+([limits](limits.md#langgraph)).
 
 ## A turn
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#chat -->
 
 ```ts
-chat: (ctx, message: string) => ask(ctx, app(ctx), message),
+chat: (ctx, message: string) => ask(ctx, app, message),
 ```
 
-`ask(ctx, app, message, options?)` runs inside one `ctx.stoppable` scope, with
-`durability: 'sync'`, the stop signal, and `spans(ctx, signal)`. It gives the
-`HumanMessage` the request id and returns the text of the run's last message.
-A retried attempt finds that message in the thread: if its run finished, it
-returns its answer without running; if the run was cut off, it resumes it from
-its last stored step.
+`ask(ctx, app, message, options?)` runs inside one `ctx.stoppable` scope with
+`runConfig(ctx, { thread, signal })` (`durability: 'sync'`, the invocation's
+context, the stop signal, and step spans). It gives the `HumanMessage` the
+request id and returns the text of the run's last message. A retried attempt
+finds that message in the thread: if its run finished, it returns its answer
+without running; if the run was cut off, it resumes it from its last stored
+step.
 
 In Restate's UI (the invocation's page, Waterfall tab) each step of a turn is
 a span of its own: each node's run is `node <name>` (`node model`,
@@ -135,8 +164,7 @@ A message under an id of the caller's, given with the message:
 ```ts
 // The caller's own id (an order number): asked again under it, by a retry or by another invocation, the message
 // gets the answer of its first run, and makes no second turn.
-chatWithId: (ctx, { id, message }: { id: string; message: string }) =>
-  ask(ctx, app(ctx), message, { requestId: id }),
+chatWithId: (ctx, { id, message }: { id: string; message: string }) => ask(ctx, app, message, { requestId: id }),
 ```
 
 Sent twice, it is answered twice with the same text, and the second
@@ -155,9 +183,8 @@ Two turns in one invocation, the second under an id of its own:
 ```ts
 // Two turns in one invocation: the second `ask` has an id of its own, the same on every attempt.
 confirm: async (ctx, message: string) => {
-  const compiled = app(ctx);
-  const answer = await ask(ctx, compiled, message);
-  const check = await ask(ctx, compiled, 'In one line: which accounts and amounts did you just move?', {
+  const answer = await ask(ctx, app, message);
+  const check = await ask(ctx, app, 'In one line: which accounts and amounts did you just move?', {
     requestId: `${ctx.request.id}:check`,
   });
   return { answer, check };
@@ -202,25 +229,9 @@ when it started ([views](../sessions/views.md#what-a-view-sees)).
 
 ## Tools
 
-<!-- from: packages/examples/docs/langgraph-teller.ts#tool -->
-
-```ts
-const transfer = (ctx: restate.SessionContext) =>
-  tool(
-    async (move, { toolCall }) => {
-      if (!toolCall?.id) throw new Error('a tool call without an id');
-      // The session's key and the call id: the same in every invocation that runs or resumes this call.
-      const idempotencyKey = `${ctx.key}:${toolCall.id}`;
-      return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
-    },
-    {
-      name: 'transfer',
-      description: 'Move an amount of money from one account to another.',
-      schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
-    },
-  );
-```
-
+- A tool defined at module scope gets its invocation's `SessionContext` from
+  `sessionContext(config)` (the second argument LangGraph hands every tool and
+  node).
 - `ask` runs the whole graph inside one `ctx.stoppable` scope, keeping the
   attempt alive through model requests and tools.
 - The stop signal reaches a tool as `config.signal` (the second argument's
@@ -285,50 +296,45 @@ const transfer = (ctx: restate.SessionContext) =>
 
 ## Exports
 
-| Name                                               | What it is                                                                                      |
-| -------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `SqlCheckpointSaver(db, serde?)`                   | LangGraph checkpointer backed by `ctx.db` (tables `langgraph_checkpoints`, `langgraph_writes`). |
-| `ask(ctx, app, message, { requestId?, thread? }?)` | One retry-safe turn on `app`, inside `ctx.stoppable`, with spans and terminal errors.           |
-| `messages(db, thread?)`                            | The thread's stored messages in a handler or a view; `[]` for a thread never written.           |
-| `spans(ctx, signal?)`                              | Callback handler that records each node, model request and tool call as a `ctx.span`.           |
+| Name                                               | What it is                                                                                                 |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `SqlCheckpointSaver(db?, serde?)`                  | LangGraph checkpointer reading `ctx.db` from the run config (or an explicit `db` for direct calls/delete). |
+| `ask(ctx, app, message, { requestId?, thread? }?)` | One retry-safe turn on `app`, inside `ctx.stoppable`, with spans and terminal errors.                      |
+| `messages(db, thread?)`                            | The thread's stored messages in a handler or a view; `[]` for a thread never written.                      |
+| `runConfig(ctx, { thread?, signal? }?)`            | Run config for a compiled graph: thread, session context, `durability: 'sync'`, signal, and step spans.    |
+| `sessionContext(config)`                           | The current invocation's `SessionContext`, read from a tool's or node's run config.                        |
 
 ## Your own invoke
 
 For a run `ask` does not make, such as one with its own `recursionLimit` or
 `stream`, wrap `app.invoke` or `app.stream` in `ctx.stoppable` and pass
-`durability: 'sync'`, `signal`, and `callbacks: [spans(ctx, signal)]`:
+`runConfig(ctx, { signal })`:
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#invoke -->
 
 ```ts
 chatInSixSteps: (ctx, message: string) =>
   ctx.stoppable(async (signal) => {
-    const compiled = app(ctx);
-    const config = {
-      configurable: { thread_id: 'main' },
-      durability: 'sync' as const,
-      recursionLimit: 6,
-      signal,
-      callbacks: [spans(ctx, signal)],
-    };
-    const state = await compiled.getState(config);
+    const config = { ...runConfig(ctx, { signal }), recursionLimit: 6 };
+    const state = await app.getState(config);
     const said: BaseMessage[] = state.values.messages ?? [];
     const found = said.some((m) => m.id === ctx.request.id);
     // A retry of a run that finished: its answer.
     if (found && state.tasks.length === 0) return said.at(-1)!.text;
     // A retry of a run cut off resumes it (null); a new message has the request id as its id.
     const input = found ? null : { messages: [new HumanMessage({ id: ctx.request.id, content: message })] };
-    const result = await compiled.invoke(input, config);
+    const result = await app.invoke(input, config);
     return result.messages.at(-1)!.text;
   }),
 ```
 
-`durability: 'sync'` stores each step before the next, which is what a retry
-resumes from, and `spans(ctx, signal)` shows each step as a span. Give the
-message the request id, and on a retry resume with `null`, or a second run of
-the message starts. This example does not answer the tool calls a cut-off turn
-left open; your own `invoke` has to put a `ToolMessage` for each ahead of the
-new message, as `ask` does.
+`runConfig(ctx, { signal })` sets the thread, passes `ctx` so
+`SqlCheckpointSaver` and `sessionContext(config)` reach this invocation, sets
+`durability: 'sync'` so each step is stored before the next, forwards `signal`,
+and attaches the step spans callback. Give the message the request id, and on a
+retry resume with `null`, or a second run of the message starts. This example
+does not answer the tool calls a cut-off turn left open; your own `invoke` has
+to put a `ToolMessage` for each ahead of the new message, as `ask` does.
 
 ## Exactly
 
