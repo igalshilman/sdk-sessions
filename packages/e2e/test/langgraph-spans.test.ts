@@ -16,7 +16,7 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { ask, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { ask, sessionContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import {
   admin,
   attach,
@@ -79,17 +79,19 @@ const spanStock = restate.sessionObject({
 
 const bySku = z.object({ sku: z.string() });
 
-/** The tools, made with the invocation's `ctx`. */
-const toolsOf = (ctx: restate.SessionContext) => [
+/** The tools, defined once; each reads the invocation's `ctx` from its run config. */
+const graphTools = [
   tool(
-    async ({ sku }, { toolCall }) => {
+    async ({ sku }, config) => {
+      const ctx = sessionContext(config);
       await sleep(300);
-      return ctx.rpc(spanStock, 'main', { idempotencyKey: `${ctx.key}:${toolCall!.id}` }).count(sku);
+      return ctx.rpc(spanStock, 'main', { idempotencyKey: `${ctx.key}:${config.toolCall!.id}` }).count(sku);
     },
     { name: 'lookup', description: 'Looks up the stock of a product.', schema: bySku },
   ),
   tool(
-    async ({ sku }) => {
+    async ({ sku }, config) => {
+      const ctx = sessionContext(config);
       await sleep(300);
       // A statement of the tool's own, on the object's database.
       await ctx.db.execute('INSERT INTO notes (sku) VALUES (?)', [sku]);
@@ -104,37 +106,36 @@ const toolsOf = (ctx: restate.SessionContext) => [
     { name: 'broken', description: 'Always fails.', schema: bySku },
   ),
   tool(
-    async (_args, { toolCall }) =>
-      ctx.suspendable(() =>
+    async (_args, config) => {
+      const ctx = sessionContext(config);
+      return ctx.suspendable(() =>
         ctx.rpc<string>({
           service: 'GraphSpanHeld',
           key: ctx.key,
           handler: 'wait',
           input: null,
-          idempotencyKey: `${ctx.key}:${toolCall!.id}`,
+          idempotencyKey: `${ctx.key}:${config.toolCall!.id}`,
         }),
-      ),
+      );
+    },
     { name: 'wait', description: 'Waits for an answer.', schema: bySku },
   ),
 ];
 
-const model = new Scripted({});
-const appOf = (ctx: restate.SessionContext) => {
-  const tools = toolsOf(ctx);
-  return new StateGraph(MessagesAnnotation)
-    .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
-    .addNode('tools', new ToolNode(tools))
-    .addEdge('__start__', 'model')
-    .addConditionalEdges('model', toolsCondition)
-    .addEdge('tools', 'model')
-    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
-};
+const model = new Scripted({}).bindTools(graphTools);
+const app = new StateGraph(MessagesAnnotation)
+  .addNode('model', async ({ messages }) => ({ messages: [await model.invoke(messages)] }))
+  .addNode('tools', new ToolNode(graphTools))
+  .addEdge('__start__', 'model')
+  .addConditionalEdges('model', toolsCondition)
+  .addEdge('tools', 'model')
+  .compile({ checkpointer: new SqlCheckpointSaver() });
 
 const spans = restate.sessionObject({
   name: 'GraphSpans',
   schema: ['CREATE TABLE notes (sku TEXT NOT NULL)'],
   handlers: {
-    chat: async (ctx: restate.SessionContext, message: string) => ask(ctx, appOf(ctx), message),
+    chat: async (ctx: restate.SessionContext, message: string) => ask(ctx, app, message),
   },
 });
 

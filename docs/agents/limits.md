@@ -107,7 +107,8 @@ on the root ([pi](pi.md#the-agent-of-a-conversation)).
 **A thread's storage grows with each step's whole state.** `SqlCheckpointSaver`
 keeps every checkpoint and stores the whole state per checkpoint (as
 `@langchain/langgraph-checkpoint-sqlite` does), so a thread's storage grows
-with its length. Today: call `saver.deleteThread(threadId)` when a thread is no
+with its length. Today: call
+`new SqlCheckpointSaver(ctx.db).deleteThread(threadId)` when a thread is no
 longer needed.
 
 **A graph that removes the request's message asks it again on a retry**

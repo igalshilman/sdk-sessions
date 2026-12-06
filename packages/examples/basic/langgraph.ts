@@ -18,7 +18,7 @@ import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
-import { ask, messages, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { ask, messages, sessionContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 
 const books = restate.sessionObject({
   name: 'books',
@@ -44,41 +44,40 @@ const books = restate.sessionObject({
 const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
 
 /** The teller's tool: moves money through `books`. */
-const transfer = (ctx: restate.SessionContext) =>
-  tool(
-    async (move, { toolCall }) => {
-      // A retry runs this call again under the same tool call id, and so does a later invocation that resumes the run
-      // (an `ask` under the same request id): the key is built from what they all share, the session's key and the
-      // call id, never the invocation id, so it reaches the same `books` invocation. Without an id, calls would share a key.
-      if (!toolCall?.id) throw new Error('a tool call without an id');
-      const idempotencyKey = `${ctx.key}:${toolCall.id}`;
-      // Only a wait on Restate: `ctx.suspendable` lets the invocation suspend here instead of staying alive.
-      return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
-    },
-    {
-      name: 'transfer',
-      description: 'Move an amount of money from one account to another.',
-      schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
-    },
-  );
+const transfer = tool(
+  async (move, config) => {
+    const ctx = sessionContext(config);
+    // A retry runs this call again under the same tool call id, and so does a later invocation that resumes the run
+    // (an `ask` under the same request id): the key is built from what they all share, the session's key and the
+    // call id, never the invocation id, so it reaches the same `books` invocation. Without an id, calls would share a key.
+    if (!config.toolCall?.id) throw new Error('a tool call without an id');
+    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
+    // Only a wait on Restate: `ctx.suspendable` lets the invocation suspend here instead of staying alive.
+    return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+  },
+  {
+    name: 'transfer',
+    description: 'Move an amount of money from one account to another.',
+    schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
+  },
+);
 
-// The model, and the tools it calls, until it answers.
-const app = (ctx: restate.SessionContext) => {
-  const tools = [transfer(ctx)];
-  return new StateGraph(MessagesAnnotation)
-    .addNode('model', async ({ messages: thread }) => ({ messages: [await model.bindTools(tools).invoke(thread)] }))
-    .addNode('tools', new ToolNode(tools))
-    .addEdge('__start__', 'model')
-    .addConditionalEdges('model', toolsCondition)
-    .addEdge('tools', 'model')
-    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
-};
+// The model, and the tools it calls, until it answers. Compiled once at module scope.
+const tools = [transfer];
+const modelWithTools = model.bindTools(tools);
+const app = new StateGraph(MessagesAnnotation)
+  .addNode('model', async ({ messages: thread }) => ({ messages: [await modelWithTools.invoke(thread)] }))
+  .addNode('tools', new ToolNode(tools))
+  .addEdge('__start__', 'model')
+  .addConditionalEdges('model', toolsCondition)
+  .addEdge('tools', 'model')
+  .compile({ checkpointer: new SqlCheckpointSaver() });
 
 const teller = restate.sessionObject({
   name: 'langgraph_teller',
   handlers: {
     // The message's id is the request id: a retry finds it in the thread, and resumes its run or returns its answer.
-    chat: (ctx, message: string) => ask(ctx, app(ctx), message),
+    chat: (ctx, message: string) => ask(ctx, app, message),
   },
   views: {
     history: async (ctx) =>

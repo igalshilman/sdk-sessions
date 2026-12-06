@@ -781,19 +781,22 @@ crash) has no end in that attempt's record. Source:
 ### LangGraph
 
 **T-21.** `ask(ctx, app, message, options)` runs inside one
-`ctx.stoppable((signal) => …)` scope with config `{ configurable: { thread_id },
-durability: 'sync', signal, callbacks: [SpanHandler] }` (`thread` defaults to
-`'main'`; `requestId` defaults to `ctx.request.id`). If the signal is already
-aborted, it throws `signal.reason` at once. Otherwise it reads the thread's
-state and looks for the human message whose id is the request id (T-2); a
-message of another kind with that id is not it. If it is the thread's last
-human message and tasks are pending, it resumes the run with `invoke(null,
+`ctx.stoppable((signal) => …)` scope with `runConfig(ctx, { thread, signal })`
+(`configurable: { thread_id, [CONTEXT]: ctx }`, `durability: 'sync'`, `signal`,
+`callbacks: [SpanHandler]`; `thread` defaults to `'main'`; `requestId` defaults
+to `ctx.request.id`). `sessionContext(config)` reads `ctx` from
+`config.configurable` in any tool, node, or subgraph, throwing if absent; the
+symbol key is invisible to checkpoint and metadata serialization. `ask` reads
+the thread's state and looks for the human message whose id is the request id
+(T-2); a message of another kind with that id is not it. If it is the thread's
+last human message and tasks are pending, it resumes the run with `invoke(null,
 config)`. If it is found otherwise (its run ended, or another human message
 followed it), it returns, without running, the text of the message before the
 next human message (or the thread's last). If none has the id, it invokes with
 the answers of T-26 followed by `HumanMessage({ id: requestId, content: message
 })`. It returns the text of the run's last message. Source:
-`packages/agents/src/langgraph/index.ts` `ask`.
+`packages/agents/src/langgraph/index.ts` `ask`, `runConfig`;
+`packages/agents/src/langgraph/checkpointer.ts` `sessionContext`.
 
 **T-22.** A retry resumes the run from its last stored step (A-21, A-22): a
 model reply stored is not requested again; a model request cut off is made
@@ -802,10 +805,11 @@ again, with no limit in this repository. Source:
 
 **T-23.** A tool call cut off by the attempt's end runs again on the retry
 under the same tool call id, unless its task's writes were stored (A-22).
-`SqlCheckpointSaver` stores each `put` as one statement and each `putWrites` as
-one transaction on `ctx.db`, creating tables `langgraph_checkpoints` and
-`langgraph_writes` on first write in a handler and keeping every checkpoint
-until `deleteThread`. Source:
+`SqlCheckpointSaver` reads the run's database from `config.configurable` (or
+from its constructor for direct reads and `deleteThread`), stores each `put` as
+one statement and each `putWrites` as one transaction on that database, creates
+tables `langgraph_checkpoints` and `langgraph_writes` once per database on first
+write in a handler, and keeps every checkpoint until `deleteThread`. Source:
 `packages/agents/src/langgraph/checkpointer.ts` `SqlCheckpointSaver.put`,
 `SqlCheckpointSaver.putWrites`, `SqlCheckpointSaver.deleteThread`.
 
@@ -837,13 +841,13 @@ answers, in thread order. A retry of the same request adds none. LangGraph's
 Source: `packages/agents/src/langgraph/index.ts` `answersToOpenCalls`, `CUT_OFF`. Stated inexactly: see [section 7](#rules-this-document-states-inexactly).
 
 **T-40.** Each node's run, each model request and each tool call of a
-LangGraph turn run with `spans(ctx, signal?)` in its callbacks (which `ask`
-passes) is a span of the invocation (`ctx.span`), shown in Restate's UI; the
-handler observes only, opens no scope, and keeps nothing alive. A model request
-is `model <provider>/<model name>` (`model <provider>` without a model name;
-the model's class without a provider); a tool call is `tool <name>`; a node's
-run is `node <name>` (excluding hidden start chains). Each is opened by its
-start callback and ended by its end or error callback, with the error's message
+LangGraph turn run with `runConfig(ctx, { signal })` (which `ask` uses) is a
+span of the invocation (`ctx.span`), shown in Restate's UI; the handler
+observes only, opens no scope, and keeps nothing alive. A model request is
+`model <provider>/<model name>` (`model <provider>` without a model name; the
+model's class without a provider); a tool call is `tool <name>`; a node's run
+is `node <name>` (excluding hidden start chains). Each is opened by its start
+callback and ended by its end or error callback, with the error's message
 bounded to 1000 characters when the step fails, or `aborted` when the stop
 signal has aborted or the error is `CancelledError`. Nothing runs inside a
 span, so spans are side by side under any outer span, and tool actions and
@@ -851,7 +855,7 @@ commits appear beside them. `ask` closes any still-open spans in its `finally`
 block. With the handler, LangGraph makes the same requests, calls, scopes and
 commits as without it. A span open when the attempt ends (a suspension or
 crash) has no end in that attempt's record. Source:
-`packages/agents/src/langgraph/index.ts` `spans`, `SpanHandler`, `ABORTED`.
+`packages/agents/src/langgraph/index.ts` `runConfig`, `SpanHandler`, `ABORTED`.
 
 ## 4. Cancellation of a turn
 
@@ -1212,7 +1216,7 @@ a cut-off or cancelled turn is rejected). Notice: a 400 from a provider on the m
 **A-32.** The author builds a tool's idempotency key from the session's key and
 the tool call's id (`${ctx.key}:${callId}` in pi, `${ctx.key}:${toolCall.id}`
 in LangGraph, U-2, U-5), declares pi tools `replay: 'safe'` where running again
-is safe, compiles the LangGraph app with `SqlCheckpointSaver(ctx.db)`, selects
+is safe, compiles the LangGraph app once with `SqlCheckpointSaver()`, selects
 pi extensions by name only with `tools` among them, does not remove the
 request's message from a LangGraph state mid-run, and names its own tables
 other than `restate_pi_*` and `langgraph_*`. `${ctx.key}:${callId}` assumes the
@@ -1436,7 +1440,7 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 | T-25 | `agents/test/langgraph.test.ts` "answers a new message, stores the thread, and counts the teller turn commits"; `agents/test/langgraph.test.ts` "messages() in a handler on a thread never written creates nothing and returns []"; `agents/test/storage/langgraph.test.ts` "creates nothing and reads as empty on a thread never written" | `turns.ts` "a history read while a turn runs answers at once (a view), without the running turn's answer" |  |  |
 | T-26 | `agents/test/langgraph.test.ts` "a second message after a turn cut off in a tool call answers the open call first so the provider request is valid" | `real-model.ts` "cancelled while the tool's call is in flight: ends cancelled, the callee cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "a turn left by an invocation killed mid-call, then a new message: the open tool call answered ahead of it, the new message answered in one request"; `turns.ts` "a turn left by an invocation killed mid-call, then a new turn whose service is killed in its own tool's call: the left call answered as cut off, the retry resumes the new turn's run, the turn answered, the callee invoked once for it"; `turns.ts` "a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request" |  |  |
 | T-39 | `agents/test/pi.test.ts` "records model and tool spans in order, records errors and aborted, and produces the same turn with and without spans" | `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span ends as aborted; the next message is one request holding both"; `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span ends as aborted"; `turns.ts` "a model request that fails: the turn ends with a terminal error that names pi's reason only, not retried; the provider's message is on the model request's span"; `test/pi-spans.test.ts` "a turn of two tool rounds: a span per model request and per tool call, in order, side by side; tool actions and pi commits under no span"; `test/pi-spans.test.ts` "two tool calls of one reply: a span each, side by side, the model request before and after"; `test/pi-spans.test.ts` "a tool that throws: its span ends failed; a model request that fails: its span ends with the provider's error"; `test/pi-spans.test.ts` "a turn that suspends in a tool: the tool span is left open, with no end in the record; the next attempt opens it again, then the model request" |  |  |
-| T-40 | `agents/test/langgraph.test.ts` "cancellation during a model request ends cancelled and ends open spans as aborted"; `agents/test/langgraph.test.ts` "cancellation during a tool call ends cancelled and ends the tool and node spans as aborted"; `agents/test/langgraph.test.ts` "cancellation during a tool own work ends cancelled and ends the tool and node spans as aborted"; `agents/test/langgraph.test.ts` "records node, model and tool spans in order, nested under an outer span"; `agents/test/langgraph.test.ts` "ends a failed step span with the error message bounded to 1000 characters"; `agents/test/langgraph.test.ts` "runs the same turn with and without spans(ctx): same requests, calls, scopes, commits, and answer" | `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both"; `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span and its node's end as aborted"; `turns.ts` "a model request that fails: the invocation is retried by Restate (then cancelled, to end clean); the model request's span ends with the provider's message"; `turns.ts` "a model request the provider refuses (a 400): the turn ends with a TerminalError that says so and gives the status, nothing of the provider's message, which is where the node's and the model request's spans end; after one attempt and one request; the next message is one request holding both"; `test/langgraph-spans.test.ts` "a turn of two tool rounds: a span per node's run, model request and tool call, in order, side by side; the tool's call to another object and its statement's commit under no span"; `test/langgraph-spans.test.ts` "two tool calls of one reply: a span each, inside the node `tools`, the model request before and after"; `test/langgraph-spans.test.ts` "a tool that throws: its span ends with the tool's error; a model request that fails: its span and its node's end with the error, and Restate retries the attempt"; `test/langgraph-spans.test.ts` "a turn that suspends in a tool: its spans are left open, with no end in the record; the next attempt opens them again, then the model request" |  |  |
+| T-40 | `agents/test/langgraph.test.ts` "cancellation during a model request ends cancelled and ends open spans as aborted"; `agents/test/langgraph.test.ts` "cancellation during a tool call ends cancelled and ends the tool and node spans as aborted"; `agents/test/langgraph.test.ts` "cancellation during a tool own work ends cancelled and ends the tool and node spans as aborted"; `agents/test/langgraph.test.ts` "records node, model and tool spans in order, nested under an outer span"; `agents/test/langgraph.test.ts` "ends a failed step span with the error message bounded to 1000 characters"; `agents/test/langgraph.test.ts` "runs the same turn with and without spans: same requests, calls, scopes, commits, and answer" | `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both"; `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span and its node's end as aborted"; `turns.ts` "a model request that fails: the invocation is retried by Restate (then cancelled, to end clean); the model request's span ends with the provider's message"; `turns.ts` "a model request the provider refuses (a 400): the turn ends with a TerminalError that says so and gives the status, nothing of the provider's message, which is where the node's and the model request's spans end; after one attempt and one request; the next message is one request holding both"; `test/langgraph-spans.test.ts` "a turn of two tool rounds: a span per node's run, model request and tool call, in order, side by side; the tool's call to another object and its statement's commit under no span"; `test/langgraph-spans.test.ts` "two tool calls of one reply: a span each, inside the node `tools`, the model request before and after"; `test/langgraph-spans.test.ts` "a tool that throws: its span ends with the tool's error; a model request that fails: its span and its node's end with the error, and Restate retries the attempt"; `test/langgraph-spans.test.ts` "a turn that suspends in a tool: its spans are left open, with no end in the record; the next attempt opens them again, then the model request" |  |  |
 | C-1 | `agents/test/pi.test.ts` "a rejection from pi abort during cancellation still closes the Harness and ends with CancelledError"; `agents/test/pi.test.ts` "%s during %s leaves no unhandled rejection and no pi timer running"; `agents/test/stop.test.ts` "holds the cancelled message with no reply, read through messages()" | `real-model.ts` "cancelled while the model writes a long answer: ends cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span ends as aborted; the next message is one request holding both" |  |  |
 | C-2 | `agents/test/langgraph.test.ts` "cancellation during a model request ends cancelled and ends open spans as aborted" | `real-model.ts` "cancelled while the model writes a long answer: ends cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both" |  |  |
 | C-4 | `agents/test/pi.test.ts` "%s during %s leaves no unhandled rejection and no pi timer running"; `agents/test/tools.test.ts` "pi: the tool runs to its end, and the turn then ends with the CancelledError" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span ends as aborted" |  |  |
