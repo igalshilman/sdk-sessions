@@ -227,10 +227,21 @@ turn to end, after which the invocation ends with `CancelledError` and the
 tool's promise continues running in the process. Today: pass `signal` to slow
 work inside tools.
 
-**A turn left by another invocation is resumed before the next message** (T-48).
-OpenCode's `SessionRestart.sweep()` resumes an active turn left by a killed or
-cancelled invocation before answering the next message. Today: expect a left
-turn's interrupted call to finish before the next prompt is answered.
+**A turn left by another invocation (including one cancelled while suspended or
+between attempts) is resumed before the next message, and its tools run under
+the new invocation id** (C-7, T-48, U-10). When a turn is cancelled while
+suspended or between attempts, its retry starts with the cancellation already
+delivered and `ask` rejects at its first line without booting OpenCode, leaving
+the turn active in the `opencode` database. The next invocation's
+`SessionRestart.sweep()` resumes that left turn before answering the new
+message, marking any cut-off tool call interrupted and asking the model again
+inside the new invocation. Because the tool then runs under a new call id and
+the **new** invocation's `ctx.request.id`, a key built from `ctx.request.id`
+(as in the examples) does not match the earlier invocation's callee call and
+invokes the callee a second time. Today: for an effect that must happen at most
+once even if its invocation is cancelled while suspended or killed, key it by a
+caller-supplied id independent of `ctx.request.id` or enforce idempotency at
+the callee.
 
 **Two asks at once (`Promise.all`) boot two hosts on one database** (T-3).
 Today: await each `ask` before starting the next.

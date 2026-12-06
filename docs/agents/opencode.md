@@ -229,9 +229,10 @@ const transfer = (ctx: restate.SessionContext): Plugin.Plugin => ({
 ## What OpenCode is shown of the machine
 
 Discovery of machine and project files is unconditionally disabled (there is no option to enable it). OpenCode does not
-read `opencode.json`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `auth.json`, `/etc/opencode`, or `~/.claude`, and its
+read `opencode.json`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `auth.json`, `/etc/opencode`, or `~/.claude`, its
 `core/environment` system prompt block is omitted so model requests carry no working directory, platform, date, or git
-status from the host.
+status from the host, and `ses_main` is created with the fixed neutral location `'/'` (never `process.cwd()`) so nothing
+of the process's working directory is stored in the `opencode` database.
 
 Observed under `strace` on Linux, OpenCode 2.4.5's runtime still performs these filesystem touches on the host:
 
@@ -259,6 +260,16 @@ Observed under `strace` on Linux, OpenCode 2.4.5's runtime still performs these 
   The invocation ends with `CancelledError`, and open spans end as `aborted`. OpenCode batches streamed text deltas for
   about 100 ms, so the last moments of streamed text can be lost at an interrupt. The next message's first model request
   holds the cancelled user message before the new one.
+- **A turn cancelled while suspended or between attempts (or left by a killed invocation).** The retry of a turn
+  cancelled while suspended or between attempts starts with the cancellation already delivered, and `ask` rejects with
+  `CancelledError` at its first line without booting OpenCode, leaving the interrupted turn active in the `opencode`
+  database. When the next invocation calls `ask`, OpenCode's `SessionRestart.sweep()` resumes that left turn before
+  answering the new message: OpenCode marks any cut-off tool call interrupted, appends a synthetic restart notice, and
+  asks the model again, so the tool runs again under a new call id inside the **new** invocation. Because
+  `ctx.request.id` is now the new invocation's id, a tool keyed with `${ctx.request.id}:...` (as in the examples) builds
+  a different idempotency key and invokes its callee a second time. An effect that must run at most once across a
+  cancelled or killed invocation needs an idempotency key independent of `ctx.request.id` (such as a caller-supplied
+  transfer or order id) or an idempotency check of its own at the callee.
 
 [Turns](turns.md) compares these outcomes with pi and LangGraph.
 
