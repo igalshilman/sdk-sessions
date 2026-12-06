@@ -123,9 +123,12 @@ the turn: `ask` rejects with a `TerminalError`, which Restate does not retry,
 and the caller gets that error. Its message names pi's reason only,
 `unanswered: model_error`; the provider's message, which can echo what the
 request carried, is on the turn's span (`withPi.ask`) in Restate's UI.
-LangGraph's error is retryable: the attempt fails, Restate retries the
-invocation as its retry policy says, and each retry resumes the run; this
-package sets no limit. The provider's message is on the model request's span.
+In LangGraph a request the provider refused as it would again (a 4xx status
+but 408, 409, 425 and 429) ends the turn with a `TerminalError` that gives
+the provider's message, which Restate does not retry. Any other failure is
+retryable: the attempt fails, Restate retries the invocation as its retry
+policy says, and each retry resumes the run; this package sets no limit. The
+provider's message is on the model request's span.
 
 A turn another invocation left (killed, or cancelled while nothing could
 stop it): pi aborts it before the next message, and its message stays, with
@@ -135,17 +138,17 @@ is resumed, whatever its request id.
 
 ## Where the two differ
 
-|                                       | pi                                                                                  | LangGraph                                          |
-| ------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------- |
-| History read in                       | a handler                                                                           | a handler or a view                                |
-| A model request cut off               | requested again; counts with model errors, the 4th failure ends the turn unanswered | requested again, no limit                          |
-| A tool call cut off                   | runs again, same call id, if `replay: 'safe'`; otherwise answered "interrupted"     | runs again, same call id                           |
-| A model request fails                 | `TerminalError` after pi's retries                                                  | retried by Restate                                 |
-| Cancelled in a tool that ignores it   | the turn ends after the tool                                                        | the turn ends at once                              |
-| Cancelled after the answer was stored | ends cancelled                                                                      | answers                                            |
-| A turn another invocation left        | aborted; its message stays, with no reply                                           | its open tool calls answered with an error message |
-| `ctx.suspendable` in a tool           | suspends                                                                            | suspends, in a tool made with `tool`               |
-| A turn's spans in Restate's UI        | a model request, a tool call (what the tool does under it)                          | a node, a model request, a tool call, side by side |
+|                                       | pi                                                                                  | LangGraph                                                                          |
+| ------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| History read in                       | a handler                                                                           | a handler or a view                                                                |
+| A model request cut off               | requested again; counts with model errors, the 4th failure ends the turn unanswered | requested again, no limit                                                          |
+| A tool call cut off                   | runs again, same call id, if `replay: 'safe'`; otherwise answered "interrupted"     | runs again, same call id                                                           |
+| A model request fails                 | `TerminalError` after pi's retries                                                  | `TerminalError` if refused (a 4xx but 408, 409, 425, 429); else retried by Restate |
+| Cancelled in a tool that ignores it   | the turn ends after the tool                                                        | the turn ends at once                                                              |
+| Cancelled after the answer was stored | ends cancelled                                                                      | answers                                                                            |
+| A turn another invocation left        | aborted; its message stays, with no reply                                           | its open tool calls answered with an error message                                 |
+| `ctx.suspendable` in a tool           | suspends                                                                            | suspends, in a tool made with `tool`                                               |
+| A turn's spans in Restate's UI        | a model request, a tool call (what the tool does under it)                          | a node, a model request, a tool call, side by side                                 |
 
 ## A turn cut off in a tool call, and resumed
 

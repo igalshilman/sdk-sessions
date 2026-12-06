@@ -143,7 +143,8 @@ From the doc pages, the tests' findings and the rules' limits at `fd258642`:
   (T-21). Its `ask` answers a cut-off turn's open tool calls with a synthetic error `ToolMessage` ("This tool call was
   cancelled before it finished."), because a provider refuses a request with an unanswered call (T-26).
 - **LangGraph's errors a retry would meet again are terminal**: `GraphRecursionError`, `InvalidUpdateError`,
-  `EmptyInputError` (`terminalOf`); every other error is retryable.
+  `EmptyInputError`, and a request a provider refused (an HTTP status of 4xx but 408, 409, 425 and 429, or LangChain's
+  `ContextOverflowError`) (`terminalOf`); every other error is retryable.
 - **The checkpointer matches lists of rows with `IN (VALUES (?, ?), ...)`**: the database refuses an expression more
   than 100 deep ([lessons.md](lessons.md#pitfalls-of-the-database)).
 - **A LangGraph view whose session was reopened lacks the checkpointer's tables** on a key whose stored database has
