@@ -2,7 +2,7 @@
 // contexts, transactions with sends, and the types users write against.
 import assert from 'node:assert/strict';
 import * as restate from '@restatedev/sessions';
-import { contextOf, invoke, sendSignal } from '@restatedev/sessions/internal';
+import { contextOf, invoke } from '@restatedev/sessions/internal';
 import { expectTypeOf, test } from 'vitest';
 import { fakeHost, type Made, memoryDatabase, sqlAttempt } from './support.ts';
 
@@ -255,26 +255,16 @@ test("[S-5][S-34] a view's write fails, rather than vanish", async () => {
   );
 });
 
-test("[S-5] sendSignal from a view's context throws a TerminalError: a view sends nothing", async () => {
-  const signalling = restate.sessionObject({
-    name: 'signalling',
-    views: { signal: async (ctx) => sendSignal(ctx, 'inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl', 'go') },
-  });
-  await assert.rejects(
-    invoke(signalling, 'signal', fakeHost({ map: new Map(), service: 'signalling' })),
-    (error: Error) => error instanceof restate.TerminalError && /a view writes and sends nothing/.test(error.message),
-  );
-});
-
-test("[S-41][S-42] on an attempt not served by Restate, ctx.invocation's storage and signals throw a TerminalError", async () => {
+test("[S-41][S-42][S-43] on an attempt not served by Restate, ctx.invocation's storage, signals and sends throw a TerminalError", async () => {
   const waiting = restate.sessionObject({
     name: 'waiting',
     handlers: {
       stored: async (ctx) => ctx.invocation.storage.get('next'),
       signalled: async (ctx) => ctx.invocation.signal('go').readAt(0),
+      sent: async (ctx) => ctx.invocation('inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl').signal('go').resolve(1),
     },
   });
-  for (const handler of ['stored', 'signalled']) {
+  for (const handler of ['stored', 'signalled', 'sent']) {
     await assert.rejects(
       invoke(waiting, handler, fakeHost({ map: new Map(), service: 'waiting' })),
       (error: Error) =>

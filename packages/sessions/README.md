@@ -139,7 +139,7 @@ interface SessionContext {
   stoppable<T>(fn: (signal: AbortSignal) => T | Promise<T>): Promise<T>; // the same, with a stop signal
   suspendable<T>(fn: () => T | Promise<T>): Promise<T>; // the scopes around fn stop keeping the attempt alive
   span<T>(name: string, fn: () => Promise<T>): Promise<T>; // fn's calls, sends and commits nested in a span of Restate's UI
-  readonly invocation: Invocation; // this invocation's own storage, and the signals it received
+  readonly invocation: Invocation; // this invocation's storage and signals; invocation(id): send another a signal
 }
 
 interface ViewContext {
@@ -154,8 +154,8 @@ interface ViewContext {
 Neither has the object's key/value state, `run`, `sleep`, awakeables or
 promises: the database is a session's only state. A handler's `invocation`
 holds what belongs to its invocation alone, a key/value storage and the
-signals the invocation received
-([signals](../../docs/sessions/signals.md)). You can await their
+signals the invocation received, and `invocation(id)` sends another
+invocation a signal ([signals](../../docs/sessions/signals.md)). You can await their
 operations concurrently, with `Promise.all` or `Promise.race`.
 
 ### Long work outside Restate
@@ -790,10 +790,6 @@ scope held open until it is released, for a framework's hooks; `pinned`, a
 `ctx.suspendable` inside it does not stop it), and `locateScopes` (to tell
 `ctx.suspendable` the scope a framework's hook opened apart from the work it
 keeps alive; it returns a function that takes the locator back).
-Provisional, for libraries, from a context of an attempt on the VM:
-`sendSignal` (a signal to an invocation, by name) and `flush` (resolves once
-every action before it is applied). A view's context sends no signal: that
-throws a `TerminalError`. A cancellation never fails a flush.
 
 Nothing is kept per process but the native page cache, and the wrapper the
 package installs on the SDK's endpoint class. What a session

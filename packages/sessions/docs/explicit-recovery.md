@@ -266,9 +266,8 @@ package's choice.
   happens: nothing the handler awaits fails, no call is cancelled, nothing is
   owed, and the handler's end is its own.
 - **Otherwise**, the calls the attempt made that have not answered are
-  cancelled, and every wait on Restate still pending (a call's result; an
-  invocation-state read, a signal read or a flush of the `internal` entry)
-  rejects with the SDK's `CancelledError`. A call's invocation id still settles, since cancelling
+  cancelled, and every wait on Restate still pending (a call's result, a
+  signal read) rejects with the SDK's `CancelledError`. A call's invocation id still settles, since cancelling
   the call needs it; a call whose id has not arrived is waited for, and
   `serveSession` ends the attempt only once those cancellations are issued.
 - **The cancellation's state** is one of none, owed and delivered. It is
@@ -386,9 +385,8 @@ Run the suites on Node 24, which this repository requires.
 - **`ctx.span`** and **`ctx.request.attempt`**: a span of Restate's UI around
   a handler's work, and the attempt's number.
 - **`ctx.invocation`**: the invocation's own storage, and the signals it
-  received, read by index ([signals](../../../docs/sessions/signals.md)).
-- **Provisional, in `@restatedev/sessions/internal`:** `sendSignal` and
-  `flush`.
+  received, read by index; `ctx.invocation(id)` sends another invocation a
+  signal ([signals](../../../docs/sessions/signals.md)).
 
 ## What differs from the SDK's path, beyond the VM
 
