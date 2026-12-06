@@ -212,8 +212,8 @@ what changed since:
 ### OpenCode brought back
 
 The checklist above was followed for OpenCode (DeepSeek stays out). The code, tests, fakes, e2e service, examples
-and page came back from `fd258642` under `packages/agents` and `docs/agents`, on OpenCode 2.2.7 as `fd258642` had
-it, and were brought up to what changed since:
+and page came back from `fd258642` under `packages/agents` and `docs/agents`, first on OpenCode 2.2.7 as `fd258642`
+had it, then on 2.4.5 ([below](#opencode-227-to-245)), and were brought up to what changed since:
 
 - **Names.** `@restatedev/agents/opencode`. OpenCode's database is still the key's database `opencode`: nothing was
   released under another name, and the name is the author's namespace (A-32).
@@ -239,7 +239,7 @@ it, and were brought up to what changed since:
   - the `TerminalError` of `database()` in a view: the sessions package's, not the integration's.
 - **A tool's effect lands once** (U-9). OpenCode gives a tool its call id and its assistant message id
   (`sessionID`, `agent`, `messageID`, `id`), and both are new for the call the model makes again after a resume, as
-  observed with a probe. What the call made again shares is the invocation and, as models make
+  observed with a probe on 2.2.7 and on 2.4.5. What the call made again shares is the invocation and, as models make
   it, the input: the examples key a call by `${ctx.request.id}:${JSON.stringify(input)}`, and `turns.ts` check 13 shows
   the callee invoked once across a kill and a resume on a Restate server. The `it.fails` "finishes a turn its attempt
   died in without asking the model again" still fails, for the model being asked a third time (OpenCode's resume),
@@ -252,12 +252,55 @@ it, and were brought up to what changed since:
 - **U-6, rechecked.** "OpenCode has no hook at a tool's end" was not so at 2.2.7: `execute.after` is one, and the step
   events end a model request. The turn still runs in one scope, because a suspended tool call could not be picked up
   again: the next boot fails every running call as interrupted.
-- **Peers.** Optional, as every framework's, and pinned exactly (`@opencode/core`, `@opencode/plugin`,
-  `@opencode/sdk`, `@opencode/server` and `effect`): OpenCode's packages require each other and `effect` at exact
-  versions.
-- **The two `it.fails`** known at removal still fail as recorded: "finishes a turn its attempt died in without asking
-  the model again" (`opencode.test.ts`) and "d: a prompt queued (delivery 'queue') while a drain runs joins that turn at
-  its next step" (`opencode-db.test.ts`).
+- **Peers.** Optional, as every framework's, and pinned exactly (`@opencode/*` 2.4.5 and `effect` 4.1.0): OpenCode's
+  packages require each other and `effect` at exact versions.
+- **The two `it.fails`** known at removal still fail as recorded, on 2.2.7 and on 2.4.5: "finishes a turn its attempt
+  died in without asking the model again" (`opencode.test.ts`) and "d: a prompt queued (delivery 'queue') while a drain
+  runs joins that turn at its next step" (`opencode-db.test.ts`).
+
+### OpenCode 2.2.7 to 2.4.5
+
+What the integration stands on, read in both versions and run against both:
+
+- **Still holds:** the boot through `OpenCode.create` with replacements, `ServerWorkerd.replacements` and
+  `serverOptions`, the `LayerNode.Replacement` record of a replacement's node; the database seam
+  (`Database.layerFromClient` over an Effect `SqlClient`, OpenCode's migrations on it, the `@opencode/Global` key, so no
+  login is imported); `SessionRestart.layer({ maxAttempts })` and its sweep's synthetic "The server restarted while you
+  were working…" message; `session.prompt` with `id`, `delivery: 'queue'`, `resume: true`, and message ids that need
+  only the prefix `msg_`; the plugin and tool interfaces the examples use (`tool.transform`, `editor.add`, `execute`'s
+  `{ id, signal }`); the `execute.before` and `execute.after` hooks and the step events the spans read; a model request
+  made with no abort signal of its own (A-31); ten retries per step (T-33); the call id and the assistant message id new
+  for a call made again (U-9).
+- **OpenCode changed: instruction files.** Before: with `machine: true` the `AGENTS.md` files and an `opencode.json`'s
+  instruction files reached the model, and with `machine: false` a config's `instructions` by absolute path. Now none
+  is read: OpenCode's instruction plugin reads through the host environment, which the workerd profile replaces with
+  an unavailable one. T-38, A-50; the two `opencode-machine.test.ts` tests that read them now assert none.
+- **OpenCode changed: a lease row.** Before: a boot on a database already migrated made no commit. Now every boot, a
+  reader's included, writes a row of its own in `kv` and the host's close deletes it: a history read commits twice,
+  and the close makes a statement after `ask` returned, which takes a cancellation owed then (its failure ignored, the
+  invocation answers). T-6, A-25, C-9; the `[T-6][T-35]` read test and the first `[C-9]` test of `opencode.test.ts`.
+- **OpenCode changed: background statements after the boot** (that lease, its automations' queries). Before: a
+  cancellation owed after the boot went to `ask`'s first statement. Now one of these may take it, and OpenCode ignores
+  its failure: `ask` creates the session and submits the prompt, and the scope `stoppedBy` opens ends the turn. C-11,
+  A-38; the `[C-11]` "after the boot" test.
+- **OpenCode changed: a tool that read its signal is let stop on its own.** Before: the interrupt ended the turn at
+  once, whatever the tool did. Now a tool that read the `signal` of its context (destructuring the context reads it) is
+  waited for, about 5 s at most (observed), and its result is the call's; one that never read it is interrupted at
+  once. C-5, A-29; the `[C-5][A-29]` OpenCode test of `tools.test.ts`.
+- **Observed differently: a message after a left turn.** At 2.2.7 the `turns` suite saw the next invocation's prompt
+  join the resumed turn's next model request; at 2.4.5 it sees the prompt stored after that request went out, so the
+  resumed turn runs to its end, with an answer of its own, and the new message follows in the same drain. Both are A-30
+  as written; the unit host still sees the first. T-34, A-30; `turns.ts` checks 17 and 27 accept either and say which.
+- **OpenCode changed: `InstructionBuiltIns.load` takes the session's working directory.** `openOpenCode`'s filter of
+  the environment block passes it on.
+- **OpenCode changed: the workerd profile's `Workspace` schedules a Durable Object's alarm** when it goes idle, through
+  the profile's `storage`. `openOpenCode` gives it an alarm that does nothing.
+- **OpenCode changed: durable tools.** 2.4 adds `Tool.durable` (a call in phases, `start`, `wait`, `cancel`, its data
+  JSON) and lets a restarted server take over a running call of a tool listed in `SessionRestart.DurableTools` (empty
+  by default) instead of failing it. Not used: a tool's call made again is still the model's (U-9). A-28.
+- **OpenCode changed: the directories its boot makes** without the XDG variables: `~/.cache/opencode` alone in a
+  container's run, where 2.2.7 made its data, state and temporary directories too. A-51. Its AWS and gcloud reads are the
+  same (`strace` in a container, `machine: false`).
 
 ## DeepSeek
 

@@ -32,7 +32,7 @@ In your project, install that tarball with `@restatedev/sessions` from npm
 and OpenCode's packages, at exactly these versions:
 
 ```sh
-npm install @restatedev/sessions /tmp/packs/restatedev-agents-0.13.0.tgz @opencode/core@2.2.7 @opencode/plugin@2.2.7 @opencode/sdk@2.2.7 @opencode/server@2.2.7 effect@4.1.0
+npm install @restatedev/sessions /tmp/packs/restatedev-agents-0.13.0.tgz @opencode/core@2.4.5 @opencode/plugin@2.4.5 @opencode/sdk@2.4.5 @opencode/server@2.4.5 effect@4.1.0
 ```
 
 OpenCode's packages require each other, and `effect`, at exact versions, so
@@ -158,8 +158,9 @@ history: (ctx) =>
 ```
 
 `messages()` returns the session's messages, oldest first, `[]` for a key
-never written. It boots a host that resumes no turn, reads, and closes it. It
-is read in a handler, not a view: the boot migrates the database `opencode`,
+never written. It boots a host that resumes no turn, reads, and closes it; the
+boot writes a lease row of OpenCode's, which the close deletes, so a read
+commits twice and changes no message. It is read in a handler, not a view: the boot migrates the database `opencode`,
 and a view cannot open it. So a history read waits behind a running turn of
 its key. The list holds OpenCode's other messages too (a turn's `idle`
 marker, a `synthetic` continue message after a crash). `OpenCodeMessage`
@@ -218,7 +219,10 @@ const tools = (ctx: restate.SessionContext): Plugin.Plugin => ({
   could not be picked up again: the next attempt's boot fails every running
   call as interrupted.
 - A cancellation interrupts the turn; a tool gets that as the `signal` of its
-  `execute`'s second argument.
+  `execute`'s second argument. A tool that reads `signal` (destructuring the
+  argument reads it) is let stop on its own: OpenCode waits for it to settle,
+  about 5 s at most, before the turn ends; a tool that never reads it is
+  interrupted at once.
 - A plugin decided per call is pushed onto the closure's `plugins`, before
   the first `ask` or `host()`.
 
@@ -243,13 +247,15 @@ const tools = (ctx: restate.SessionContext): Plugin.Plugin => ({
   not yet streaming is aborted only when the host closes, at the closure's
   end, and not at all if the provider has a `fetch` of its own. The history
   holds the message and the part of the reply streamed so far. A tool that
-  ignores its signal runs on. A cancellation after the prompt was submitted
+  read its signal and ignores it delays the end by about 5 s, and runs on. A cancellation after the prompt was submitted
   and before OpenCode took it up leaves the prompt queued: the next turn asks
   the model that message first, alone, then its own.
 - **A turn left by an invocation that was never retried** (cancelled between
   attempts, killed) is resumed by the next boot, not aborted. The next message
-  joins it: one model request holds the left message, the continue message
-  and the new one, and is answered once. The left turn's tools run under the
+  is answered in its drain: it joins the resumed turn's next model request, or,
+  when that request went out first, follows the resumed turn's end, the left
+  turn then getting an answer of its own; either way the new message's request
+  holds the left message, the continue message and the new one. The left turn's tools run under the
   next invocation's `ctx`, so their keys carry the next request id, and a call
   the left turn made can be made again.
 
@@ -262,16 +268,16 @@ reaches the model: no skill, `AGENTS.md`, `opencode.json` or instruction file
 of the home, OpenCode's config directory, the system directory or the working
 directory, no environment block (the working directory's path, the platform),
 and no environment variable. The model is told what the plugins and `config`
-say, besides OpenCode's own prompts and skills and today's date. A config's
-`instructions` are read by absolute path or URL, not by a relative path.
+say, besides OpenCode's own prompts and skills and today's date.
 
-`machine: true` gives OpenCode its own discovery back, for a coding agent in
-a checked-out repository: the skills of `~/.claude/skills`,
-`~/.agents/skills` and OpenCode's config directory (`~/.config/opencode`),
-and of the working directory's `.claude`, `.agents` and `.opencode`; the
-`AGENTS.md` files from the working directory up to the home; the instruction
-files an `opencode.json` names; and the environment block. It reads no
-`CLAUDE.md`.
+`machine: true` gives OpenCode its own discovery back: the skills of
+`~/.claude/skills`, `~/.agents/skills` and OpenCode's config directory
+(`~/.config/opencode`), and of the working directory's `.claude`, `.agents`
+and `.opencode`; its config files; and the environment block. OpenCode reads
+instruction files (`AGENTS.md`, `CLAUDE.md`, the files a config's
+`instructions` name) through the host's environment, which OpenCode's
+embedded profile does not give it: none is read, `machine` or not. Put
+instructions in `config` or an agent's prompt.
 
 Either way, the logins of an OpenCode command line (its `auth.json`) are
 never read or copied into the key's database. What OpenCode still does with

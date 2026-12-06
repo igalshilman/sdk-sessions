@@ -198,7 +198,7 @@ idempotency of its own.
 **A turn left by an invocation that was never retried is resumed by the next
 one** (T-34). Cancelled between attempts or killed, the turn stays claimed;
 the next invocation's boot asks the model to continue it, and the next
-message joins it: one model request holds both, and is answered once. The
+message joins it, or follows it in the same drain. The
 left turn's tools run under the next invocation's `ctx`, so a call it had
 made can be made again under a new key. Today: let Restate retry the
 invocation rather than kill it.
@@ -207,6 +207,15 @@ invocation rather than kill it.
 A-43). Before OpenCode takes the prompt up, an interrupt does not remove it:
 the next turn asks the model the cancelled message first, alone, then its
 own. Today: nothing to do; expect the extra model request.
+
+**A cancelled turn waits for a tool that read its signal** (C-5, A-29).
+OpenCode lets such a tool stop on its own, and waits up to about 5 s for it
+before the turn ends. Today: heed the signal, or do not read it.
+
+**No instruction file is read** (T-38, A-50). OpenCode reads `AGENTS.md` and
+a config's instruction files through a host environment its embedded profile
+does not give it, so none reaches the model, `machine: true` included.
+Today: put instructions in `config` or an agent's prompt.
 
 **`ctx.suspendable` has no effect in an OpenCode tool** (U-6). The whole turn
 runs in one stoppable scope, so a tool's call holds the process for as long
