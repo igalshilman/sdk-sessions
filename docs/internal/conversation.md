@@ -506,7 +506,8 @@ Restate's client and nothing of the agent's code, so a web app bundles it (`pack
   `restate-agents.langgraph` (kept against Python's `restate_agents.langgraph`, D11, because its tables are a
   framework's and a rename would break v0.3.0 databases), `restate-agents.deepseek`. In the first-release tree the adapters
   record `restate-ai.langgraph` and `restate-ai.deepseek` ([sessions-seams.md](sessions-seams.md)); on this branch
-  neither is left (LangGraph's is at `fd258642`, DeepSeek's in no kept commit: [integrations.md](integrations.md)).
+  neither is left (LangGraph's checkpointer is back as `restate_langgraph`, its code from `fd258642`; DeepSeek's is in no
+  kept commit: [integrations.md](integrations.md)).
 - **Steps never change**; a change is a step of its own. The port itself was the exception (D1): it started new
   databases, with no migration from v0.3.0, whose tables were left unused.
 - **`clear`** (the private `erase`, `packages/agents/src/object.ts:221-236`) ensured the schema and read where the next

@@ -2,7 +2,9 @@
 set -euo pipefail
 
 # Prepare a release: bump every published package to <version>, and the
-# tutorial's (packages/template) dependencies on them, commit and tag.
+# tutorial's (packages/template) dependencies on them, make the pages that
+# copy the tutorial (README.md and the tutorial's) copy it at the tag, commit
+# and tag.
 # Nothing is pushed: push the commit and the tag yourself (the script
 # prints the command), which triggers .github/workflows/release.yml. That
 # workflow checks the tagged commit, builds the addon for every platform,
@@ -77,6 +79,18 @@ jq --arg range "$RANGE" '.dependencies["@restatedev/sessions"] = $range | .depen
   "$TEMPLATE" >"$TEMPLATE.tmp" && mv "$TEMPLATE.tmp" "$TEMPLATE"
 echo "the tutorial's @restatedev/sessions and @restatedev/agents: $RANGE ($TEMPLATE)"
 pnpm install --lockfile-only --reporter=silent
+
+# The pages that tell a reader to copy the tutorial take it at this release's tag, so that the copy and the packages
+# npm installs for it are of one version, whatever main has become since.
+COPY='restatedev/sdk-sessions/packages/template'
+for doc in README.md packages/template/README.md; do
+  sed -E "s|($COPY)(#v[0-9A-Za-z.-]+)?( wallet)|\\1#$TAG\\3|" "$doc" >"$doc.tmp" && mv "$doc.tmp" "$doc"
+  if ! grep -q "$COPY#$TAG wallet" "$doc"; then
+    echo "$doc has no command that copies the tutorial ($COPY … wallet)" >&2
+    exit 1
+  fi
+done
+echo "the tutorial is copied at $TAG (README.md, packages/template/README.md)"
 
 # Their formatting, as `pnpm lint` checks it.
 pnpm exec oxfmt "${PACKAGES[@]}" "$TEMPLATE" >/dev/null

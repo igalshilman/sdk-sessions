@@ -38,7 +38,7 @@ pnpm --filter e2e versions            # ~15 s: an object across deployments, a r
 pnpm --filter e2e crash               # ~4 min: the sessions through crashes
 pnpm --filter e2e explicit-recovery   # session objects on the explicit recovery protocol
 pnpm --filter e2e leak                # an attempt's VM freed once the attempt ends (no server)
-pnpm --filter e2e turns               # ~1.5 min: pi's turns as docs/semantics.md says
+pnpm --filter e2e turns               # ~2 min: pi's and LangGraph's turns as docs/semantics.md says
 ```
 
 `real-model` runs the turns with a real model, and is not in CI: `OPENAI_API_KEY=… pnpm --filter e2e real-model`.
@@ -68,8 +68,8 @@ JavaScript with type declarations in `dist/` (`pnpm --filter <package> build:ts`
 The addon ships as one npm package per platform (`@restatedev/sessions-<platform>`, in `packages/sessions/npm`), and
 `@restatedev/sessions` lists them as optional dependencies, so a package manager installs only the one for its machine.
 CI builds them for Linux (x64 and arm64, glibc 2.35 or later) and macOS on Apple silicon, and installs the packed
-packages on each ([`packages.yml`](.github/workflows/packages.yml)). `@restatedev/agents` lists pi's packages as peer
-dependencies, at the versions it was tested with.
+packages on each ([`packages.yml`](.github/workflows/packages.yml)). `@restatedev/agents` lists each framework's packages as
+optional peer dependencies, at the versions it was tested with.
 
 ```sh
 pnpm --filter @restatedev/sessions build:dist   # the addon as published: smaller and fully optimized (takes minutes)
@@ -81,8 +81,10 @@ pnpm --filter e2e packaging                     # pack, lint and install both pa
 The published packages (the two libraries and the addon's package per platform: every package of the workspace without
 `private`) are released together, with one version. The tutorial ([`packages/template`](packages/template/README.md)),
 which a reader copies and installs with npm, depends on the two libraries by range: the script sets it to
-`^<version>` (the exact version for a pre-release) and updates the lockfile, and the release workflow fails when it does
-not match the tag. Release notes are generated in the GitHub release: edit them there.
+`^<version>` (the exact version for a pre-release) and updates the lockfile, and makes the pages that copy the tutorial
+(this repository's README and the tutorial's) copy it at the release's tag, so that a copy and its packages are of one
+version; the release workflow fails when either does not match the tag. Release notes are generated in the GitHub
+release: edit them there.
 
 1. On `main`, with a clean tree, prepare the release commit and tag (nothing is pushed):
    ```sh

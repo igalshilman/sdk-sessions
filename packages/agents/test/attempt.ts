@@ -32,10 +32,15 @@ export interface Span {
   failure?: string;
 }
 
+/** The order spans ended in, across attempts: a span's `ended` (not enumerable, so `toEqual` leaves it out). */
+let ends = 0;
+/** When `span` ended, as a count of the spans that ended before it; undefined while it is open. */
+export const endOf = (span: Span): number | undefined => (span as { ended?: number }).ended;
+
 /**
  * A driver that only records the spans opened (`ctx.span`) in `spans`, and runs each one's function, awaited once, as
- * the attempt's driver does (`AttemptDriver.inSpan`). `events` gets `start <name>` and `end <name>` in the order the
- * driver would write them.
+ * the attempt's driver does (`AttemptDriver.inSpan`). Each span's end is recorded where the driver writes it (`endOf`),
+ * and `events` gets `start <name>` and `end <name>` in the order the driver would write them.
  */
 function recordingSpans(spans: Span[], events: string[] = []) {
   const inside = new AsyncLocalStorage<Span>();
@@ -46,13 +51,18 @@ function recordingSpans(spans: Span[], events: string[] = []) {
       const span: Span = { name, ...(parent === undefined ? {} : { parent: parent.name }) };
       spans.push(span);
       events.push(`start ${name}`);
+      // The end is recorded where the driver writes it: once the function's promise has settled for `inSpan`.
+      const end = () => {
+        Object.defineProperty(span, 'ended', { value: ends++, enumerable: false });
+        events.push(`end ${name}`);
+      };
       try {
         const value = await inside.run(span, fn);
-        events.push(`end ${name}`);
+        end();
         return value;
       } catch (error) {
         span.failure = error instanceof Error ? error.message : String(error);
-        events.push(`end ${name}`);
+        end();
         throw error;
       }
     },

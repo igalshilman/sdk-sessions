@@ -1,5 +1,6 @@
-// A pi turn stopped by the attempt's stop signal, offline, on the slow
-// service's scripted model (test/slow.ts, shaped as the examples): a
+// A turn of each integration stopped by the attempt's stop signal, offline,
+// on the slow services' scripted models (test/slow.ts, test/slow-langgraph.ts,
+// shaped as the examples): a
 // cancellation during a model request ends the request as aborted at once,
 // the turn with the `CancelledError`, and the next message takes one request;
 // the attempt's end during a model request ends the request as aborted,
@@ -13,19 +14,28 @@ import { performance } from 'node:perf_hooks';
 import * as restate from '@restatedev/sessions';
 import { describe, expect, it } from 'vitest';
 import { answer as pi, slow } from './slow.ts';
+import { answer as langgraph, slowLangGraph } from './slow-langgraph.ts';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { withPi } from '@restatedev/agents/pi';
 import { asked } from './fakes/slow.ts';
 import { textOf } from './fakes/pi.ts';
 import { objectOf, until } from './attempt.ts';
 
-const object = slow;
-const answer = pi;
+type Answer = (
+  ctx: restate.SessionContext,
+  message: string,
+  options: { seconds: number; toolSeconds?: number },
+) => Promise<string>;
+
+const services: [string, { readonly name: string }, Answer][] = [
+  ['pi', slow, pi],
+  ['LangGraph', slowLangGraph, langgraph],
+];
 
 /** The requests since `from`: what each asked last, of how many user messages, and how it ended. */
 const since = (from: number) => asked.slice(from).map(({ text, users, how }) => ({ text, users, how }));
 
-describe('pi, stopped during a model request', () => {
+describe.each(services)('%s, stopped during a model request', (_name, object, answer) => {
   it('by a cancellation: the request ends as aborted, the turn with the CancelledError, and the next message is one request', async () => {
     const from = asked.length;
     const o = objectOf(object, async () => undefined);
@@ -65,7 +75,7 @@ describe('pi, stopped during a model request', () => {
   }, 20_000);
 });
 
-describe('pi, cancelled during a tool call', () => {
+describe.each(services)('%s, cancelled during a tool call', (_name, object, answer) => {
   it('the tool’s call takes the cancellation, the turn ends with the CancelledError at once, no request is answered after, and the next message is one request', async () => {
     const from = asked.length;
     const naps: string[] = [];
