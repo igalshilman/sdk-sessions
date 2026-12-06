@@ -89,7 +89,7 @@ const tools = (
       editor.add({
         name: 'nap',
         description: NAP,
-        input: z.object({}),
+        input: z.object({ for: z.string() }),
         options: { codemode: false },
         execute: async (input, { signal }) => ({
           content:
@@ -177,7 +177,7 @@ export async function answer(
     const round = toolSeconds ?? workSeconds;
     if (last.role === 'user' && (callsTool(textOf(last), round) || (round !== undefined && resumesCut(prompt)))) {
       // A new id each call, in every process: a call made again after a restart is a new call.
-      return { call: { id: `call_nap_${randomUUID()}`, name: 'nap', input: {} } };
+      return { call: { id: `call_nap_${randomUUID()}`, name: 'nap', input: { for: 'a while' } } };
     }
     return { text: said };
   };

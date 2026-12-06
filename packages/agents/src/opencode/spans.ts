@@ -7,7 +7,9 @@
 //   the span to its step), to the end of its response: `session.step.streamed`
 //   when the step called a tool (OpenCode then runs the calls), else the
 //   step's `session.step.ended`, or `session.step.failed`, which OpenCode sends
-//   after `session.step.streamed` for a response that failed: `model
+//   after `session.step.streamed` for a response that failed, or
+//   `session.retry.scheduled`, for one OpenCode makes again in the same step:
+//   `model
 //   <provider>/<model id>`;
 // - a tool call is from the tool's `execute.before` hook to its
 //   `execute.after` hook: `tool <name>`.
@@ -64,6 +66,8 @@ export function spansOf(ctx: restate.SessionContext): { plugin: Plugin.Plugin; e
     const settle = open.get(`request ${sessionID}`);
     if (settle === undefined) return false;
     open.delete(`request ${sessionID}`);
+    // A step whose earlier request reported no end: it ends here.
+    close(`step ${step}`, 'not ended');
     open.set(`step ${step}`, settle);
     return true;
   };
@@ -88,6 +92,10 @@ export function spansOf(ctx: restate.SessionContext): { plugin: Plugin.Plugin; e
             } else if (type === 'session.step.ended') {
               calling.delete(step);
               close(`step ${step}`);
+            } else if (type === 'session.retry.scheduled') {
+              // The request failed, and OpenCode makes it again in the same step.
+              calling.delete(step);
+              close(`step ${step}`, data?.error?.message ?? 'failed');
             } else if (type === 'session.step.failed') {
               calling.delete(step);
               close(`step ${step}`, data?.error?.message ?? 'failed');

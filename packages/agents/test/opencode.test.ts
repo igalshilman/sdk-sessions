@@ -26,7 +26,7 @@ import {
   teller,
   textOf as fakeTextOf,
 } from './fakes/opencode.ts';
-import { bankDyingIn, objectOf, until } from './attempt.ts';
+import { bankDyingIn, endOf, objectOf, type Span, until } from './attempt.ts';
 import type * as Db from '../src/opencode/db.ts';
 
 /**
@@ -114,6 +114,27 @@ const toolsOf = (ctx: restate.SessionContext): Plugin.Plugin => ({
         // The examples' key: the invocation and the call's input, which a call made again after a crash keeps.
         execute: async ({ from, to, amount }) => {
           const move = { from, to, amount };
+          const idempotencyKey = `${ctx.request.id}:${JSON.stringify(move)}`;
+          return { content: await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move) };
+        },
+      });
+    });
+    return () => transform.dispose();
+  },
+});
+
+/** The examples' tool, as docs/opencode-teller.ts writes it, its key the invocation and the input. */
+const examplesTools = (ctx: restate.SessionContext): Plugin.Plugin => ({
+  id: 'teller.tools',
+  async setup(plugin) {
+    const transform = await plugin.tool.transform((editor) => {
+      for (const { id } of editor.list()) editor.remove(id);
+      editor.add({
+        name: 'transfer',
+        description: 'Move an amount of money from one account to another.',
+        input: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
+        options: { codemode: false },
+        execute: async (move) => {
           const idempotencyKey = `${ctx.request.id}:${JSON.stringify(move)}`;
           return { content: await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move) };
         },
@@ -314,6 +335,30 @@ describe('OpenCode on a plain session object, through its integration', () => {
     },
     60_000,
   );
+
+  it('[U-9] the examples’ key is the same for the cut-off call and the call the model makes again, with its fields in another order and one the tool does not take', async () => {
+    const { object, calls, inTool } = bankDyingIn(bank, [1]);
+    script.reply = ({ prompt }) => {
+      const last = prompt.at(-1)!;
+      if (last.role === 'tool' && !/interrupted/i.test(fakeTextOf(last))) return { text: `Done: ${fakeTextOf(last)}` };
+      // Asked to continue: the same transfer, its fields in another order, with one more.
+      if (CONTINUE.test(fakeTextOf(last))) {
+        return { call: { id: 'call_again', name: 'transfer', input: { amount: 5, to: 2, from: 1, note: 'again' } } };
+      }
+      return { call: { id: 'call_first', name: 'transfer', input: { from: 1, to: 2, amount: 5 } } };
+    };
+    const opencode = opencodeOf({ plugins: (ctx) => [scriptedPlugin, examplesTools(ctx)] });
+    const first = object.run('inv1', (ctx) => opencode(ctx, ({ ask }) => ask('Move 5 from 1 to 2')));
+    await inTool(1);
+    first.kill();
+    expect(await object.run('inv1', (ctx) => opencode(ctx, ({ ask }) => ask('Move 5 from 1 to 2'))).result).toBe(
+      'Done: moved 5',
+    );
+    expect(calls.map(([, call]) => call.idempotencyKey)).toEqual([
+      'inv1:{"from":1,"to":2,"amount":5}',
+      'inv1:{"from":1,"to":2,"amount":5}',
+    ]);
+  }, 20_000);
 
   // Finding: OpenCode's database is a database of the key's own (`database`), which only a handler's `ctx.db`
   // opens: a view's database is a reader without the attempt behind it. And OpenCode's boot migrates its schema,
@@ -842,18 +887,22 @@ const retriesOf = (
 });
 
 describe('a model request that fails', () => {
-  it('[T-33][A-29] is retried by OpenCode ten times, 2 s then up to 10 s apart, and the turn then ends failed: a TerminalError', async () => {
+  it('[T-33][A-29][T-41] is retried by OpenCode ten times, 2 s then up to 10 s apart, and the turn then ends failed: a TerminalError; each request a span that ends with the failure', async () => {
     const object = objectOf(bank, async () => undefined);
     const decided: Decided[] = [];
     script.reply = () => {
       throw new Error('the provider failed');
     };
     const opencode = opencodeOf({ plugins: [scriptedPlugin, retriesOf(decided)] });
-    const run = object.run('inv1', (ctx) => opencode(ctx, ({ ask }) => ask('Hello')));
+    const spans: Span[] = [];
+    const run = object.run('inv1', (ctx) => opencode(ctx, ({ ask }) => ask('Hello')), { spans });
     await expect(run.result).rejects.toBeInstanceOf(restate.TerminalError);
     await expect(run.result).rejects.toThrow(/^unanswered: failed$/);
     // The first request and ten retries; after the tenth, OpenCode's policy gives up without asking the hook.
     expect(script.requests).toHaveLength(11);
+    // A span per request, each ended with the provider's failure, none left open.
+    expect(spans.map((s) => s.name)).toEqual(Array.from({ length: 11 }, () => 'model scripted/scripted'));
+    expect(spans.every((s) => endOf(s) !== undefined && s.failure?.includes('the provider failed'))).toBe(true);
     expect(decided.map((d) => d.attempt)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     expect(decided.every((d) => d.decision.retry)).toBe(true);
     // OpenCode's own delays: exponential from 2 s, at most 10 s, jittered by ±20%.
