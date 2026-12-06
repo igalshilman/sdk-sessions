@@ -73,7 +73,7 @@ dependencies, at the versions it was tested with.
 
 ```sh
 pnpm --filter @restatedev/sessions build:dist   # the addon as published: smaller and fully optimized (takes minutes)
-pnpm --filter e2e packaging                     # pack, lint and install both packages into a fresh project
+pnpm --filter e2e packaging                     # pack, lint and install both packages into a fresh project, and the tutorial
 ```
 
 ## Releasing

@@ -102,7 +102,9 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
 - [`packaging.ts`](packaging.ts): the packages as a user installs them,
   without a Restate server: packed, linted (publint, Are the Types Wrong?),
   and installed with npm into a project with pi, whose integration loads and
-  type-checks in a session object (`pnpm --filter e2e packaging`).
+  type-checks in a session object; then the tutorial, copied out of the tree
+  and installed with npm from the same tarballs: its lessons type-check, and
+  lesson 1 answers discovery (`pnpm --filter e2e packaging`).
 
 ## Running them
 
