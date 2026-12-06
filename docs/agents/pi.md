@@ -86,9 +86,10 @@ each tool call is `tool <name>` (`tool transfer`), around the tool's
 nested under it. Two tool calls at work at once are two spans side by side.
 A step that fails ends its span with the error: the tool's, or the
 provider's (up to 1000 characters). pi's own commits, which store each step,
-are shown between the spans, not under them. A span left open when the
-attempt ends (a tool that suspends, a crash) has no end in that attempt; the
-next attempt opens a new one when it runs the step again. The spans only
+are shown beside the spans, not under them. A span left open when the
+attempt ends (a tool that suspends, a crash) has no end in that attempt, and
+the UI shows it "closed at attempt end"; the next attempt opens a new one
+when it runs the step again. The spans only
 show the turn: pi makes the same requests and commits with them.
 
 ### The request id
