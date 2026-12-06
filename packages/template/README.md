@@ -12,15 +12,21 @@ explains the idea, and lists the commands to try it.
 
 ## Before you start
 
-You need Node 24 or later, pnpm, and Rust (for the SQL addon). Once, at the
-repository's root:
+You need Node 24 or later and Docker. This directory is a project of its
+own: copy it, and install it with npm.
 
 ```sh
-pnpm install && pnpm build
+npx degit restatedev/sdk-sessions/packages/template wallet
+cd wallet
+npm install
 ```
 
-Then, from this directory, run a lesson, start Restate, and tell Restate
-where the lesson is:
+In a checkout of this repository, run `pnpm install && pnpm build` at its
+root instead, as for the examples: the lessons then run against the
+repository's own packages.
+
+Then, from the project's directory, run a lesson, start Restate, and tell
+Restate where the lesson is:
 
 ```sh
 node src/01_object.ts                                                           # the lesson, on port 9080
