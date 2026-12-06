@@ -151,8 +151,8 @@ export function ask(
   askOptions?: AskOptions,
 ): Promise<string> {
   const id = `msg_${askOptions?.requestId ?? ctx.request.id}` as SessionMessage.ID;
-  const plugins = typeof options.plugins === 'function' ? options.plugins(ctx) : (options.plugins ?? []);
   return ctx.stoppable(async (signal) => {
+    const plugins = typeof options.plugins === 'function' ? options.plugins(ctx) : (options.plugins ?? []);
     const spans = new SpanTracker(ctx, signal);
     const host = await bootOpenCode(database(ctx.db, DATABASE_NAME), {
       config: options.config,
