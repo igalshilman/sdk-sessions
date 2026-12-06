@@ -3,6 +3,7 @@
 // the invocation it belongs to, and never the input; and nothing for an
 // attempt that suspends, whether the handler waits in `ctx.suspendable`
 // itself or a pi tool does, through `withPi`.
+import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
 import { createModels } from '@earendil-works/pi-ai/models';
@@ -11,7 +12,20 @@ import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { withPi } from '@restatedev/agents/pi';
-import { attach, call, held, invocationOf, outcomes, resolveAwakeable, send, serve, skip, until } from './restate.ts';
+import {
+  attach,
+  call,
+  causes,
+  held,
+  inactivityMs,
+  invocationOf,
+  outcomes,
+  resolveAwakeable,
+  send,
+  serve,
+  skip,
+  until,
+} from './restate.ts';
 
 /** The package's lines: level, invocation id and message. */
 const lines: { level: string; invocationId?: string; message: string }[] = [];
@@ -83,6 +97,11 @@ const logged = restate.sessionObject({
         throw new Error('the call rejected');
       }
     },
+    /** Waits on a timer, with no scope open, longer than the inactivity timeout, on its first two attempts. */
+    waitsUnkept: async (ctx: restate.SessionContext) => {
+      if (ctx.request.attempt <= 2) await sleep(inactivityMs() * 1.5);
+      return `attempt ${ctx.request.attempt}`;
+    },
     /** A pi turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
     chat: async (ctx: restate.SessionContext, message: string) => pi(ctx, ({ ask }) => ask(message)),
   },
@@ -136,6 +155,16 @@ describe.skipIf(skip)('what the package logs of an attempt, against a Restate se
     await resolveAwakeable(held.get('LoggedHeld/s2')!, 'paid');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'paid on attempt 2' });
     expect(await outcomes(id)).toEqual(['suspended', 'returned']);
+    expect(lines.filter((l) => l.invocationId === id)).toEqual([]);
+  });
+
+  it('[S-11][S-13] an attempt that waits with nothing keeping it alive: Restate restarts it at its inactivity timeout, the next waits again, and no line is logged', async () => {
+    const id = await send('Logged/w1/waitsUnkept');
+    expect(await attach(id)).toMatchObject({ status: 200, body: 'attempt 3' });
+    expect(await outcomes(id)).toEqual(['restarted', 'restarted', 'returned']);
+    expect((await causes(id)).map((c) => (c as { kind: string }).kind)).toEqual(['first', 'restart', 'restart']);
+    // The functions of the first two attempts return after their end: nothing of theirs is logged either.
+    await sleep(inactivityMs());
     expect(lines.filter((l) => l.invocationId === id)).toEqual([]);
   });
 
