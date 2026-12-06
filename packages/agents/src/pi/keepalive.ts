@@ -53,8 +53,8 @@ const shownError = (error: unknown) => new Error(bounded(error instanceof Error 
 
 /**
  * Shows the request that settles with `response` as a span `name`: it ends when `response` settles, failed with the
- * error the response ended in or the rejection's message (bounded); or when `end` is called first, failed with its
- * text. Not awaited: the request goes on as without it.
+ * error the response ended in or the rejection's message (bounded); or when `end` is called before `response` has
+ * settled, failed with its text. Not awaited: the request goes on as without it.
  *
  * `response()` makes what the caller gets: a promise that settles as `response` does, one step after the span's
  * function has settled. The driver ends a span one step after its function settles (`AttemptDriver.inSpan` awaits it
@@ -78,7 +78,8 @@ function observed<T>(
   return {
     // Its reaction on `response` comes after the span's, so it settles after `settled` does.
     response: () => response.then((value) => value),
-    end: (text) => settled.reject(new Error(text)),
+    // A microtask later: a response already settled when `end` is called has its reaction queued first, and wins.
+    end: (text) => queueMicrotask(() => settled.reject(new Error(text))),
   };
 }
 
@@ -162,8 +163,13 @@ export function keptModels<M extends Models>(ctx: restate.SessionContext, models
             stream = method(...kept) as AssistantMessageEventStream;
           } catch (error) {
             alive.release();
-            // A span that ends with the throw, as a request method's does (its throw rejects `ctx.stoppable`).
-            observed(ctx, spanName(args), Promise.reject(error));
+            // A span that ends with the throw, as a request method's does (its throw rejects `ctx.stoppable`); its
+            // function throws at once, so the driver ends it before the throw reaches the caller.
+            ctx
+              .span(spanName(args), () => {
+                throw shownError(error);
+              })
+              .catch(() => undefined);
             throw error;
           }
           const result = stream.result();
