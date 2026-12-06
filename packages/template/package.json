@@ -10,8 +10,8 @@
     "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-durable": "1.8.0",
     "@earendil-works/pi-schema": "1.8.0",
-    "@restatedev/agents": "^0.12.0",
-    "@restatedev/sessions": "^0.12.0"
+    "@restatedev/agents": "^0.13.0",
+    "@restatedev/sessions": "^0.13.0"
   },
   "engines": {
     "node": ">=24"
