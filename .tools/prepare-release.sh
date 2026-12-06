@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Prepare a release: bump every published package to <version>, commit and
-# tag. Nothing is pushed: push the commit and the tag yourself (the script
+# Prepare a release: bump every published package to <version>, and the
+# tutorial's (packages/template) dependencies on them, commit and tag.
+# Nothing is pushed: push the commit and the tag yourself (the script
 # prints the command), which triggers .github/workflows/release.yml. That
 # workflow checks the tagged commit, builds the addon for every platform,
 # and publishes the packages to npm.
@@ -65,8 +66,20 @@ for pkg in "${PACKAGES[@]}"; do
   jq --arg ver "$VERSION" '.version = $ver' "$pkg" >"$pkg.tmp" && mv "$pkg.tmp" "$pkg"
   echo "$(jq -r '.name' "$pkg") $VERSION ($pkg)"
 done
+
+# The tutorial, which a reader copies and installs with npm, depends on the two libraries by range: ^<version>, or
+# the exact version for a pre-release (a caret on a pre-release would also take the line's later pre-releases).
+# In the workspace the range links the tree's packages (linkWorkspacePackages), and the lockfile records it.
+TEMPLATE=packages/template/package.json
+RANGE="^$VERSION"
+if [[ "$VERSION" == *-* ]]; then RANGE="$VERSION"; fi
+jq --arg range "$RANGE" '.dependencies["@restatedev/sessions"] = $range | .dependencies["@restatedev/agents"] = $range' \
+  "$TEMPLATE" >"$TEMPLATE.tmp" && mv "$TEMPLATE.tmp" "$TEMPLATE"
+echo "the tutorial's @restatedev/sessions and @restatedev/agents: $RANGE ($TEMPLATE)"
+pnpm install --lockfile-only --reporter=silent
+
 # Their formatting, as `pnpm lint` checks it.
-pnpm exec oxfmt "${PACKAGES[@]}" >/dev/null
+pnpm exec oxfmt "${PACKAGES[@]}" "$TEMPLATE" >/dev/null
 
 # The packages at the version already (the first release, say): the tag goes
 # on HEAD, without a commit.

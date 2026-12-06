@@ -46,21 +46,16 @@ await restate.serve(notes);
 
 ## Getting started
 
-You need Node 24 or later and Docker. Make a project and install the package, which comes with its native addon built
-for Linux (x64 and arm64) and for macOS on arm64 ([getting started](docs/getting-started.md#make-a-project) says what
-to do on another machine):
+You need Node 24 or later and Docker. Copy [the tutorial](packages/template/README.md), a project of its own, install
+it, and start its first lesson, a wallet with one handler (Node 24 runs TypeScript files as they are).
+`@restatedev/sessions` comes with its native addon built for Linux (x64 and arm64) and for macOS on arm64
+([getting started](docs/getting-started.md#make-a-project) says what to do on another machine).
 
 ```sh
-mkdir notes && cd notes
-npm init -y
-npm pkg set type=module
-npm install @restatedev/sessions
-```
-
-Save the session object above as `notes.ts`, and start it (Node 24 runs TypeScript files as they are):
-
-```sh
-node notes.ts                                   # the service, on port 9080
+npx degit restatedev/sdk-sessions/packages/template wallet
+cd wallet
+npm install
+node src/01_object.ts                           # the lesson, on port 9080
 ```
 
 In another terminal, start Restate from its image:
@@ -71,17 +66,18 @@ docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-g
   ghcr.io/restatedev/restate:session-objects-protocol
 ```
 
-In a third, tell Restate where the service is (Restate runs in Docker, so it reaches the service at
+In a third, tell Restate where the lesson is (Restate runs in Docker, so it reaches the lesson at
 `host.docker.internal`), then call it:
 
 ```sh
 npx @restatedev/restate -y deployments register http://host.docker.internal:9080
-curl localhost:8080/notes/alice/add --json '"Buy milk"'
-curl localhost:8080/notes/alice/list           # ["Buy milk"]
+curl localhost:8080/wallet/alice/hello         # "Hello, alice!"
 ```
 
-[Getting started](docs/getting-started.md) says more about each step, and what happens when something goes wrong. To
-run the repository's own examples from a checkout instead, see
+The template is a tutorial: each lesson in its `src/` adds one idea to the wallet, and
+[its README](packages/template/README.md) says how to move on to the next. To start a project of your own instead,
+[getting started](docs/getting-started.md) installs `@restatedev/sessions` into an empty directory, and says more about
+each step and what happens when something goes wrong. To run the repository's own examples from a checkout, see
 [the examples](packages/examples/README.md#run-an-example) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## In Restate's UI

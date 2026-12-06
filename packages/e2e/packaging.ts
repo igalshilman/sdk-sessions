@@ -5,17 +5,24 @@
 // licence. A database opens through the addon, a handler runs attempt by
 // attempt as docs/sessions/testing.md shows, `withPi` with a pi tool
 // (`defineTool`, its parameters from pi-schema) loads and type-checks in a
-// session object, and the install is weighed.
+// session object, and the install is weighed. Then the tutorial
+// (packages/template) as a reader copies it, installed with npm from the
+// same tarballs: its lessons type-check, and lesson 1 serves and answers
+// Restate's discovery request.
 //
 //   pnpm --filter @restatedev/sessions build:dist   # the addon as a package ships it
 //   pnpm --filter e2e packaging
 //
 // PACKAGES=<dir> takes the tarballs there instead, every platform's addon
 // among them, as the CI packs them (.github/workflows/packages.yml).
-import { execFileSync, type ExecFileSyncOptions } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, type ExecFileSyncOptions } from 'node:child_process';
+import { once } from 'node:events';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import * as http2 from 'node:http2';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { platform } from '../sessions/src/platform.ts';
 
 const root = new URL('../../', import.meta.url).pathname;
@@ -235,5 +242,100 @@ const mb = (bytes: number) => `${(bytes / 1e6).toFixed(1)} MB`;
 console.log(`installed: ${installed} packages, ${mb(size(join(app, 'node_modules')))}`);
 for (const name of ['@restatedev/sessions', `@restatedev/sessions-${platform()}`, '@restatedev/agents']) {
   console.log(`  ${name}: ${mb(size(join(app, 'node_modules', name)))} (packed ${mb(statSync(tarball(name)).size)})`);
+}
+
+// The tutorial as a reader copies it (without what the workspace's install put in it), its two packages and the
+// addons pointed at their tarballs as the project above has them, and installed with npm.
+const tutorial = join(at, 'wallet');
+cpSync(join(root, 'packages/template'), tutorial, {
+  recursive: true,
+  filter: (source) => basename(source) !== 'node_modules',
+});
+const manifest = JSON.parse(readFileSync(join(tutorial, 'package.json'), 'utf8')) as {
+  dependencies: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
+};
+for (const name of ['@restatedev/sessions', '@restatedev/agents']) {
+  if (!manifest.dependencies[name]) throw new Error(`the tutorial does not depend on ${name}`);
+  manifest.dependencies[name] = `file:${tarball(name)}`;
+}
+manifest.optionalDependencies = addons;
+writeFileSync(join(tutorial, 'package.json'), JSON.stringify(manifest, null, 2));
+run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: tutorial });
+
+// Its lessons type-check against the installed packages.
+writeFileSync(
+  join(tutorial, 'tsconfig.json'),
+  JSON.stringify({
+    compilerOptions: {
+      target: 'esnext',
+      module: 'nodenext',
+      strict: true,
+      noEmit: true,
+      allowImportingTsExtensions: true,
+      types: [],
+      skipLibCheck: true,
+    },
+    include: ['src/*.ts'],
+  }),
+);
+run(bin('tsc'), ['-p', tutorial]);
+const lessons = readdirSync(join(tutorial, 'src')).filter((name) => name.endsWith('.ts'));
+console.log(`the tutorial's ${lessons.length} lessons type-check`);
+
+// Lesson 1 serves, as `node src/01_object.ts` starts it (on a free port here), and answers Restate's discovery
+// request (cleartext HTTP/2, as Restate sends it) with the wallet.
+const port = await new Promise<number>((resolve) => {
+  const probe = createServer().listen(0, () => {
+    const address = probe.address();
+    probe.close(() => resolve(typeof address === 'object' && address ? address.port : 0));
+  });
+});
+const lesson = spawn(process.execPath, ['src/01_object.ts'], {
+  cwd: tutorial,
+  env: { ...process.env, PORT: String(port) },
+  stdio: ['ignore', 'inherit', 'inherit'],
+});
+const discover = () =>
+  new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const session = http2.connect(`http://127.0.0.1:${port}`);
+    session.once('error', reject);
+    const request = session.request({
+      ':path': '/discover',
+      accept: 'application/vnd.restate.endpointmanifest.v6+json',
+    });
+    let status = 0;
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('response', (headers) => (status = Number(headers[':status'])));
+    request.on('data', (chunk: string) => (body += chunk));
+    request.once('error', reject);
+    request.once('end', () => {
+      session.close();
+      resolve({ status, body });
+    });
+  });
+try {
+  let answer: { status: number; body: string } | undefined;
+  for (let tries = 0; !answer; tries++) {
+    if (lesson.exitCode !== null || lesson.signalCode !== null) {
+      throw new Error(`lesson 1 exited (${lesson.exitCode ?? lesson.signalCode})`);
+    }
+    answer = await discover().catch(async (error: unknown) => {
+      if (tries === 150) throw error;
+      await sleep(200);
+      return undefined;
+    });
+  }
+  const services = (JSON.parse(answer.body) as { services?: { name: string }[] }).services ?? [];
+  if (answer.status !== 200 || !services.some((service) => service.name === 'wallet')) {
+    throw new Error(`lesson 1 answered discovery with ${answer.status}: ${answer.body}`);
+  }
+  console.log(`lesson 1 serves and answers discovery: ${services.map((service) => service.name).join(', ')}`);
+} finally {
+  if (lesson.exitCode === null && lesson.signalCode === null) {
+    lesson.kill();
+    await once(lesson, 'exit');
+  }
 }
 rmSync(at, { recursive: true });

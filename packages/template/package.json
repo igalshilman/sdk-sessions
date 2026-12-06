@@ -1,5 +1,5 @@
 {
-  "name": "template",
+  "name": "wallet",
   "version": "0.1.0",
   "private": true,
   "description": "A tutorial in files: a wallet per user, from a SQL database per key to pi on a session object, one idea at a time",
@@ -10,8 +10,8 @@
     "@earendil-works/pi-ai": "1.7.0",
     "@earendil-works/pi-durable": "1.7.0",
     "@earendil-works/pi-schema": "1.7.0",
-    "@restatedev/agents": "workspace:*",
-    "@restatedev/sessions": "workspace:*"
+    "@restatedev/agents": "^0.12.0",
+    "@restatedev/sessions": "^0.12.0"
   },
   "engines": {
     "node": ">=24"
