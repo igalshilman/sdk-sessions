@@ -429,11 +429,12 @@ export class Connection extends Sql {
    * records, or roll back if it rejects. A `COMMIT` or `ROLLBACK` statement
    * in it ends the session.
    */
-  transaction<T>(body: (tx: ConnectionTransaction) => Promise<T>): Promise<T> {
-    return this.serial(() => this.run(body));
+  transaction<T>(body: (tx: ConnectionTransaction) => Promise<T>, refused?: () => Error | undefined): Promise<T> {
+    return this.serial(() => this.run(body, refused));
   }
 
-  private async run<T>(body: (tx: ConnectionTransaction) => Promise<T>): Promise<T> {
+  /** `refused`: an error once the transaction must not commit (its attempt has ended); it then rejects with it. */
+  private async run<T>(body: (tx: ConnectionTransaction) => Promise<T>, refused?: () => Error | undefined): Promise<T> {
     await this.request(() => this.native.begin());
     const tx = new OpenTransaction(this.native, this.boundary);
     let result: T;
@@ -442,9 +443,13 @@ export class Connection extends Sql {
       await tx.end();
     } catch (error) {
       await tx.end();
-      await this.rollback();
+      // Once the attempt ended, the session's close drops the transaction: nothing more reaches the addon.
+      if (refused?.() === undefined) await this.rollback();
       throw error;
     }
+    // Not committed: the session is closing, which drops the transaction.
+    const refusal = refused?.();
+    if (refusal !== undefined) throw refusal;
     const records = tx.recordsSet();
     // The commit sync runs the `withCommit` work; a commit with no writes has no sync, so it runs after.
     // On the VM, what the body gave `commitWith` goes in the commit's atomic group instead.

@@ -149,9 +149,16 @@ function forHandlerNow<T>(call: T | Promise<T>): T | Promise<T> {
   return call instanceof Promise ? forHandler(call) : call;
 }
 
-/** The SQL of a transaction body over `tx`, failing as {@link forHandler} does. */
-function forBody(tx: ConnectionTransaction): DatabaseWriter {
-  return sqlOver((sql, params) => forHandlerNow(tx.queryColumnsNow(sql, params)), handlerError);
+/**
+ * The SQL of a transaction body over `tx`, failing as {@link forHandler} does. A statement `refused` gives an error
+ * for (the attempt has ended) does not run.
+ */
+function forBody(tx: ConnectionTransaction, refused: () => Error | undefined = () => undefined): DatabaseWriter {
+  return sqlOver((sql, params) => {
+    const refusal = refused();
+    if (refusal !== undefined) throw refusal;
+    return forHandlerNow(tx.queryColumnsNow(sql, params));
+  }, handlerError);
 }
 
 /**
@@ -293,8 +300,8 @@ class Session {
   readonly ready: Promise<Connection>;
   /** Set by the call that fails on an ended session: the next call opens a new one. */
   retired = false;
-  /** The attempt's end, and whether it ends this session (one opened once the attempt is over never opens). */
-  private readonly endOf: AbortSignal;
+  /** The attempt's end once it ended, and whether it ends this session (one opened once it is over never opens). */
+  private readonly over: () => Error | undefined;
   private readonly endsIt: boolean;
   private connection: Connection | undefined;
   get opened(): Connection | undefined {
@@ -303,11 +310,11 @@ class Session {
   private failed = false;
   private release: () => void;
 
-  constructor(ready: Promise<Connection>, ended: AbortSignal) {
+  constructor(ready: Promise<Connection>, ended: AbortSignal, over: () => Error | undefined) {
     this.ready = ready;
-    this.endOf = ended;
+    this.over = over;
     // A session opened once the attempt is over never opens (`Attempt.start`): its calls fail with the end's error.
-    this.endsIt = !ended.aborted;
+    this.endsIt = over() === undefined;
     this.release = this.endsIt
       ? onEnd(ended, () => void this.ready.then((db) => db.close()).catch(() => {}))
       : () => {};
@@ -316,10 +323,11 @@ class Session {
 
   /**
    * Whether the attempt ended while the session was open: a call from then on is refused here ({@link refuse}),
-   * whatever runs first as the attempt ends, the addon's close or an abort listener of the handler.
+   * whatever runs first as the attempt ends, the addon's close or an abort listener of the handler (of the stop
+   * signal too, which aborts first).
    */
   get closed(): boolean {
-    return this.endsIt && this.endOf.aborted;
+    return this.endsIt && this.over() !== undefined;
   }
 
   /** The error of a call made once the attempt ended, which retires the session: the next call opens a new one. */
@@ -447,10 +455,13 @@ export class Attempt {
    * handler, its sends commit with it (see the block above `PendingSend`).
    */
   private async transaction<T>(body: (tx: Transaction) => Promise<T>): Promise<T> {
+    // The session it runs in: once the attempt ended, a statement of the body does not run, and it does not commit.
+    const session = this.current();
+    const refused = () => (session.closed ? session.refuse() : undefined);
     return this.call((db) =>
       db.transaction(async (handle) => {
         const sends = this.sends ? new Sends(this.config.serde) : undefined;
-        const tx: Transaction = { ...forBody(handle), send: sends?.send ?? refusedSend };
+        const tx: Transaction = { ...forBody(handle, refused), send: sends?.send ?? refusedSend };
         let made: PendingSend[] = [];
         let result: T;
         try {
@@ -460,7 +471,7 @@ export class Attempt {
         }
         this.commitSends(handle, made);
         return result;
-      }),
+      }, refused),
     );
   }
 
@@ -553,13 +564,24 @@ export class Attempt {
     // A view applies schema steps only in its session, so a new session lacks them.
     this.ensured.clear();
     const ended = this.host.request.attemptCompletedSignal;
-    return new Session(this.start(ended), ended);
+    return new Session(this.start(), ended, this.over);
   }
 
-  private async start(ended: AbortSignal): Promise<Connection> {
+  /** The error the attempt ended with, once it ended: from the stop signal's end on (S-12). */
+  private readonly over = (): Error | undefined => {
+    const ended = this.host.request.attemptCompletedSignal;
+    return this.host.stop.over ?? (ended.aborted ? (ended.reason as Error) : undefined);
+  };
+
+  private async start(): Promise<Connection> {
     const { host, view } = this;
-    // An attempt that is over opens no session: the call fails as the attempt ended.
-    if (ended.aborted) throw ended.reason as Error;
+    const ended = host.request.attemptCompletedSignal;
+    // An attempt that is over opens no session, nor goes on opening one: the call fails as the attempt ended.
+    const stopIfOver = () => {
+      const over = this.over();
+      if (over !== undefined) throw over;
+    };
+    stopIfOver();
     // Escaped so that no key reads as another key's database (a name has no `/`).
     const key = `${host.request.target.service}/${encodeURIComponent(host.key)}`;
     const namespace = this.name === undefined ? key : `${key}/${this.name}`;
@@ -577,8 +599,10 @@ export class Attempt {
       db = await open(namespace, objectStore(host.store, ended, view, this.name), { reader: view });
     else throw new Error('@restatedev/sessions: an attempt has a VM or a store');
     try {
+      stopIfOver();
       // A write in a view fails instead of vanishing with the attempt.
       if (view) await db.execute('PRAGMA query_only = 1');
+      stopIfOver();
       // Also in a view, which never stores the steps: a key never written reads as empty tables.
       const own = this.ownSchema();
       if (own) await this.ensureSchemas(db, [own]);
@@ -611,11 +635,10 @@ export class Attempt {
    */
   private async close(): Promise<void> {
     if (this.session === undefined) return;
-    const { closed } = this.session;
     const db = await this.session.end();
     if (this.view) return db?.close();
-    // The attempt has ended: nothing it saves would be stored.
-    if (closed) return db?.close().catch(() => {});
+    // The attempt has ended (read once the session ended, which takes a while): nothing it saves would be stored.
+    if (this.session.closed) return db?.close().catch(() => {});
     if (db?.isUsable()) return this.save(db);
     await db?.close().catch(() => {});
   }
