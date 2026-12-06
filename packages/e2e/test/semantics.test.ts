@@ -9,7 +9,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
-import { locateScopes, openScope, type Scope } from '@restatedev/sessions/internal';
+import { database, locateScopes, openScope, type Scope } from '@restatedev/sessions/internal';
 import {
   admin,
   attach,
@@ -140,6 +140,45 @@ const sem = restate.sessionObject({
         first,
         second,
       });
+      return 'first';
+    },
+    /**
+     * Attempt 1 opens the object's database and a second one (`other`), then waits with nothing keeping it alive
+     * until Restate shuts it down. At the end, `when` (inside the abort listener of `attemptCompletedSignal`, a
+     * microtask after it, a macrotask after it, or 200 ms after it), it makes four calls, each before the one before
+     * settles: a read, a write and a transaction on the object's database, and a write on `other`. Attempt 2
+     * returns the rows of both.
+     */
+    callsAfterItsEnd: async (ctx: restate.SessionContext, when: 'listener' | 'microtask' | 'macrotask' | 'later') => {
+      const other = database(ctx.db, 'other');
+      if (ctx.request.attempt > 1) {
+        const rows = async (db: restate.Database, sql: string) => (await db.values(sql)).map((r) => r[0]);
+        return { t: await rows(ctx.db, 'SELECT v FROM t'), o: await rows(other, 'SELECT v FROM o') };
+      }
+      await ctx.db.values('SELECT 1');
+      await other.execute('CREATE TABLE IF NOT EXISTS o (v TEXT)');
+      const completed = ctx.request.attemptCompletedSignal;
+      let steps: Promise<string>[] = [];
+      const calls = () => {
+        steps = [
+          said(() => ctx.db.values('SELECT 1')),
+          said(() => ctx.db.execute(`INSERT INTO t VALUES ('${when}')`)),
+          said(() => ctx.db.transaction((tx) => tx.execute(`INSERT INTO t VALUES ('${when} in a transaction')`))),
+          said(() => other.execute(`INSERT INTO o VALUES ('${when}')`)),
+        ];
+      };
+      completed.addEventListener(
+        'abort',
+        () => {
+          if (when === 'listener') calls();
+          else if (when === 'microtask') queueMicrotask(calls);
+          else setTimeout(calls, when === 'macrotask' ? 0 : 200);
+        },
+        { once: true },
+      );
+      await ctx.stoppable(() => ctx.suspendable(() => aborted(completed)));
+      await sleep(400);
+      see(ctx.key, { steps: await Promise.all(steps) });
       return 'first';
     },
     /**
@@ -500,6 +539,28 @@ describe.skipIf(skip)('the semantics of a session handler, against a Restate ser
       });
       // The send after the end was dropped: the callee was never invoked.
       expect(await made(await idOf('e1', 'endsWhileRunning'), 'SemEcho/e1/echo')).toEqual([]);
+    });
+
+    it('[S-14] a database call made after the attempt ended does not run: the first on an open session rejects with "the database is closed", the next with AttemptShutDown, in the abort listener of the end or later; the next attempt finds nothing written', async () => {
+      const whens = [
+        ...Array.from({ length: 8 }, () => 'listener' as const),
+        ...Array.from({ length: 4 }, () => 'microtask' as const),
+        'macrotask' as const,
+        'later' as const,
+      ];
+      const keys = whens.map((when, i) => `x${i}-${when}`);
+      const answers = await Promise.all(keys.map((key, i) => call(`Sem/${key}/callsAfterItsEnd`, whens[i])));
+      await until('the first attempts to settle', () => keys.every((key) => seen.has(key)));
+      const refused = [
+        'Error: the database is closed',
+        'AttemptShutDown',
+        'AttemptShutDown',
+        'Error: the database is closed',
+      ];
+      expect(Object.fromEntries(keys.map((key) => [key, seen.get(key)![0]!.steps]))).toEqual(
+        Object.fromEntries(keys.map((key) => [key, refused])),
+      );
+      expect(answers.map((a) => a.body)).toEqual(keys.map(() => ({ t: [], o: [] })));
     });
 
     it('[S-12][S-13] with a call pending at a shutdown, the handler sees the stop signal, then the request’s signal, then the call’s rejection, one error; a send and a cancel after it reach nothing; the next attempt runs while the first function still does', async () => {

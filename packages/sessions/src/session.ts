@@ -280,24 +280,44 @@ class Sends {
   }
 }
 
+/** What a call on a session the attempt's end closed fails with: the addon's text for a closed database. */
+const CLOSED = 'the database is closed';
+
 /**
  * One session of the attempt database. A failed open or a failed request ends
- * it. It closes when the attempt ends, unless {@link end} was called first.
+ * it. It closes when the attempt ends, unless {@link end} was called first:
+ * at once here (`closed`), so that no later call reaches the addon, whose own
+ * close runs later, on its threads.
  */
 class Session {
   readonly ready: Promise<Connection>;
   /** Set by the call that fails on an ended session: the next call opens a new one. */
   retired = false;
+  /** Set as the attempt ends: a call from then on is refused here ({@link refuse}). */
+  closed = false;
   private connection: Connection | undefined;
   get opened(): Connection | undefined {
     return this.connection;
   }
   private failed = false;
-  private release: () => void = () => {};
+  private release: () => void;
 
   constructor(ready: Promise<Connection>, ended: AbortSignal) {
     this.ready = ready;
-    void this.track(ended);
+    // A session opened once the attempt is over never opens (`Attempt.start`): its calls fail with the end's error.
+    this.release = ended.aborted
+      ? () => {}
+      : onEnd(ended, () => {
+          this.closed = true;
+          void this.ready.then((db) => db.close()).catch(() => {});
+        });
+    void this.track();
+  }
+
+  /** The error of a call made once the attempt ended, which retires the session: the next call opens a new one. */
+  refuse(): Error {
+    this.retired = true;
+    return new Error(CLOSED);
   }
 
   /** Whether a failure ended it. */
@@ -318,12 +338,9 @@ class Session {
       .catch(() => {});
   }
 
-  private async track(ended: AbortSignal) {
+  private async track() {
     try {
-      const db = await this.ready;
-      this.connection = db;
-      // When the attempt ends, the session closes once no statement runs, and later calls fail.
-      this.release = onEnd(ended, () => void db.close().catch(() => {}));
+      this.connection = await this.ready;
     } catch {
       this.failed = true;
     }
@@ -466,6 +483,8 @@ export class Attempt {
    */
   private async call<T>(call: (db: Connection) => Promise<T>): Promise<T> {
     const session = this.current();
+    // The attempt has ended: the call does not run.
+    if (session.closed) throw session.refuse();
     // Counted until it reaches the connection, which orders it from there on.
     this.unhanded++;
     let counted = true;
@@ -476,6 +495,7 @@ export class Attempt {
     try {
       const db = await session.ready;
       handed();
+      if (session.closed) throw session.refuse();
       return await call(db);
     } catch (error) {
       handed();
@@ -491,6 +511,7 @@ export class Attempt {
   private callNow<T>(call: (db: Connection) => T | Promise<T>): T | Promise<T> {
     const session = this.session;
     const db = session?.opened;
+    if (session?.closed === true && !session.retired && !this.ended) return Promise.reject(session.refuse());
     if (this.unhanded > 0 || session === undefined || db === undefined || session.retired || this.ended) {
       return this.call(async (connection) => call(connection));
     }
@@ -529,6 +550,8 @@ export class Attempt {
 
   private async start(ended: AbortSignal): Promise<Connection> {
     const { host, view } = this;
+    // An attempt that is over opens no session: the call fails as the attempt ended.
+    if (ended.aborted) throw ended.reason as Error;
     // Escaped so that no key reads as another key's database (a name has no `/`).
     const key = `${host.request.target.service}/${encodeURIComponent(host.key)}`;
     const namespace = this.name === undefined ? key : `${key}/${this.name}`;
@@ -580,8 +603,11 @@ export class Attempt {
    */
   private async close(): Promise<void> {
     if (this.session === undefined) return;
+    const { closed } = this.session;
     const db = await this.session.end();
     if (this.view) return db?.close();
+    // The attempt has ended: nothing it saves would be stored.
+    if (closed) return db?.close().catch(() => {});
     if (db?.isUsable()) return this.save(db);
     await db?.close().catch(() => {});
   }
