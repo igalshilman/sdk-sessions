@@ -19,7 +19,7 @@ import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
-import { withLangGraph } from '@restatedev/agents/langgraph';
+import { ask, messages, spans, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import { books } from './tools-books.ts';
 
 const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
@@ -41,73 +41,77 @@ const transfer = (ctx: restate.SessionContext) =>
   );
 // #endregion
 
-// #region factory
-const langgraph = withLangGraph({
-  app: (ctx, checkpointer) => {
-    const tools = [transfer(ctx)];
-    return new StateGraph(MessagesAnnotation)
-      .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
-      .addNode('tools', new ToolNode(tools))
-      .addEdge('__start__', 'model')
-      .addConditionalEdges('model', toolsCondition)
-      .addEdge('tools', 'model')
-      .compile({ checkpointer });
-  },
-});
+// #region app
+const app = (ctx: restate.SessionContext) => {
+  const tools = [transfer(ctx)];
+  return new StateGraph(MessagesAnnotation)
+    .addNode('model', async ({ messages: thread }) => ({ messages: [await model.bindTools(tools).invoke(thread)] }))
+    .addNode('tools', new ToolNode(tools))
+    .addEdge('__start__', 'model')
+    .addConditionalEdges('model', toolsCondition)
+    .addEdge('tools', 'model')
+    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
+};
 // #endregion
 
 const teller = restate.sessionObject({
   name: 'langgraph_teller',
   handlers: {
     // #region chat
-    chat: (ctx, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
+    chat: (ctx, message: string) => ask(ctx, app(ctx), message),
     // #endregion
     // #region confirm
     // Two turns in one invocation: the second `ask` has an id of its own, the same on every attempt.
-    confirm: (ctx, message: string) =>
-      langgraph(ctx, async ({ ask }) => {
-        const answer = await ask(message);
-        const check = await ask('In one line: which accounts and amounts did you just move?', {
-          requestId: `${ctx.request.id}:check`,
-        });
-        return { answer, check };
-      }),
+    confirm: async (ctx, message: string) => {
+      const compiled = app(ctx);
+      const answer = await ask(ctx, compiled, message);
+      const check = await ask(ctx, compiled, 'In one line: which accounts and amounts did you just move?', {
+        requestId: `${ctx.request.id}:check`,
+      });
+      return { answer, check };
+    },
     // #endregion
     // #region request-id
     // The caller's own id (an order number): asked again under it, by a retry or by another invocation, the message
     // gets the answer of its first run, and makes no second turn.
     chatWithId: (ctx, { id, message }: { id: string; message: string }) =>
-      langgraph(ctx, ({ ask }) => ask(message, { requestId: id })),
+      ask(ctx, app(ctx), message, { requestId: id }),
     // #endregion
     // #region invoke
     chatInSixSteps: (ctx, message: string) =>
-      langgraph(ctx, async ({ app, config }) => {
-        const state = await app.getState(config);
+      ctx.stoppable(async (signal) => {
+        const compiled = app(ctx);
+        const config = {
+          configurable: { thread_id: 'main' },
+          durability: 'sync' as const,
+          recursionLimit: 6,
+          signal,
+          callbacks: [spans(ctx, signal)],
+        };
+        const state = await compiled.getState(config);
         const said: BaseMessage[] = state.values.messages ?? [];
         const found = said.some((m) => m.id === ctx.request.id);
         // A retry of a run that finished: its answer.
         if (found && state.tasks.length === 0) return said.at(-1)!.text;
         // A retry of a run cut off resumes it (null); a new message has the request id as its id.
         const input = found ? null : { messages: [new HumanMessage({ id: ctx.request.id, content: message })] };
-        const result = await app.invoke(input, { ...config, recursionLimit: 6 });
+        const result = await compiled.invoke(input, config);
         return result.messages.at(-1)!.text;
       }),
     // #endregion
   },
   views: {
     // #region history
-    history: (ctx) =>
-      langgraph(ctx, async ({ messages }) =>
-        (await messages()).flatMap((m) => {
-          if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
-          // The tools' results are left out.
-          if (!AIMessage.isInstance(m)) return [];
-          const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
-          // One that only calls tools often has no text: its calls are its rows.
-          if (m.text !== '') rows.unshift({ role: 'assistant', text: m.text });
-          return rows;
-        }),
-      ),
+    history: async (ctx) =>
+      (await messages(ctx.db)).flatMap((m) => {
+        if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
+        // The tools' results are left out.
+        if (!AIMessage.isInstance(m)) return [];
+        const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
+        // One that only calls tools often has no text: its calls are its rows.
+        if (m.text !== '') rows.unshift({ role: 'assistant', text: m.text });
+        return rows;
+      }),
     // #endregion
   },
 });

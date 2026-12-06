@@ -135,17 +135,18 @@ const langGraphReadPage = tool(
 );
 ```
 
-In LangGraph the scope is opened by the run's callbacks, so it covers a tool
-run by `ToolNode`, `createReactAgent` or a node's `invoke`, not a tool's
-function called directly.
+In LangGraph the whole run executes inside `ask`'s `ctx.stoppable` scope, so
+both tools and node work are kept alive. If a tool's own long work may run at
+the same time as a sibling tool waiting in `ctx.suspendable`, wrap the long
+work in `ctx.working` so the paused run scope does not stop keeping it alive.
 
 ## Waiting on another service
 
 A tool whose call to another service takes long holds the process while it
 waits, kept alive. Await the call in `ctx.suspendable` instead, as the
 `transfer` tool above does: if nothing else keeps the attempt
-alive (no other tool at work, no model request open, no database call
-waiting), the invocation suspends on the call, holding no process
+alive (no other scope open, no database call waiting), the invocation suspends
+on the call, holding no process
 ([long work](../sessions/long-work.md#what-suspends)). When the call answers:
 
 - the next attempt resumes the turn and runs the tool call again under the
@@ -153,8 +154,10 @@ waiting), the invocation suspends on the call, holding no process
 - the model is not asked again for the reply that called the tool;
 - what the tool did before its `ctx.suspendable` is done again.
 
-In LangGraph this works for a tool made with LangChain's `tool`; in a tool
-whose own `_call` runs the function, `ctx.suspendable` pauses nothing.
+In LangGraph, `ask` wraps the run in one `ctx.stoppable` scope, so
+`ctx.suspendable` pauses that scope from any tool or node. Because the run has
+one scope, another tool running beside a suspending tool is not kept alive in
+its own work unless it wraps that work in `ctx.working`.
 
 A cancellation of a suspended invocation ends the turn, but the call it was
 suspended on is not cancelled and runs to its end ([limits](limits.md)).
@@ -241,15 +244,15 @@ error.
 
 ## Where the two differ
 
-|                           | pi                                                                       | LangGraph                                         |
-| ------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------- |
-| The call id               | `callId` of the second argument                                          | `toolCall.id` of the second argument              |
-| The tool's `ctx`          | `tools: (ctx) => [...]`                                                  | built in `app: (ctx, checkpointer) => ...`        |
-| Kept alive                | each tool call                                                           | each tool run through LangChain's runnables       |
-| `ctx.suspendable`         | suspends                                                                 | suspends, in a tool made with `tool`              |
-| A call cut off by a crash | runs again, same id (`replay: 'safe'`); otherwise answered "interrupted" | runs again, same id, unless its result was stored |
-| A tool that throws        | an error result the model sees, a `TerminalError` included               | `ToolNode`'s error message the model sees         |
-| Its span                  | `tool <name>`, what the tool does nested under it                        | `tool <name>`, what the tool does beside it       |
+|                           | pi                                                                       | LangGraph                                                         |
+| ------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| The call id               | `callId` of the second argument                                          | `toolCall.id` of the second argument                              |
+| The tool's `ctx`          | `tools: (ctx) => [...]`                                                  | passed when building the graph per invocation                     |
+| Kept alive                | each tool call                                                           | the whole run (`ask`'s `ctx.stoppable`)                           |
+| `ctx.suspendable`         | suspends; sibling tools keep their own scopes                            | pauses the run's scope; put concurrent long work in `ctx.working` |
+| A call cut off by a crash | runs again, same id (`replay: 'safe'`); otherwise answered "interrupted" | runs again, same id, unless its result was stored                 |
+| A tool that throws        | an error result the model sees, a `TerminalError` included               | `ToolNode`'s error message the model sees                         |
+| Its span                  | `tool <name>`, what the tool does nested under it                        | `tool <name>`, what the tool does beside it                       |
 
 ## Exactly
 

@@ -5,7 +5,7 @@
 // again; and nothing for an attempt that suspends, whether the handler waits
 // on a call or a signal outside any scope, in `ctx.suspendable` itself, or a
 // tool does, a pi tool through `withPi` or a LangGraph tool through
-// `withLangGraph`, nor for one the process ends, a cancelled one, a killed or
+// `ask`, nor for one the process ends, a cancelled one, a killed or
 // paused one, or one a scope keeps alive.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -24,7 +24,7 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { withLangGraph } from '@restatedev/agents/langgraph';
+import { ask as langgraphAsk, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import {
   admin,
   attach,
@@ -132,25 +132,23 @@ class Scripted extends BaseChatModel {
 }
 
 /** LangGraph with the tool `wait`, which awaits the call the test answers in `ctx.suspendable`. */
-const langgraph = withLangGraph({
-  app: (ctx, checkpointer) => {
-    const tools = [
-      tool(async (_args, { toolCall }) => ctx.suspendable(() => wait(ctx, `${ctx.key}:${toolCall!.id}`)), {
-        name: 'wait',
-        description: 'Waits for an answer.',
-        schema: z.object({}),
-      }),
-    ];
-    const model = new Scripted({});
-    return new StateGraph(MessagesAnnotation)
-      .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
-      .addNode('tools', new ToolNode(tools))
-      .addEdge('__start__', 'model')
-      .addConditionalEdges('model', toolsCondition)
-      .addEdge('tools', 'model')
-      .compile({ checkpointer });
-  },
-});
+const langgraphApp = (ctx: restate.SessionContext) => {
+  const tools = [
+    tool(async (_args, { toolCall }) => ctx.suspendable(() => wait(ctx, `${ctx.key}:${toolCall!.id}`)), {
+      name: 'wait',
+      description: 'Waits for an answer.',
+      schema: z.object({}),
+    }),
+  ];
+  const model = new Scripted({});
+  return new StateGraph(MessagesAnnotation)
+    .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
+    .addNode('tools', new ToolNode(tools))
+    .addEdge('__start__', 'model')
+    .addConditionalEdges('model', toolsCondition)
+    .addEdge('tools', 'model')
+    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
+};
 
 const logged = restate.sessionObject({
   name: 'Logged',
@@ -218,7 +216,7 @@ const logged = restate.sessionObject({
     /** A pi turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
     chat: async (ctx: restate.SessionContext, message: string) => pi(ctx, ({ ask }) => ask(message)),
     /** A LangGraph turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
-    graph: async (ctx: restate.SessionContext, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
+    graph: async (ctx: restate.SessionContext, message: string) => langgraphAsk(ctx, langgraphApp(ctx), message),
   },
 });
 

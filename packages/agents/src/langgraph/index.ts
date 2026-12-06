@@ -1,52 +1,202 @@
-// LangGraph on a session object's database, with LangGraph's own API.
-//
-//   const teller = withLangGraph({ app: (ctx, checkpointer) => graph(ctx).compile({ checkpointer }) });  // module scope
-//   chat: (ctx, message: string) => teller(ctx, ({ ask }) => ask(message))
-//
-// The closure gets `ask(message, { requestId })`, `messages()`, the
-// invocation's `app` and its run's `config` (factory.ts); in a view,
-// `messages()`, `app` and the thread. It is this wiring of the pieces below:
-//
-//   const app = graph.compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
-//   const kept = new KeepRunAlive(ctx);
-//   const config = { configurable: { thread_id: 'main' }, durability: 'sync', callbacks: [kept], signal: kept.signal };
-//   try { await app.invoke(input, config) } catch (e) { throw terminalOf(e) ?? e } finally { kept.releaseAll() }
-//
-// Crash: `SqlCheckpointSaver` stores the graph's checkpoints in the key's
-// database (checkpointer.ts). With `durability: 'sync'` each step is stored
-// before the next runs, so a retry resumes the run from its last step with
-// `invoke(null, config)`. A stored model reply is not requested again. A tool
-// call cut off by a crash or a suspension runs again under the SAME tool call
-// id, so a callee invoked with an idempotency key built from that id runs once
-// and its result reaches the model. `ask` tells whether its input is already in
-// the thread (a message whose id is the request id, by default the invocation
-// id): invoking with the input again would start a new run.
-//
-// Keep-alive: `KeepRunAlive` is a callback handler that keeps a `ctx.stoppable`
-// scope open while a model request is open or a tool runs, wherever the graph
-// calls them (keepalive.ts). A tool may await a call to Restate in
-// `ctx.suspendable`, so the invocation can suspend on it. Call `releaseAll()`
-// once the run has ended. See the `SessionContext` docs in @restatedev/sessions.
-// Each model request, tool call and node's run is also a span of the
-// invocation in Restate's UI, `model <provider>/<model name>`, `tool <name>`
-// or `node <name>`, which only observes.
-//
-// Stop: `kept.signal` in the run's config aborts on a cancellation or at the
-// attempt's end, and LangGraph stops the run, its model request and its tool.
-// On a cancellation the run fails and the invocation ends as cancelled. At the
-// attempt's end nothing is stored, and the next attempt resumes the run.
-//
-// `terminalOf` (errors.ts) makes errors that a retry would meet again terminal:
-// LangGraph's own, and a model request the provider refused (a 4xx status but
-// those that say "try again later"), so Restate does not retry them and ask the
-// model each time.
+import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
+import { ContextOverflowError } from '@langchain/core/errors';
+import { type AIMessage, type BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
+import type { RunnableConfig } from '@langchain/core/runnables';
+import { EmptyInputError, GraphRecursionError, InvalidUpdateError, type StateSnapshot } from '@langchain/langgraph';
+import * as restate from '@restatedev/sessions';
+import { SqlCheckpointSaver } from './checkpointer.ts';
+
 export { SqlCheckpointSaver } from './checkpointer.ts';
-export { KeepRunAlive } from './keepalive.ts';
-export { terminalOf } from './errors.ts';
-export {
-  withLangGraph,
-  type AskOptions,
-  type LangGraph,
-  type LangGraphOptions,
-  type LangGraphView,
-} from './factory.ts';
+
+const CUT_OFF = 'This tool call was cancelled before it finished.';
+const RETRYABLE_4XX = new Set([408, 409, 425, 429]);
+const ABORTED = 'aborted';
+
+export interface AskOptions {
+  /** Message id (`HumanMessage.id`). Default: `ctx.request.id`. */
+  requestId?: string;
+  /** Thread id. Default: `'main'`. */
+  thread?: string;
+}
+
+class SpanHandler extends BaseCallbackHandler {
+  name = 'restate-spans';
+  // Awaited so each span opens before its step runs and ends before the step returns.
+  override awaitHandlers = true;
+  readonly #ctx: restate.SessionContext;
+  readonly #signal: AbortSignal | undefined;
+  readonly #open = new Map<string, (failure?: string) => void>();
+  readonly llmErrors = new Set<unknown>();
+
+  constructor(ctx: restate.SessionContext, signal?: AbortSignal) {
+    super();
+    this.#ctx = ctx;
+    this.#signal = signal;
+  }
+
+  #start(runId: string, name: string) {
+    if (this.#open.has(runId)) return;
+    const ended = Promise.withResolvers<void>();
+    this.#open.set(runId, (failure) => (failure === undefined ? ended.resolve() : ended.reject(new Error(failure))));
+    this.#ctx.span(name, () => ended.promise).catch(() => undefined);
+  }
+
+  #end = (_out: unknown, runId: string) => {
+    this.#open.get(runId)?.();
+    this.#open.delete(runId);
+  };
+
+  #fail = (error: unknown, runId: string) => {
+    const aborted = this.#signal?.aborted || error instanceof restate.CancelledError;
+    const text = error instanceof Error ? error.message || error.name : String(error);
+    this.#open.get(runId)?.(aborted ? ABORTED : text.length > 1000 ? `${text.slice(0, 1000)}…` : text);
+    this.#open.delete(runId);
+  };
+
+  #model = (
+    llm: { id?: string[] },
+    _: unknown,
+    runId: string,
+    _p?: string,
+    _e?: unknown,
+    _t?: string[],
+    meta?: Record<string, unknown>,
+  ) => {
+    const provider = typeof meta?.ls_provider === 'string' ? meta.ls_provider : (llm?.id?.at(-1) ?? 'unknown');
+    const model = meta?.ls_model_name;
+    this.#start(runId, typeof model === 'string' ? `model ${provider}/${model}` : `model ${provider}`);
+  };
+
+  override handleChatModelStart = this.#model;
+  override handleLLMStart = this.#model;
+  override handleLLMEnd = this.#end;
+  override handleLLMError = (error: unknown, runId: string) => {
+    this.llmErrors.add(error);
+    this.#fail(error, runId);
+  };
+  override handleToolEnd = this.#end;
+  override handleToolError = this.#fail;
+  override handleChainEnd = this.#end;
+  override handleChainError = this.#fail;
+
+  override handleToolStart(
+    tool: { id?: string[]; name?: string },
+    _: string,
+    runId: string,
+    _p?: string,
+    _t?: string[],
+    _m?: unknown,
+    runName?: string,
+  ) {
+    this.#start(runId, `tool ${runName ?? tool?.name ?? tool?.id?.at(-1) ?? 'unknown'}`);
+  }
+
+  override handleChainStart(
+    _c: unknown,
+    _i: unknown,
+    runId: string,
+    _p?: string,
+    tags?: string[],
+    meta?: Record<string, unknown>,
+    _rt?: string,
+    runName?: string,
+  ) {
+    const node = meta?.langgraph_node;
+    const step = meta?.langgraph_step;
+    if (typeof node !== 'string' || runName !== node || typeof step !== 'number') return;
+    if (!tags?.includes(`graph:step:${step}`) || tags.includes('langsmith:hidden')) return;
+    this.#start(runId, `node ${node}`);
+  }
+
+  close() {
+    const failure = this.#signal?.aborted ? ABORTED : 'not ended';
+    for (const end of this.#open.values()) end(failure);
+    this.#open.clear();
+  }
+}
+
+/** Callback handler that records each model request, tool call and node of a run as a Restate span. */
+export function spans(ctx: restate.SessionContext, signal?: AbortSignal): BaseCallbackHandler {
+  return new SpanHandler(ctx, signal);
+}
+
+/** Errors a retry would meet again, mapped to a `TerminalError` without provider text. */
+function terminalOf(error: unknown, llmErrors: ReadonlySet<unknown>): restate.TerminalError | undefined {
+  if (error instanceof restate.TerminalError) return undefined;
+  if (error instanceof GraphRecursionError || error instanceof InvalidUpdateError || error instanceof EmptyInputError) {
+    return new restate.TerminalError(error.name);
+  }
+  const seen: object[] = [];
+  let fromModel = false;
+  for (let at = error; seen.length < 8 && typeof at === 'object' && at !== null && !seen.includes(at);) {
+    seen.push(at);
+    if (ContextOverflowError.isInstance(at)) return new restate.TerminalError('ContextOverflowError');
+    fromModel ||= llmErrors.has(at);
+    const e = at as {
+      response?: { status?: unknown };
+      status?: unknown;
+      statusCode?: unknown;
+      $metadata?: { httpStatusCode?: unknown };
+      cause?: unknown;
+    };
+    const status = [e.response?.status, e.status, e.statusCode, e.$metadata?.httpStatusCode].find(
+      (v) => typeof v === 'number',
+    );
+    if (fromModel && status !== undefined && status >= 400 && status < 500 && !RETRYABLE_4XX.has(status)) {
+      return new restate.TerminalError(`request refused (${status})`);
+    }
+    at = e.cause;
+  }
+  return undefined;
+}
+
+function answersToOpenCalls(said: BaseMessage[]): ToolMessage[] {
+  const answered = new Set(said.flatMap((m) => (ToolMessage.isInstance(m) ? [m.tool_call_id] : [])));
+  return said
+    .flatMap((m) => (m.getType() === 'ai' ? ((m as AIMessage).tool_calls ?? []) : []))
+    .filter((call) => call.id !== undefined && !answered.has(call.id))
+    .map((call) => new ToolMessage({ tool_call_id: call.id!, status: 'error', content: CUT_OFF }));
+}
+
+/** Run one retry-safe turn on `app` and return the text of the run's last message. */
+export async function ask(
+  ctx: restate.SessionContext,
+  app: {
+    getState(config: RunnableConfig): Promise<StateSnapshot>;
+    invoke(input: { messages: BaseMessage[] } | null, config: RunnableConfig): Promise<{ messages: BaseMessage[] }>;
+  },
+  message: string,
+  options?: AskOptions,
+): Promise<string> {
+  const requestId = options?.requestId ?? ctx.request.id;
+  const thread = options?.thread ?? 'main';
+  return ctx.stoppable(async (signal) => {
+    const handler = new SpanHandler(ctx, signal);
+    const config = { configurable: { thread_id: thread }, durability: 'sync' as const, signal, callbacks: [handler] };
+    try {
+      const state = await app.getState(config);
+      const said = (state.values.messages ?? []) as BaseMessage[];
+      const at = said.findIndex((m) => m.getType() === 'human' && m.id === requestId);
+      const last = said.findLastIndex((m) => m.getType() === 'human');
+      if (at >= 0 && at === last && state.tasks.length > 0) {
+        return (await app.invoke(null, config)).messages.at(-1)!.text;
+      }
+      if (at >= 0) {
+        const next = said.findIndex((m, i) => i > at && m.getType() === 'human');
+        return (next < 0 ? said.at(-1)! : said[next - 1]!).text;
+      }
+      const input = { messages: [...answersToOpenCalls(said), new HumanMessage({ id: requestId, content: message })] };
+      return (await app.invoke(input, config)).messages.at(-1)!.text;
+    } catch (error) {
+      throw terminalOf(error, handler.llmErrors) ?? error;
+    } finally {
+      handler.close();
+    }
+  });
+}
+
+/** Read a thread's stored messages in a handler or a view; returns `[]` for a thread never written. */
+export async function messages(db: restate.Database | restate.DatabaseReader, thread = 'main'): Promise<BaseMessage[]> {
+  const tuple = await new SqlCheckpointSaver(db).getTuple({ configurable: { thread_id: thread } });
+  return (tuple?.checkpoint.channel_values.messages as BaseMessage[] | undefined) ?? [];
+}

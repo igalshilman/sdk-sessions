@@ -19,27 +19,29 @@ waits.
 when the retry is due** (A-13, C-8). Today: keep Restate's retry delays
 short.
 
-**A failed model request ends the turn in pi, and in LangGraph only when
-the provider refused it** (T-15, T-24). pi retries inside the attempt under
-`settings.retry`, then ends the turn on any model error; LangGraph ends it
-at once on a refusal a retry would meet again (a 4xx status but 408, 409,
-425 and 429, or a context window too small), naming the status only,
-and leaves every other failure (a 5xx, a 429, a network error) to Restate's
-retries. Today, in LangGraph: to end the turn on another provider error you
-choose, catch it around `ask` and throw a `TerminalError` (`withLangGraph`
-passes it through unchanged). Otherwise Restate retries as its retry policy
-says; this package sets no limit.
+**A failed model request ends the turn in pi, and in LangGraph only on a
+model refusal or terminal error** (T-15, T-24). pi retries inside the
+attempt under `settings.retry`, then ends the turn on any model error;
+LangGraph's `ask` ends the turn at once on a model request's refusal (an HTTP
+4xx status other than 408, 409, 425 and 429) or on LangChain's
+`ContextOverflowError` or LangGraph's `GraphRecursionError`,
+`InvalidUpdateError` or `EmptyInputError`, naming the error or status only,
+and leaves every other failure (a 5xx, a 429, a network error, or a tool's or
+node's own 4xx) to Restate's retries. Today, in LangGraph: to end the turn on
+another error you choose, catch it around `ask` and throw a `TerminalError`
+(`ask` passes an existing `TerminalError` through unchanged). Otherwise Restate
+retries as its retry policy says; this package sets no limit.
 
-**`messages()` can write** (T-6). On a key whose framework tables are
-missing, reading the history creates them: pi's tables, and LangGraph's
-schema in a handler (a LangGraph view writes nothing). In an invocation
+**pi's `messages()` can write** (T-6). On a key whose pi tables are
+missing, reading the history creates them. In an invocation
 whose earlier closure opened pi for writing and wrote nothing, pi's
-`messages()` records the writer row (T-16). Today: nothing to do; expect
-such a history read to make a commit.
+`messages()` records the writer row (T-16). LangGraph's `messages(ctx.db)`
+writes nothing in a handler or a view. Today: expect a pi history read on a new
+key to make a commit.
 
-**Using the closure's objects after it ended is a plain `Error`** (T-4),
+**Using pi's closure objects after it ended is a plain `Error`** (T-4),
 which Restate retries. Today: await everything that uses `ask`,
-`messages()`, `harness()`, `app` or `config` before the closure returns.
+`messages()` or `harness()` before the closure returns.
 
 ## pi
 
@@ -122,13 +124,17 @@ and does not get the stop signal. Today: do long work in a tool.
 
 ## LangGraph
 
-**A long thread stores the conversation again at every step** (T-19). The
-checkpointer `withLangGraph` gives keeps every checkpoint, and
-`MessagesAnnotation`'s `messages` is stored whole at each step that writes
-it: the thread's storage grows with the square of its length. Today: compile
-the app with `new SqlCheckpointSaver(ctx.db, { history: 'latest' })`, which
-keeps the latest checkpoint and what its delta channels need, and gives up
-time travel ([LangGraph](langgraph.md#how-much-a-thread-stores)).
+**A thread's storage grows with each step's whole state.** `SqlCheckpointSaver`
+keeps every checkpoint and stores the whole state per checkpoint (as
+`@langchain/langgraph-checkpoint-sqlite` does), so a thread's storage grows
+with its length. Today: call `saver.deleteThread(threadId)` when a thread is no
+longer needed.
+
+**One scope for the whole run: concurrent work beside a suspending tool**
+(U-4). `ask` runs the graph in a single `ctx.stoppable` scope. While one tool
+waits in `ctx.suspendable`, that scope is paused, so another tool running at
+the same time is not kept alive in its own work. Today: wrap a tool's own long
+work in `ctx.working`.
 
 **A graph that removes the request's message asks it again on a retry**
 (T-21). `ask` finds its retry by a message whose id is the request id. Today:
@@ -144,7 +150,7 @@ followed it** (T-21). `ask` under the id of a message whose turn was
 cancelled, or left by an invocation never retried, returns the last message
 before the next one: the message itself (stopped in a model request) or the
 error answer to its open tool call. Today: when such an id may come back,
-read the thread with `messages()` and look for an AI reply after it.
+read the thread with `messages(ctx.db)` and look for an AI reply after it.
 
 **A node that adds a human message is taken for the end of the turn**
 (T-21). `ask` tells a turn by its human message. A graph whose node adds a
@@ -167,12 +173,6 @@ it; when you must, look at the callee.
 **Open tool calls are answered out of position** (T-26). For a call before
 the thread's last message, the error answer goes after that message, not
 after the call. Today: nothing to do.
-
-**A history view can fail for good on a key that has never had a LangGraph
-turn** (T-37). If a failure reopens the view's database session, its next
-read fails with a `TerminalError` ("no such table:
-restate_langgraph_checkpoints"). Today: a key that has had a turn, or a
-`messages()` call in a handler, has the tables and is not affected.
 
 **What a tool does is beside its span, not under it** (T-40). LangChain's
 callbacks open the spans, and nothing runs inside them, so in Restate's UI a
