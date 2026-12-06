@@ -198,8 +198,8 @@ const opencode = withOpenCode({
 chat: (ctx, message: string) => opencode(ctx, ({ ask }) => ask(message)),
 ```
 
-By default OpenCode is shown nothing of the machine it runs on: no skill, `AGENTS.md` or `opencode.json` of the home or
-the working directory reaches the model.
+By default OpenCode is shown nothing of the machine it runs on: no skill, instruction or config file of the home or the
+working directory reaches the model.
 
 ## Documentation
 

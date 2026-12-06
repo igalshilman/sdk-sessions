@@ -3,7 +3,7 @@
 //   const opencode = withOpenCode({ config, model, agent: 'build', plugins: (ctx) => [tools(ctx)] });   // module scope
 //   chat: (ctx, message: string) => opencode(ctx, ({ ask }) => ask(message))
 //
-// The closure gets `plugins` (the option's first), `ask(message)`,
+// The closure gets `plugins` (the option's first), `ask(message, { requestId })`,
 // `messages()` and `host()` (factory.ts). The host it boots is
 // `openOpenCode(database(ctx.db, 'opencode'), options)`, closed when the
 // closure ends. `database(ctx.db, name)` (from @restatedev/sessions/internal)
@@ -11,17 +11,23 @@
 // database that is empty or its own. `openOpenCode` boots OpenCode's workerd profile on it (db.ts).
 //
 // Crash: each OpenCode transaction is one session transaction. A prompt submitted
-// under a message id derived from the request id is found again by a retry,
+// under the message id `msg_` + the request id is found again by a retry,
 // which then waits for the turn instead of submitting it again. The boot sweeps
 // the turns a crashed attempt left claimed and, with the default `restart:
 // 'resume'`, resumes them by asking the model to continue. A tool call the crash
 // cut off fails as interrupted: its result is lost, and a call the model makes
-// again has a NEW id.
+// again has a NEW id, and the same input: a tool keys its call to another
+// service by the request id and its input.
 //
-// Keep-alive: OpenCode has no hook at a model request's or tool call's end, so
-// `stoppedBy` (stop.ts) keeps one pinned `ctx.stoppable` scope open for the whole
-// turn. A `ctx.suspendable` in a tool does not pause it: a suspended call's
-// result would be lost. See the `SessionContext` docs in @restatedev/sessions.
+// Keep-alive: `stoppedBy` (stop.ts) keeps one pinned `ctx.stoppable` scope open
+// for the whole turn. OpenCode tells a plugin where a tool call starts and ends,
+// but a suspended call could not be picked up again (the next boot fails it as
+// interrupted), so a `ctx.suspendable` in a tool does not pause the turn. See the
+// `SessionContext` docs in @restatedev/sessions.
+//
+// Spans: each model request (OpenCode's step) and each tool call is a span of
+// the invocation, `model <provider>/<model id>` and `tool <name>`, from
+// OpenCode's events and tool hooks (spans.ts), which only observes.
 //
 // Stop: on a cancellation `stoppedBy` interrupts the turn, which OpenCode stores,
 // and the wait fails, which ends the invocation as cancelled. At the attempt's

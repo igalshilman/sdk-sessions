@@ -186,14 +186,15 @@ export interface OpenOptions {
    * Whether OpenCode takes what it finds on the machine into its model requests, as its command line does (default
    * `false`), for a coding agent in a checked-out repository. It lets in the skills (`SKILL.md`) of `~/.claude/skills`,
    * `~/.agents/skills` and OpenCode's config directory (`$XDG_CONFIG_HOME/opencode`), and of the `.claude`,
-   * `.agents` and `.opencode` directories of the working directory and its parents; the `AGENTS.md` of the config
-   * directory and those from the working directory up to the home; the `opencode.json` files there, the system
-   * directory's and macOS managed preferences, and the instruction files they name; and the environment block (the
-   * working directory, its root, whether it is a git repository, the platform, OpenCode's temporary directory).
+   * `.agents` and `.opencode` directories of the working directory and its parents; the `opencode.json` files there,
+   * the system directory's and macOS managed preferences; and the environment block (the working directory, its root,
+   * whether it is a git repository, the platform, OpenCode's temporary directory). Instruction files (`AGENTS.md`, the
+   * files a config names) OpenCode reads through its host environment, which this profile does not give it: none is
+   * read either way.
    *
    * Off, the model is told only what the plugins and `config` say, besides OpenCode's own prompts and skills and
-   * today's date; a config's `instructions` are then read by absolute path or URL only. Never the machine's
-   * credentials: OpenCode's import of a command line's `auth.json` stays off either way.
+   * today's date. Never the machine's credentials: OpenCode's import of a command line's `auth.json` stays off either
+   * way.
    */
   machine?: boolean;
 }

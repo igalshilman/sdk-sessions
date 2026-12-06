@@ -338,9 +338,9 @@ boot migrates. OpenCode's client types do not reach this package (its
 `OpenCodeMessage`, which names the fields read here. A turn left by an
 invocation that was never retried is resumed by the next boot for writing,
 not aborted: there is no counterpart of pi's `abortLeft`. Each model request
-(OpenCode's step) and each tool call of a turn is a span,
-`model <provider>/<model id>` and `tool <name>`, from OpenCode's own events
-and tool hooks, through a plugin the factory adds.
+(OpenCode's step) and each tool call of a turn is a span, `model` and the
+provider's and the model's ids, or `tool` and the tool's name, from
+OpenCode's own events and tool hooks, through a plugin the factory adds.
 
 A resumed turn asks the model to continue, and a cut-off tool call comes back
 under a new call id, with the same input: a tool keys its call to another
@@ -348,17 +348,16 @@ object by `ctx.request.id` and its input
 ([tools](../../docs/agents/opencode.md#tools) says what that gives up).
 
 By default nothing of the machine OpenCode runs on reaches the model: no
-skill, `AGENTS.md`, `opencode.json` or instruction file of the home, of
-OpenCode's config directory or of the working directory, no environment
+skill, config or instruction file of the home, of OpenCode's config directory
+or of the working directory, no environment
 block (the working directory's path, the platform), and no environment
-variable. The model is told what the plugins and `config` say (a config's
-`instructions` by absolute path or URL), besides OpenCode's own prompts and
-today's date. The option `machine: true` gives OpenCode's own discovery back,
+variable. The model is told what the plugins and `config` say, besides
+OpenCode's own prompts and today's date. The option `machine: true` gives OpenCode's own discovery back,
 for a coding agent in a checked-out repository: the skills of
 `~/.claude/skills`, `~/.agents/skills`, `~/.config/opencode/skills` and of
 the working directory's `.claude`, `.agents` and `.opencode` go into the
 system prompt of every model request, with the environment block. No
-instruction file (`AGENTS.md`, the files a config names) is read either way:
+instruction file (an agents file, the files a config names) is read either way:
 OpenCode reads them through a host environment its embedded profile does not
 give it. Either way the logins of an OpenCode command line
 (`~/.local/share/opencode/auth.json`) are never read or copied into the key's
