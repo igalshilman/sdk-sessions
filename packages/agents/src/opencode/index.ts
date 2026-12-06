@@ -5,7 +5,7 @@ import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/sessions';
 import { database } from '@restatedev/sessions/internal';
 import { Effect, Queue, Stream } from 'effect';
-import { type BootedHost, bootOpenCode, SpanTracker } from './host.ts';
+import { type BootedHost, type BootOptions, bootOpenCode, SpanTracker } from './host.ts';
 
 const DATABASE_NAME = 'opencode';
 const SESSION_ID = 'ses_main' as Session.ID;
@@ -30,20 +30,8 @@ export interface AskOptions {
   requestId?: string;
 }
 
-function isNotFound(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    // oxlint-disable-next-line eslint/no-underscore-dangle -- Effect tagged error discriminant
-    '_tag' in error &&
-    // oxlint-disable-next-line eslint/no-underscore-dangle -- Effect tagged error discriminant
-    error._tag === 'Session.NotFoundError'
-  );
-}
-
-function textOf(message: SessionMessage.Assistant): string {
-  return message.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('');
-}
+const isNotFound = (err: unknown) =>
+  typeof err === 'object' && err !== null && Reflect.get(err, '_tag') === 'Session.NotFoundError';
 
 /** Read the answer for prompt `id` by position: up to the next user or idle message. */
 function extractAnswer(all: readonly SessionMessage.Info[], id: string): string | undefined {
@@ -57,34 +45,28 @@ function extractAnswer(all: readonly SessionMessage.Info[], id: string): string 
     throw new restate.TerminalError(`unanswered: ${boundary.outcome}`);
   }
   const reply = after.slice(0, stop).findLast((m): m is SessionMessage.Assistant => m.type === 'assistant');
-  return reply ? textOf(reply) : '';
+  return reply ? reply.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('') : '';
+}
+
+async function interruptOnCancel(host: BootedHost, signal: AbortSignal, stop: (reason: unknown) => void) {
+  if (!(signal.reason instanceof restate.CancelledError)) return stop(signal.reason);
+  try {
+    if (!(await host.run(host.session.interrupt(SESSION_ID)))) stop(signal.reason);
+  } catch (err) {
+    stop(err);
+  }
 }
 
 function awaitTurn(host: BootedHost, id: SessionMessage.ID, signal: AbortSignal, ended: AbortSignal): Promise<string> {
   const waitStop = new AbortController();
   const aborted = Promise.withResolvers<never>();
   aborted.promise.catch(() => {});
-  const onEnd = () => {
-    waitStop.abort(ended.reason);
-    aborted.reject(ended.reason);
+  const stop = (reason: unknown) => {
+    waitStop.abort(reason);
+    aborted.reject(reason);
   };
-  const onSignal = () => {
-    if (!(signal.reason instanceof restate.CancelledError)) {
-      waitStop.abort(signal.reason);
-      aborted.reject(signal.reason);
-      return;
-    }
-    void (async () => {
-      try {
-        if (await host.run(host.session.interrupt(SESSION_ID))) return;
-        waitStop.abort(signal.reason);
-        aborted.reject(signal.reason);
-      } catch (err) {
-        waitStop.abort(err);
-        aborted.reject(err);
-      }
-    })();
-  };
+  const onEnd = () => stop(ended.reason);
+  const onSignal = () => void interruptOnCancel(host, signal, stop);
   if (ended.aborted) onEnd();
   else ended.addEventListener('abort', onEnd, { once: true });
   if (signal.aborted) onSignal();
@@ -108,8 +90,7 @@ function awaitTurn(host: BootedHost, id: SessionMessage.ID, signal: AbortSignal,
         yield* host.session.wait(SESSION_ID);
         if (ended.aborted) return yield* Effect.fail(ended.reason);
         if (signal.aborted) return yield* Effect.fail(signal.reason);
-        const all = yield* host.session.messages({ sessionID: SESSION_ID, order: 'asc' });
-        const answer = extractAnswer(all, id);
+        const answer = extractAnswer(yield* host.session.messages({ sessionID: SESSION_ID, order: 'asc' }), id);
         if (answer !== undefined) return answer;
         yield* Queue.take(done);
       }
@@ -121,6 +102,23 @@ function awaitTurn(host: BootedHost, id: SessionMessage.ID, signal: AbortSignal,
     signal.removeEventListener('abort', onSignal);
     ended.removeEventListener('abort', onEnd);
   });
+}
+
+async function withHost<A>(
+  ctx: restate.SessionContext,
+  opts: BootOptions,
+  fn: (host: BootedHost) => Promise<A>,
+): Promise<A> {
+  const host = await bootOpenCode(database(ctx.db, DATABASE_NAME), opts);
+  let result: A;
+  try {
+    result = await fn(host);
+  } catch (err) {
+    await host.close().catch(() => {});
+    throw err;
+  }
+  await host.close();
+  return result;
 }
 
 async function ensureSession(host: BootedHost, options: OpenCodeOptions): Promise<void> {
@@ -151,50 +149,35 @@ export async function ask(
   return ctx.stoppable(async (signal) => {
     if (signal.aborted) throw signal.reason;
     const spans = new SpanTracker(ctx, signal);
-    const host = await bootOpenCode(database(ctx.db, DATABASE_NAME), {
-      config: options.config,
-      plugins: [...plugins, spans.plugin()],
-      fetch: options.fetch,
-    });
-    let failed = false;
-    try {
-      await host.sweep();
-      await ensureSession(host, options);
-      const existing = await host.run(host.session.message({ sessionID: SESSION_ID, messageID: id }));
-      if (existing === undefined) {
-        await host.run(
-          host.session.prompt({ sessionID: SESSION_ID, id, text: message, delivery: 'queue', resume: true }),
-        );
-      }
-      return await awaitTurn(host, id, signal, ctx.request.attemptCompletedSignal);
-    } catch (err) {
-      failed = true;
-      throw err;
-    } finally {
-      spans.close();
-      await host.close().catch((err) => {
-        if (!failed) throw err;
-      });
-    }
+    return withHost(
+      ctx,
+      { config: options.config, plugins: [...plugins, spans.plugin()], fetch: options.fetch },
+      async (host) => {
+        try {
+          await host.sweep();
+          await ensureSession(host, options);
+          if ((await host.run(host.session.message({ sessionID: SESSION_ID, messageID: id }))) === undefined) {
+            await host.run(
+              host.session.prompt({ sessionID: SESSION_ID, id, text: message, delivery: 'queue', resume: true }),
+            );
+          }
+          return await awaitTurn(host, id, signal, ctx.request.attemptCompletedSignal);
+        } finally {
+          spans.close();
+        }
+      },
+    );
   });
 }
 
 /** Read the session's stored messages oldest first without resuming any cut-off turn; `[]` if never written. */
 export async function messages(ctx: restate.SessionContext, options: OpenCodeOptions = {}): Promise<OpenCodeMessage[]> {
-  const host = await bootOpenCode(database(ctx.db, DATABASE_NAME), {
-    config: options.config,
-    fetch: options.fetch,
+  return withHost(ctx, { config: options.config, fetch: options.fetch }, async (host) => {
+    try {
+      return await host.run(host.session.messages({ sessionID: SESSION_ID, order: 'asc' }));
+    } catch (err) {
+      if (isNotFound(err)) return [];
+      throw err;
+    }
   });
-  let failed = false;
-  try {
-    return await host.run(host.session.messages({ sessionID: SESSION_ID, order: 'asc' }));
-  } catch (err) {
-    if (isNotFound(err)) return [];
-    failed = true;
-    throw err;
-  } finally {
-    await host.close().catch((err) => {
-      if (!failed) throw err;
-    });
-  }
 }

@@ -10,7 +10,7 @@ import { ask, type OpenCodeOptions } from '@restatedev/agents/opencode';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { objectOf } from './attempt.ts';
-import { MODEL, type ModelRequest, script, scriptedFetch, scriptedPlugin, textOf } from './fakes/opencode.ts';
+import { MODEL, script, scriptedFetch, scriptedPlugin, textOf } from './fakes/opencode.ts';
 
 const object = restate.sessionObject({ name: 'opencode_machine', handlers: {} });
 
@@ -45,14 +45,9 @@ const echoTool: Plugin.Plugin = {
   },
 };
 
-function requestDump(req: ModelRequest): string {
-  return [...req.prompt.map((m) => `${m.role}:${textOf(m)}`), ...req.tools].join('\n');
-}
-
-function writeSkill(dir: string, name: string, marker: string) {
-  const folder = join(dir, name);
-  mkdirSync(folder, { recursive: true });
-  writeFileSync(join(folder, 'SKILL.md'), `---\nname: ${name}\ndescription: ${marker}\n---\n${marker}\n`);
+function writePlanted(path: string, content: string) {
+  mkdirSync(join(path, '..'), { recursive: true });
+  writeFileSync(path, content);
 }
 
 let tempRoot: string;
@@ -78,24 +73,31 @@ beforeEach(() => {
   const xdgConfig = join(tempRoot, 'xdg-config');
   const xdgData = join(tempRoot, 'xdg-data');
 
-  mkdirSync(work, { recursive: true });
-  writeFileSync(join(work, 'opencode.json'), JSON.stringify({ instructions: [MARKERS.projectConfig] }));
-  writeFileSync(join(work, 'AGENTS.md'), MARKERS.projectAgents);
-  writeFileSync(join(work, 'CLAUDE.md'), MARKERS.projectClaude);
-  writeSkill(join(work, '.opencode', 'skills'), 'proj-skill', MARKERS.projectSkill);
-  writeSkill(join(work, '.claude', 'skills'), 'claude-skill', MARKERS.claudeSkill);
-  writeSkill(join(work, '.agents', 'skills'), 'agents-skill', MARKERS.agentsSkill);
-
-  mkdirSync(join(xdgConfig, 'opencode'), { recursive: true });
-  writeFileSync(join(xdgConfig, 'opencode', 'opencode.json'), JSON.stringify({ instructions: [MARKERS.globalConfig] }));
-  writeFileSync(join(xdgConfig, 'opencode', 'AGENTS.md'), MARKERS.globalAgents);
-  writeSkill(join(xdgConfig, 'opencode', 'skills'), 'global-skill', MARKERS.globalSkill);
-
-  mkdirSync(join(xdgData, 'opencode'), { recursive: true });
-  writeFileSync(
-    join(xdgData, 'opencode', 'auth.json'),
-    JSON.stringify({ openai: { type: 'api', key: MARKERS.authSecret } }),
-  );
+  const files: [string, string][] = [
+    [join(work, 'opencode.json'), JSON.stringify({ instructions: [MARKERS.projectConfig] })],
+    [join(work, 'AGENTS.md'), MARKERS.projectAgents],
+    [join(work, 'CLAUDE.md'), MARKERS.projectClaude],
+    [
+      join(work, '.opencode/skills/proj-skill/SKILL.md'),
+      `---\nname: proj-skill\ndescription: ${MARKERS.projectSkill}\n---\n${MARKERS.projectSkill}\n`,
+    ],
+    [
+      join(work, '.claude/skills/claude-skill/SKILL.md'),
+      `---\nname: claude-skill\ndescription: ${MARKERS.claudeSkill}\n---\n${MARKERS.claudeSkill}\n`,
+    ],
+    [
+      join(work, '.agents/skills/agents-skill/SKILL.md'),
+      `---\nname: agents-skill\ndescription: ${MARKERS.agentsSkill}\n---\n${MARKERS.agentsSkill}\n`,
+    ],
+    [join(xdgConfig, 'opencode/opencode.json'), JSON.stringify({ instructions: [MARKERS.globalConfig] })],
+    [join(xdgConfig, 'opencode/AGENTS.md'), MARKERS.globalAgents],
+    [
+      join(xdgConfig, 'opencode/skills/global-skill/SKILL.md'),
+      `---\nname: global-skill\ndescription: ${MARKERS.globalSkill}\n---\n${MARKERS.globalSkill}\n`,
+    ],
+    [join(xdgData, 'opencode/auth.json'), JSON.stringify({ openai: { type: 'api', key: MARKERS.authSecret } })],
+  ];
+  for (const [path, content] of files) writePlanted(path, content);
 
   process.chdir(work);
   process.env.XDG_CONFIG_HOME = xdgConfig;
@@ -122,20 +124,16 @@ describe('OpenCode machine isolation', () => {
       fetch: scriptedFetch,
       plugins: [scriptedPlugin, echoTool],
     };
-    const { answer, credentials } = await o.run('inv1', async (ctx) => {
-      const reply = await ask(ctx, opts, 'Hello');
-      const rows = await database(ctx.db, 'opencode').query<Record<string, unknown>>('SELECT * FROM credential');
-      return { answer: reply, credentials: rows };
-    }).result;
+    const { answer, credentials } = await o.run('inv1', async (ctx) => ({
+      answer: await ask(ctx, opts, 'Hello'),
+      credentials: await database(ctx.db, 'opencode').query<Record<string, unknown>>('SELECT * FROM credential'),
+    })).result;
 
     expect(answer).toBe('ok');
     expect(script.requests.length).toBeGreaterThanOrEqual(1);
-    const allRequests = [...script.requests, ...script.titles];
-    for (const req of allRequests) {
-      const dump = requestDump(req);
-      for (const [label, marker] of Object.entries(MARKERS)) {
-        expect(dump, `leaked ${label}`).not.toContain(marker);
-      }
+    for (const req of [...script.requests, ...script.titles]) {
+      const dump = [...req.prompt.map((m) => `${m.role}:${textOf(m)}`), ...req.tools].join('\n');
+      for (const [label, marker] of Object.entries(MARKERS)) expect(dump, `leaked ${label}`).not.toContain(marker);
       expect(dump, 'leaked working directory / environment block').not.toContain(tempRoot);
       expect(dump, 'leaked <env> environment block').not.toContain('<env>');
     }

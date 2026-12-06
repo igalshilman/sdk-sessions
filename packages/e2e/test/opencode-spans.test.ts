@@ -11,6 +11,13 @@ import { CONTINUE, MODEL, script, scriptedFetch, scriptedPlugin, textOf } from '
 import { attach, type Event, events, held, outcomes, resolveAwakeable, send, serve, skip, until } from './restate.ts';
 
 const FAILS = 'the scripted model rejects this request (400 Bad Request)';
+const bySku = z.object({ sku: z.string() });
+const baseOptions: OpenCodeOptions = {
+  config: { default_agent: 'build' },
+  model: MODEL,
+  agent: 'build',
+  fetch: scriptedFetch,
+};
 
 const spanStock = restate.sessionObject({
   name: 'OpenCodeSpanStock',
@@ -28,70 +35,49 @@ const spanHeld = restate.object({
   },
 });
 
-const bySku = z.object({ sku: z.string() });
-
 function toolsOf(ctx: restate.SessionContext): Plugin.Plugin {
   return {
     id: 'e2e.spans.tools',
     async setup(plugin) {
       const reg = await plugin.tool.transform((editor) => {
         for (const { id } of editor.list()) editor.remove(id);
-        editor.add({
-          name: 'lookup',
-          description: 'Looks up stock.',
-          input: bySku,
-          options: { codemode: false },
-          execute: async ({ sku }) => {
-            await sleep(250);
-            const count = await ctx
-              .rpc(spanStock, 'main', { idempotencyKey: `${ctx.request.id}:lookup:${sku}` })
-              .count(sku);
-            return { content: count };
-          },
+        const add = (
+          name: string,
+          description: string,
+          execute: (args: { sku: string }) => Promise<{ content: string }>,
+        ) => editor.add({ name, description, input: bySku, options: { codemode: false }, execute });
+        add('lookup', 'Looks up stock.', async ({ sku }) => {
+          await sleep(250);
+          return {
+            content: await ctx.rpc(spanStock, 'main', { idempotencyKey: `${ctx.request.id}:lookup:${sku}` }).count(sku),
+          };
         });
-        editor.add({
-          name: 'note',
-          description: 'Notes a product.',
-          input: bySku,
-          options: { codemode: false },
-          execute: async ({ sku }) => {
-            await sleep(250);
-            await ctx.db.execute('INSERT INTO notes (sku) VALUES (?)', [sku]);
-            return { content: `noted ${sku}` };
-          },
+        add('note', 'Notes a product.', async ({ sku }) => {
+          await sleep(250);
+          await ctx.db.execute('INSERT INTO notes (sku) VALUES (?)', [sku]);
+          return { content: `noted ${sku}` };
         });
-        editor.add({
-          name: 'broken',
-          description: 'Always fails.',
-          input: bySku,
-          options: { codemode: false },
-          execute: async () => {
-            throw new Error('the tool broke');
-          },
+        add('broken', 'Always fails.', async () => {
+          throw new Error('the tool broke');
         });
-        editor.add({
-          name: 'wait',
-          description: 'Waits for an awakeable in ctx.suspendable.',
-          input: bySku,
-          options: { codemode: false },
-          execute: async ({ sku }) => {
-            const answer = await ctx.suspendable(() =>
-              ctx.rpc<string>({
-                service: 'OpenCodeSpanHeld',
-                key: ctx.key,
-                handler: 'wait',
-                input: null,
-                idempotencyKey: `${ctx.request.id}:wait:${sku}`,
-              }),
-            );
-            return { content: answer };
-          },
-        });
+        add('wait', 'Waits for an awakeable in ctx.suspendable.', async ({ sku }) => ({
+          content: await ctx.suspendable(() =>
+            ctx.rpc<string>({
+              service: 'OpenCodeSpanHeld',
+              key: ctx.key,
+              handler: 'wait',
+              input: null,
+              idempotencyKey: `${ctx.request.id}:wait:${sku}`,
+            }),
+          ),
+        }));
       });
       return () => reg.dispose();
     },
   };
 }
+
+const toolCall = (name: string) => ({ call: { id: `call_${randomUUID()}`, name, input: { sku: 'A7' } } });
 
 const openCodeSpans = restate.sessionObject({
   name: 'OpenCodeSpans',
@@ -101,9 +87,7 @@ const openCodeSpans = restate.sessionObject({
       script.response = 'streams';
       script.lead = undefined;
       script.reply = ({ prompt }) => {
-        const firstUser = prompt.find((m) => m.role === 'user');
-        const mode = firstUser ? textOf(firstUser) : '';
-        const last = prompt.at(-1)!;
+        const mode = textOf(prompt.find((m) => m.role === 'user') ?? prompt.at(-1)!);
         const toolResults = prompt.filter((m) => m.role === 'tool').length;
         if (mode === 'fail') {
           throw new APICallError({
@@ -114,33 +98,15 @@ const openCodeSpans = restate.sessionObject({
             isRetryable: false,
           });
         }
-        if (CONTINUE.test(textOf(last))) {
-          return { call: { id: `call_${randomUUID()}`, name: 'wait', input: { sku: 'A7' } } };
-        }
-        if (mode === 'sequence' && toolResults === 0) {
-          return { call: { id: `call_${randomUUID()}`, name: 'lookup', input: { sku: 'A7' } } };
-        }
-        if (mode === 'sequence' && toolResults === 1) {
-          return { call: { id: `call_${randomUUID()}`, name: 'note', input: { sku: 'A7' } } };
-        }
-        if ((mode === 'broken' || mode === 'wait') && toolResults === 0) {
-          return { call: { id: `call_${randomUUID()}`, name: mode, input: { sku: 'A7' } } };
-        }
+        if (CONTINUE.test(textOf(prompt.at(-1)!))) return toolCall('wait');
+        if (mode === 'sequence' && toolResults === 0) return toolCall('lookup');
+        if (mode === 'sequence' && toolResults === 1) return toolCall('note');
+        if ((mode === 'broken' || mode === 'wait') && toolResults === 0) return toolCall(mode);
         return { text: `answered after ${toolResults} tool results` };
       };
-      const options: OpenCodeOptions = {
-        config: { default_agent: 'build' },
-        model: MODEL,
-        agent: 'build',
-        fetch: scriptedFetch,
-        plugins: [scriptedPlugin, toolsOf(ctx)],
-      };
-      return ask(ctx, options, message);
+      return ask(ctx, { ...baseOptions, plugins: [scriptedPlugin, toolsOf(ctx)] }, message);
     },
-    history: async (ctx: restate.SessionContext) =>
-      (
-        await messages(ctx, { config: { default_agent: 'build' }, model: MODEL, agent: 'build', fetch: scriptedFetch })
-      ).map((m) => m.type),
+    history: async (ctx: restate.SessionContext) => (await messages(ctx, baseOptions)).map((m) => m.type),
   },
 });
 
@@ -153,21 +119,18 @@ interface Shown {
 }
 
 async function spansOf(id: string): Promise<{ shown: Shown[]; nested: [string, string][]; late: string[] }> {
-  const record: Event[] = await events(id);
   const byId = new Map<string, Shown>();
   const ended = new Set<string>();
   const nested: [string, string][] = [];
   const late: string[] = [];
   let attempt = 0;
+  const record: Event[] = await events(id);
   for (const event of record) {
     if (event.ty === 'AttemptStarted') attempt++;
     const parent = event.parent_span_id as number | undefined;
-    if (parent !== undefined && parent !== 0 && ended.has(`${attempt}/${parent}`)) {
-      late.push(JSON.stringify(event));
-    }
-    if (event.ty === 'ActionRecorded' && parent !== undefined && parent !== 0) {
+    if (parent && ended.has(`${attempt}/${parent}`)) late.push(JSON.stringify(event));
+    if (event.ty === 'ActionRecorded' && parent)
       nested.push([String(event.name), byId.get(`${attempt}/${parent}`)?.name ?? '?']);
-    }
     if (event.ty === 'SpanStarted') {
       byId.set(`${attempt}/${event.span_id as number}`, {
         name: String(event.name),
@@ -180,7 +143,7 @@ async function spansOf(id: string): Promise<{ shown: Shown[]; nested: [string, s
       const key = `${attempt}/${event.span_id as number}`;
       ended.add(key);
       const span = byId.get(key);
-      if (span !== undefined) {
+      if (span) {
         const result = event.result as { variant?: string; message?: string } | undefined;
         span.ended = result?.variant === 'failure' ? 'failed' : 'ok';
         if (result?.variant === 'failure') span.failure = result.message;
@@ -239,7 +202,6 @@ describe.skipIf(skip)("the spans of an OpenCode turn in Restate's record, agains
 
   it('[T-47][U-9][U-10] a tool awaiting ctx.suspendable lets Restate suspend the turn; attempt 1 leaves spans open and attempt 2 resumes with a restart notice', async () => {
     const id = await send('OpenCodeSpans/wait/chat', 'wait');
-    // Wait until Restate actually suspends the invocation (past the 3 s inactivity timeout).
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
     await until('the awakeable of OpenCodeSpanHeld/wait', () => held.has('OpenCodeSpanHeld/wait'));
     await resolveAwakeable(held.get('OpenCodeSpanHeld/wait')!, 'answered');
@@ -255,9 +217,9 @@ describe.skipIf(skip)("the spans of an OpenCode turn in Restate's record, agains
     ]);
     expect(nested).toEqual([]);
     expect(late).toEqual([]);
-    const histId = await send('OpenCodeSpans/wait/history', null);
-    const hist = await attach(histId);
-    expect(hist.status).toBe(200);
-    expect(hist.body as string[]).toContain('synthetic');
-  }, 60_000);
+    expect(await attach(await send('OpenCodeSpans/wait/history', null))).toMatchObject({
+      status: 200,
+      body: expect.arrayContaining(['synthetic']),
+    });
+  }, 30_000);
 });

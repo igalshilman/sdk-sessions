@@ -31,8 +31,6 @@ export function textOf(message: LanguageModelV3Message): string {
     .join('');
 }
 
-const none = undefined;
-
 function toStreamParts({ text, call }: Reply): LanguageModelV3StreamPart[] {
   const parts: LanguageModelV3StreamPart[] = [{ type: 'stream-start', warnings: [] }];
   if (text !== undefined) {
@@ -50,8 +48,8 @@ function toStreamParts({ text, call }: Reply): LanguageModelV3StreamPart[] {
     type: 'finish',
     finishReason: { unified: reason, raw: reason },
     usage: {
-      inputTokens: { total: 0, noCache: none, cacheRead: none, cacheWrite: none },
-      outputTokens: { total: 0, text: none, reasoning: none },
+      inputTokens: { total: 0, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
+      outputTokens: { total: 0, text: undefined, reasoning: undefined },
     },
   });
   return parts;
@@ -103,9 +101,9 @@ async function waiting(
     const parts = (await response.json()) as LanguageModelV3StreamPart[];
     return {
       stream: new ReadableStream({
-        start(controller) {
-          for (const part of parts) controller.enqueue(part);
-          controller.close();
+        start(c) {
+          for (const part of parts) c.enqueue(part);
+          c.close();
         },
       }),
     };
@@ -159,21 +157,20 @@ function modelWith(fetch: typeof globalThis.fetch | undefined): LanguageModelV3 
       const request = { prompt: options.prompt, tools: (options.tools ?? []).map((tool) => tool.name) };
       script.onRequest?.(request);
       const title = request.tools.length === 0;
-      if (!title) {
+      if (title) script.titles.push(request);
+      else {
         script.requests.push(request);
         script.signals.push(options.abortSignal);
-      } else {
-        script.titles.push(request);
       }
-      if (!title && script.response === 'waits') return waiting(request, options, fetch);
-      return streaming(request, options, title);
+      return !title && script.response === 'waits'
+        ? waiting(request, options, fetch)
+        : streaming(request, options, title);
     },
   };
 }
 
 const providerID = Provider.ID.make('scripted');
 const CARRIER = `aisdk:${new URL('./opencode-carrier.js', import.meta.url).href}`;
-
 export const MODEL = { providerID: 'scripted', id: 'scripted' };
 
 export const scriptedPlugin: Plugin.Plugin = {
@@ -232,12 +229,8 @@ export function teller({ prompt }: ModelRequest): Reply {
         .findLast((c) => c.type === 'tool-call' && c.toolCallId === part.toolCallId);
       if (call?.type !== 'tool-call') throw new Error(`no tool call ${part.toolCallId}`);
       const input = { ...(call.input as Record<string, unknown>) };
-      if (call.toolName !== 'transfer' || 'amount' in input) {
-        return { call: { id, name: call.toolName, input } };
-      }
-    } else if (result) {
-      return { text: `Done: ${textOf(result)}` };
-    }
+      if (call.toolName !== 'transfer' || 'amount' in input) return { call: { id, name: call.toolName, input } };
+    } else if (result) return { text: `Done: ${textOf(result)}` };
     text = textOf(prompt[at]!);
   }
   const move = /move (\d+) from (\d+) to (\d+)/i.exec(text);

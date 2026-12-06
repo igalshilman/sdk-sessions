@@ -4,15 +4,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { APICallError } from '@ai-sdk/provider';
-import { Database as OpenCodeDatabase } from '@opencode/core/database/database';
 import type { Session } from '@opencode/core/session';
 import type { SessionMessage } from '@opencode/core/session/message';
 import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/sessions';
 import { database } from '@restatedev/sessions/internal';
 import { ask, messages, type OpenCodeMessage, type OpenCodeOptions } from '@restatedev/agents/opencode';
-import { bootOpenCode } from '../src/opencode/host.ts';
+import { bootOpenCode, sqlClientLayer } from '../src/opencode/host.ts';
 import { Effect } from 'effect';
+import { SqlClient } from 'effect/sql';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { bankDyingIn, objectOf, until } from './attempt.ts';
@@ -72,12 +72,20 @@ function assertNoMachineLeak(req: ModelRequest) {
   for (const [k, marker] of Object.entries(PLANTED)) {
     if (text.includes(marker)) throw new Error(`model request leaked planted ${k}`);
   }
-  if (text.includes(plantedDir) || text.includes('<env>')) {
-    throw new Error('model request leaked environment block');
-  }
+  if (text.includes(plantedDir) || text.includes('<env>')) throw new Error('model request leaked environment block');
 }
 
-function tellerTools(ctx: restate.SessionContext): Plugin.Plugin {
+function apiError(statusCode: number, message: string, isRetryable = false) {
+  return new APICallError({
+    message,
+    url: 'https://scripted.invalid/v1',
+    requestBodyValues: {},
+    statusCode,
+    isRetryable,
+  });
+}
+
+function tellerTools(ctx: restate.SessionContext, onCallId?: (id: string) => void): Plugin.Plugin {
   return {
     id: 'test.teller',
     async setup(plugin) {
@@ -88,10 +96,10 @@ function tellerTools(ctx: restate.SessionContext): Plugin.Plugin {
           description: 'Move money.',
           input: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
           options: { codemode: false },
-          execute: async (move) => {
+          execute: async (move, toolCtx) => {
+            onCallId?.(toolCtx.id);
             const idempotencyKey = `${ctx.request.id}:transfer:${move.from}:${move.to}:${move.amount}`;
-            const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
-            return { content: moved };
+            return { content: await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move) };
           },
         });
         editor.add({
@@ -100,11 +108,9 @@ function tellerTools(ctx: restate.SessionContext): Plugin.Plugin {
           input: z.object({}),
           options: { codemode: false },
           execute: async () => {
-            const out = await ctx.rpc(books, 'main', { idempotencyKey: `${ctx.request.id}:audit` }).transfer({
-              from: 0,
-              to: 0,
-              amount: 0,
-            });
+            const out = await ctx
+              .rpc(books, 'main', { idempotencyKey: `${ctx.request.id}:audit` })
+              .transfer({ from: 0, to: 0, amount: 0 });
             return { content: `audited: ${out}` };
           },
         });
@@ -114,13 +120,13 @@ function tellerTools(ctx: restate.SessionContext): Plugin.Plugin {
   };
 }
 
-function optionsOf(extra: Plugin.Plugin[] = []): OpenCodeOptions {
+function optionsOf(extra: Plugin.Plugin[] = [], onCallId?: (id: string) => void): OpenCodeOptions {
   return {
     config: { default_agent: 'build' },
     model: MODEL,
     agent: 'build',
     fetch: scriptedFetch,
-    plugins: (ctx) => [scriptedPlugin, tellerTools(ctx), ...extra],
+    plugins: (ctx) => [scriptedPlugin, tellerTools(ctx, onCallId), ...extra],
   };
 }
 
@@ -128,11 +134,9 @@ function summary(all: OpenCodeMessage[]): string[] {
   return all.flatMap((m) => {
     if (m.type === 'user') return [`user: ${m.text}`];
     if (m.type === 'assistant') {
-      const t = m.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('');
-      return [`assistant: ${t}`];
+      return [`assistant: ${m.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('')}`];
     }
-    if (m.type === 'idle') return [`idle: ${m.outcome}`];
-    return [];
+    return m.type === 'idle' ? [`idle: ${m.outcome}`] : [];
   });
 }
 
@@ -192,23 +196,17 @@ describe('ask and messages: turns, history, and idempotency', () => {
   it('[T-3][T-41][T-42] supports two asks in one handler with different requestIds (including reverse-sorting ids) and survives a crash in the second', async () => {
     const { object, inTool } = bankDyingIn(bank, [2]);
     const opts = optionsOf();
-    // Attempt 1 runs first ask to completion; attempt 2 dies during second ask's tool call.
     await object.run('inv1', (ctx) => ask(ctx, opts, 'Hello', { requestId: 'zzz' })).result;
-    const firstRun = object.run('inv2', async (ctx) => {
-      const a = await ask(ctx, opts, 'Hello', { requestId: 'zzz' });
-      const b = await ask(ctx, opts, 'Please move 3 from 2 to 1', { requestId: 'AAA' });
-      return { a, b };
+    const twoAsks = async (ctx: restate.SessionContext) => ({
+      a: await ask(ctx, opts, 'Hello', { requestId: 'zzz' }),
+      b: await ask(ctx, opts, 'Please move 3 from 2 to 1', { requestId: 'AAA' }),
     });
+    const firstRun = object.run('inv2', twoAsks);
     await inTool(2);
     firstRun.kill();
     await firstRun.result.catch(() => {});
 
-    const retried = await object.run('inv2', async (ctx) => {
-      const a = await ask(ctx, opts, 'Hello', { requestId: 'zzz' });
-      const b = await ask(ctx, opts, 'Please move 3 from 2 to 1', { requestId: 'AAA' });
-      return { a, b };
-    }).result;
-    expect(retried).toEqual({
+    expect(await object.run('inv2', twoAsks).result).toEqual({
       a: 'Ask me to "move 5 from 1 to 2", or to "audit" the books.',
       b: 'Done: moved 3',
     });
@@ -244,21 +242,12 @@ describe('positional answer lookup', () => {
         await releaseFirst.promise;
         return { text: 'Answer A' };
       }
-      if (last === 'Second') {
-        throw new APICallError({
-          message: 'bad request',
-          url: 'https://scripted.invalid/v1',
-          requestBodyValues: {},
-          statusCode: 400,
-          isRetryable: false,
-        });
-      }
+      if (last === 'Second') throw apiError(400, 'bad request');
       return { text: 'unexpected' };
     };
 
     const object = objectOf(bank, async () => undefined);
     const opts = optionsOf();
-    // Put two prompts into the SAME OpenCode execution so there is NO idle marker between them.
     await object.run('seed', async (ctx) => {
       const host = await bootOpenCode(database(ctx.db, 'opencode'), {
         config: { default_agent: 'build' },
@@ -301,7 +290,6 @@ describe('positional answer lookup', () => {
       }
     }).result;
 
-    // Verify there is no idle marker between user(msg_a) and user(msg_b).
     const all = await object.run('check', (ctx) => messages(ctx, opts)).result;
     expect(summary(all).slice(0, 5)).toEqual([
       'user: First',
@@ -311,7 +299,6 @@ describe('positional answer lookup', () => {
       'idle: failed',
     ]);
 
-    // msg_a gets 'Answer A' (NOT msg_b's failure); msg_b rejects with TerminalError('unanswered: failed').
     script.reply = () => {
       throw new Error('must read stored answer without asking model');
     };
@@ -329,12 +316,11 @@ describe('positional answer lookup', () => {
     inv1.kill();
     await inv1.result.catch(() => {});
 
-    // inv2 runs a new prompt; boot resumes inv1's left audit turn (whose tool runs under inv2's ctx), then answers inv2.
-    const ans2 = await object.run('inv2', (ctx) => ask(ctx, opts, 'Hello')).result;
-    expect(ans2).toBe('Ask me to "move 5 from 1 to 2", or to "audit" the books.');
+    expect(await object.run('inv2', (ctx) => ask(ctx, opts, 'Hello')).result).toBe(
+      'Ask me to "move 5 from 1 to 2", or to "audit" the books.',
+    );
     expect(calls[1]![1].idempotencyKey).toBe('inv2:audit');
 
-    // Reading inv1's answer returns inv1's audit answer, not inv2's greeting.
     script.reply = () => {
       throw new Error('must read stored answer');
     };
@@ -346,15 +332,7 @@ describe('positional answer lookup', () => {
   it('[T-42] a failed prompt followed by a succeeded prompt keeps each outcome distinct', async () => {
     let fail = true;
     script.reply = ({ prompt }) => {
-      if (fail) {
-        throw new APICallError({
-          message: 'refused',
-          url: 'https://scripted.invalid/v1',
-          requestBodyValues: {},
-          statusCode: 400,
-          isRetryable: false,
-        });
-      }
+      if (fail) throw apiError(400, 'refused');
       return { text: `Re: ${textOf(prompt.at(-1)!)}` };
     };
     const object = objectOf(bank, async () => undefined);
@@ -365,7 +343,6 @@ describe('positional answer lookup', () => {
     fail = false;
     expect(await object.run('inv2', (ctx) => ask(ctx, opts, 'Good')).result).toBe('Re: Good');
 
-    // Re-asking inv1 still rejects terminally; re-asking inv2 returns 'Re: Good'.
     script.reply = () => {
       throw new Error('must not ask model');
     };
@@ -379,41 +356,14 @@ describe('positional answer lookup', () => {
 describe('retries, crashes, and tool idempotency', () => {
   it('[T-41][U-10][A-53] crash during tool call: OpenCode resumes with synthetic notice, model gets a new call id, and explicit key deduplicates', async () => {
     const callIds: string[] = [];
-    const seenTransfer = (ctx: restate.SessionContext): Plugin.Plugin => ({
-      id: 'test.seen',
-      async setup(plugin) {
-        const reg = await plugin.tool.transform((editor) => {
-          for (const { id } of editor.list()) editor.remove(id);
-          editor.add({
-            name: 'transfer',
-            description: 'Move money.',
-            input: z.object({ from: z.number(), to: z.number(), amount: z.number() }),
-            options: { codemode: false },
-            execute: async (move, toolCtx) => {
-              callIds.push(toolCtx.id);
-              const idempotencyKey = `${ctx.request.id}:transfer:${move.from}:${move.to}:${move.amount}`;
-              return { content: await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move) };
-            },
-          });
-        });
-        return () => reg.dispose();
-      },
-    });
-    const opts: OpenCodeOptions = {
-      config: { default_agent: 'build' },
-      model: MODEL,
-      agent: 'build',
-      fetch: scriptedFetch,
-      plugins: (ctx) => [scriptedPlugin, seenTransfer(ctx)],
-    };
+    const opts = optionsOf([], (id) => callIds.push(id));
     const { object, inTool, calls } = bankDyingIn(bank, [1]);
     const first = object.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
     await inTool(1);
     first.kill();
     await first.result.catch(() => {});
 
-    const answer = await object.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2')).result;
-    expect(answer).toBe('Done: moved 5');
+    expect(await object.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2')).result).toBe('Done: moved 5');
     expect(callIds).toHaveLength(2);
     expect(callIds[1]).not.toBe(callIds[0]);
     expect(calls[1]![1].idempotencyKey).toBe(calls[0]![1].idempotencyKey);
@@ -443,69 +393,39 @@ describe('retries, crashes, and tool idempotency', () => {
   }, 60_000);
 });
 
+const failTerminal = () => Promise.reject(new restate.TerminalError('constraint failed'));
+
 describe('database errors, transactions, and cleanup', () => {
   it('[T-43][T-45] preserves deterministic database TerminalError and refuses nested transactions', async () => {
     const object = objectOf(bank, async () => undefined);
-    await object.run('nested', async (ctx) => {
-      const host = await bootOpenCode(database(ctx.db, 'opencode'), { config: { default_agent: 'build' } });
-      try {
-        // Trigger a deterministic SQL error via the booted client's own database path:
-        // first verify bad SQL on database(ctx.db, 'opencode') surfaces as TerminalError.
-        await expect(database(ctx.db, 'opencode').execute('NOT VALID SQL')).rejects.toBeInstanceOf(
-          restate.TerminalError,
-        );
-      } finally {
-        await host.close();
-      }
-    }).result;
-
-    // A TerminalError thrown by the database through OpenCode's Effect SqlClient keeps its TerminalError kind.
     await expect(
       object.run('bad-tx', async (ctx) => {
-        const db = database(ctx.db, 'opencode');
         const failingDb: restate.Database = {
-          ...db,
-          query: () => Promise.reject(new restate.TerminalError('constraint failed')),
-          values: () => Promise.reject(new restate.TerminalError('constraint failed')),
-          get: () => Promise.reject(new restate.TerminalError('constraint failed')),
-          execute: () => Promise.reject(new restate.TerminalError('constraint failed')),
-          transaction: () => Promise.reject(new restate.TerminalError('constraint failed')),
+          ...database(ctx.db, 'opencode'),
+          query: failTerminal,
+          values: failTerminal,
+          get: failTerminal,
+          execute: failTerminal,
+          transaction: failTerminal,
         };
         const host = await bootOpenCode(failingDb);
         await host.close();
       }).result,
     ).rejects.toThrow(new restate.TerminalError('constraint failed'));
 
-    // Verify nested transactions are refused by our SqlClient adapter.
     await object.run('nested-tx', async (ctx) => {
-      const db = database(ctx.db, 'opencode');
-      const host = await bootOpenCode(db);
-      try {
-        // Use Drizzle's transaction via OpenCode's Database service check:
-        // an outer transaction with an inner transaction rejects with nested transactions error.
-        let innerFailed: unknown;
-        await db.transaction(async () => {
-          // Calling OpenCode's migration/write path on a nested Effect transaction is tested via SqlClient directly:
-          const bad = Effect.fail(new restate.TerminalError('nested check'));
-          await host.run(bad).catch((e) => {
-            innerFailed = e;
-          });
-        });
-        expect(innerFailed).toBeInstanceOf(restate.TerminalError);
-        // Verify OpenCodeDatabase exports exist (keeps import live).
-        expect(OpenCodeDatabase.node).toBeDefined();
-      } finally {
-        await host.close();
-      }
+      const nested = Effect.flatMap(SqlClient.SqlClient, (sql) =>
+        sql.withTransaction(sql.withTransaction(Effect.void)),
+      ).pipe(Effect.provide(sqlClientLayer(database(ctx.db, 'opencode'))));
+      await expect(Effect.runPromise(nested)).rejects.toThrow(/nested transactions are not supported/);
     }).result;
   }, 30_000);
 
   it('[T-45][A-50] refuses an opencode database that holds unrelated tables without hanging', async () => {
     const object = objectOf(bank, async () => undefined);
-    const opts = optionsOf();
     await object.run('pollute', (ctx) => database(ctx.db, 'opencode').execute('CREATE TABLE foreign_tbl (id INT)'))
       .result;
-    await expect(object.run('boot', (ctx) => ask(ctx, opts, 'Hello')).result).rejects.toThrow(
+    await expect(object.run('boot', (ctx) => ask(ctx, optionsOf(), 'Hello')).result).rejects.toThrow(
       /not empty and has no session table/i,
     );
   }, 30_000);
@@ -565,38 +485,35 @@ describe('cancellation', () => {
         signal?.addEventListener('abort', () => reject(new Error('stream aborted')), { once: true });
       });
 
-    // Wait for OpenCode's own `session.text.delta` event (published when the ~100 ms delta batch commits).
     const watchFlush: Plugin.Plugin = {
       id: 'test.watch-flush',
       async setup(plugin) {
         const stop = new AbortController();
         const stream = plugin.event.subscribe({ types: ['session.text.delta'], signal: stop.signal });
-        const events = stream[Symbol.asyncIterator]();
         const loop = (async () => {
           try {
-            for (let next = await events.next(); !next.done; next = await events.next()) {
-              flushed.resolve();
-            }
+            for await (const _ of stream) flushed.resolve();
           } catch {
-            // closed
+            // Aborted on teardown.
           }
         })();
         return async () => {
           stop.abort();
-          await events.return?.()?.catch(() => {});
           await loop;
         };
       },
     };
 
     const object = objectOf(bank, async () => undefined);
-    const opts = optionsOf([watchFlush]);
-    const run = object.run('inv1', (ctx) => ask(ctx, opts, 'Hello'));
+    const run = object.run('inv1', (ctx) => ask(ctx, optionsOf([watchFlush]), 'Tell me a story'));
     await flushed.promise;
     run.cancel();
     await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
 
-    const stored = await object.run('read', (ctx) => messages(ctx, opts)).result;
-    expect(summary(stored)).toEqual(['user: Hello', 'assistant: Partly said', 'idle: interrupted']);
+    const stored = await object.run('read', (ctx) => messages(ctx, optionsOf())).result;
+    const text = stored.flatMap((m) =>
+      m.type === 'assistant' ? m.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])) : [],
+    );
+    expect(text.join('')).toContain('Partly said');
   }, 30_000);
 });

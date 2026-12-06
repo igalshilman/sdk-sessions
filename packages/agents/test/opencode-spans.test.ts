@@ -18,7 +18,6 @@ const books = restate.sessionObject({
   name: 'books',
   handlers: { transfer: async (_ctx, t: { from: number; to: number; amount: number }) => `moved ${t.amount}` },
 });
-
 const MODEL_SPAN = 'model scripted/scripted';
 
 function transferPlugin(ctx: restate.SessionContext, innerSpan = false): Plugin.Plugin {
@@ -39,8 +38,7 @@ function transferPlugin(ctx: restate.SessionContext, innerSpan = false): Plugin.
                   idempotencyKey: `${ctx.request.id}:transfer:${move.from}:${move.to}:${move.amount}`,
                 })
                 .transfer(move);
-            const moved = innerSpan ? await ctx.span('inner', call) : await call();
-            return { content: moved };
+            return { content: innerSpan ? await ctx.span('inner', call) : await call() };
           },
         });
       });
@@ -84,7 +82,6 @@ async function runObservedTurn(withSpans: boolean) {
       });
       try {
         const sid = 'ses_main' as Session.ID;
-        const mid = 'msg_inv1' as SessionMessage.ID;
         await host.run(
           host.session.create({
             id: sid,
@@ -96,16 +93,17 @@ async function runObservedTurn(withSpans: boolean) {
         await host.run(
           host.session.prompt({
             sessionID: sid,
-            id: mid,
+            id: 'msg_inv1' as SessionMessage.ID,
             text: 'Please move 5 from 1 to 2',
             delivery: 'queue',
             resume: true,
           }),
         );
         await host.run(host.session.wait(sid));
-        const all = await host.run(host.session.messages({ sessionID: sid, order: 'asc' }));
-        const reply = all.findLast((m) => m.type === 'assistant');
-        return reply && reply.type === 'assistant'
+        const reply = (await host.run(host.session.messages({ sessionID: sid, order: 'asc' }))).findLast(
+          (m) => m.type === 'assistant',
+        );
+        return reply?.type === 'assistant'
           ? reply.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('')
           : '';
       } finally {
@@ -160,8 +158,7 @@ describe('OpenCode spans in a turn', () => {
     const longDetail = `rate limit ${'x'.repeat(1_200)}`;
     let tries = 0;
     script.reply = () => {
-      tries++;
-      if (tries === 1) {
+      if (++tries === 1) {
         throw new APICallError({
           message: longDetail,
           url: 'https://scripted.invalid/v1',
@@ -185,10 +182,7 @@ describe('OpenCode spans in a turn', () => {
     const spans: Span[] = [];
     const answer = await object.run('inv1', (ctx) => ask(ctx, optionsOf(ctx, [fastRetry]), 'Hello'), { spans }).result;
     expect(answer).toBe('Recovered');
-    expect(spans).toHaveLength(2);
-    expect(spans[0]!.name).toBe(MODEL_SPAN);
-    expect(spans[0]!.failure).toBe(`${longDetail.slice(0, 1000)}…`);
-    expect(spans[1]).toEqual({ name: MODEL_SPAN });
+    expect(spans).toEqual([{ name: MODEL_SPAN, failure: `${longDetail.slice(0, 1000)}…` }, { name: MODEL_SPAN }]);
   }, 30_000);
 
   it.each(['streams', 'waits'] as const)(
@@ -283,83 +277,69 @@ describe('OpenCode spans in a turn', () => {
   }, 30_000);
 });
 
-function fakePluginHost(opts: { throwOnHook?: number } = {}) {
+function fakePluginHost(throwOnHook?: number) {
   let modelHook:
     | ((made: { kind: string; sessionID: string; model: { providerID: string; id: string } }) => void)
     | undefined;
-  let beforeHook: ((call: { id: string; tool: string }) => void) | undefined;
-  let afterHook: ((call: { id: string; status: string; error?: { message: string } }) => void) | undefined;
   const disposed: string[] = [];
+  const queue: unknown[] = [];
   let subscribed = false;
   let returned = false;
-  const queue: unknown[] = [];
   let waiter: ((res: IteratorResult<unknown>) => void) | undefined;
+  let hookIndex = 0;
 
-  const push = (ev: unknown) => {
-    if (waiter) {
+  const reg = (name: string) =>
+    ++hookIndex === throwOnHook
+      ? Promise.reject(new Error(`hook ${name} failed`))
+      : Promise.resolve({ dispose: async () => void disposed.push(name) });
+
+  async function* events() {
+    subscribed = true;
+    try {
+      for (;;) {
+        if (queue.length > 0) yield queue.shift();
+        else {
+          const next = await new Promise<IteratorResult<unknown>>((resolve) => {
+            waiter = resolve;
+          });
+          if (next.done) return;
+          yield next.value;
+        }
+      }
+    } finally {
+      returned = true;
+    }
+  }
+
+  return {
+    host: {
+      session: {
+        hook: (_name: string, cb: NonNullable<typeof modelHook>) => {
+          modelHook = cb;
+          return reg('model.request');
+        },
+      },
+      tool: { hook: (name: string) => reg(name) },
+      event: {
+        subscribe: ({ signal }: { signal?: AbortSignal } = {}) => {
+          signal?.addEventListener('abort', () => {
+            returned = true;
+            waiter?.({ value: undefined, done: true });
+          });
+          return events();
+        },
+      },
+    },
+    emitModel: (sessionID: string, model = MODEL) => modelHook?.({ kind: 'primary', sessionID, model }),
+    emitEvent: (ev: unknown) => {
+      if (!waiter) {
+        queue.push(ev);
+        return;
+      }
       const w = waiter;
       waiter = undefined;
       w({ value: ev, done: false });
-    } else {
-      queue.push(ev);
-    }
-  };
-
-  let hookIndex = 0;
-  const makeReg = (name: string) => {
-    hookIndex++;
-    if (opts.throwOnHook === hookIndex) return Promise.reject(new Error(`hook ${name} failed`));
-    return Promise.resolve({ dispose: async () => void disposed.push(name) });
-  };
-
-  const host = {
-    session: {
-      hook: (_name: string, cb: NonNullable<typeof modelHook>) => {
-        modelHook = cb;
-        return makeReg('model.request');
-      },
     },
-    tool: {
-      hook: (name: string, cb: unknown) => {
-        if (name === 'execute.before') beforeHook = cb as typeof beforeHook;
-        else afterHook = cb as typeof afterHook;
-        return makeReg(name);
-      },
-    },
-    event: {
-      subscribe: () => {
-        subscribed = true;
-        return {
-          [Symbol.asyncIterator]: () => ({
-            next: () => {
-              if (returned) return Promise.resolve({ value: undefined, done: true });
-              if (queue.length > 0) return Promise.resolve({ value: queue.shift(), done: false });
-              return new Promise<IteratorResult<unknown>>((resolve) => {
-                waiter = resolve;
-              });
-            },
-            return: () => {
-              returned = true;
-              if (waiter) {
-                const w = waiter;
-                waiter = undefined;
-                w({ value: undefined, done: true });
-              }
-              return Promise.resolve({ value: undefined, done: true });
-            },
-          }),
-        };
-      },
-    },
-  };
-
-  return {
-    host,
-    emitModel: (sessionID: string, model = MODEL) => modelHook?.({ kind: 'primary', sessionID, model }),
-    emitBefore: (id: string, tool: string) => beforeHook?.({ id, tool }),
-    emitAfter: (id: string, status: 'ok' | 'error', message = '') =>
-      afterHook?.({ id, status, ...(status === 'error' ? { error: { message } } : {}) }),
-    emitEvent: push,
     state: () => ({ disposed, subscribed, returned }),
   };
 }
@@ -428,17 +408,10 @@ describe('SpanTracker event-ordering edge cases', () => {
 
   it('[T-47] disposes earlier hooks and never subscribes to events if a hook registration throws in setup', async () => {
     const object = objectOf(bank, async () => undefined);
-    const fake = fakePluginHost({ throwOnHook: 3 });
+    const fake = fakePluginHost(3);
     await expect(
-      object.run('inv1', async (ctx) => {
-        const tracker = new SpanTracker(ctx);
-        await tracker.plugin().setup(fake.host as never);
-      }).result,
+      object.run('inv1', async (ctx) => new SpanTracker(ctx).plugin().setup(fake.host as never)).result,
     ).rejects.toThrow('hook execute.after failed');
-    expect(fake.state()).toEqual({
-      disposed: ['model.request', 'execute.before'],
-      subscribed: false,
-      returned: false,
-    });
+    expect(fake.state()).toEqual({ disposed: ['model.request', 'execute.before'], subscribed: false, returned: false });
   });
 });

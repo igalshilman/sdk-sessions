@@ -43,7 +43,7 @@ function tools(
   return {
     id: 'slow.tools',
     async setup(plugin) {
-      const transform = await plugin.tool.transform((editor) => {
+      const reg = await plugin.tool.transform((editor) => {
         for (const { id } of editor.list()) editor.remove(id);
         editor.add({
           name: 'nap',
@@ -53,29 +53,31 @@ function tools(
           execute: async (input, toolCtx) => {
             // Reading `toolCtx.signal` opts into OpenCode's cooperative stop (5 s grace window).
             const signal = readsSignal ? toolCtx.signal : undefined;
+            const call = () =>
+              ctx
+                .rpc(slowOpenCodeTool, ctx.key, { idempotencyKey: `${ctx.request.id}:nap:${input.for}` })
+                .nap(toolSeconds);
             return {
               content:
                 workSeconds !== undefined
                   ? await work(workSeconds, heeds ? signal : undefined, ctx.key)
-                  : await napping(
-                      ctx,
-                      () =>
-                        ctx
-                          .rpc(slowOpenCodeTool, ctx.key, { idempotencyKey: `${ctx.request.id}:nap:${input.for}` })
-                          .nap(toolSeconds),
-                      how,
-                      signal,
-                    ),
+                  : await napping(ctx, call, how, signal),
             };
           },
         });
       });
-      return () => transform.dispose();
+      return () => reg.dispose();
     },
   };
 }
 
 const INTERRUPTED = /interrupted/i;
+const baseOptions: OpenCodeOptions = {
+  config: { default_agent: 'build' },
+  fetch: scriptedFetch,
+  model: MODEL,
+  agent: 'build',
+};
 
 function resumesCut(prompt: LanguageModelV3Message[]): string | undefined {
   if (!CONTINUE.test(textOf(prompt.at(-1)!))) return undefined;
@@ -84,13 +86,6 @@ function resumesCut(prompt: LanguageModelV3Message[]): string | undefined {
   const user = prompt.findLast((m) => m.role === 'user' && !CONTINUE.test(textOf(m)));
   return user ? textOf(user) : 'a while';
 }
-
-const baseOptions: OpenCodeOptions = {
-  config: { default_agent: 'build' },
-  fetch: scriptedFetch,
-  model: MODEL,
-  agent: 'build',
-};
 
 export async function answer(
   ctx: restate.SessionContext,
@@ -143,8 +138,7 @@ export async function answer(
     const round = toolSeconds ?? workSeconds;
     const resumed = round !== undefined ? resumesCut(prompt) : undefined;
     if (last.role === 'user' && (callsTool(textOf(last), round) || resumed !== undefined)) {
-      const label = resumed ?? textOf(last);
-      return { call: { id: `call_nap_${randomUUID()}`, name: 'nap', input: { for: label } } };
+      return { call: { id: `call_nap_${randomUUID()}`, name: 'nap', input: { for: resumed ?? textOf(last) } } };
     }
     return { text: said };
   };
@@ -154,14 +148,12 @@ export async function answer(
   };
   const reply = await ask(ctx, options, message, { requestId });
   if (holds) await holdAfterAsk(ctx);
-  if (again === undefined) return reply;
-  return ask(ctx, options, again, { requestId: againId });
+  return again === undefined ? reply : ask(ctx, options, again, { requestId: againId });
 }
 
 function textOfMessage(m: OpenCodeMessage): string {
   if (m.type === 'user' || m.type === 'synthetic') return m.text;
-  if (m.type === 'assistant') return m.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('');
-  return '';
+  return m.type === 'assistant' ? m.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('') : '';
 }
 
 export async function chat(ctx: restate.SessionContext, input: string | Turn) {

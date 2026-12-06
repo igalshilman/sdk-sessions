@@ -1,5 +1,5 @@
-import { Config } from '@opencode/core/config';
 import { Bus } from '@opencode/core/bus';
+import { Config } from '@opencode/core/config';
 import { Database as OpenCodeDatabase } from '@opencode/core/database/database';
 import { InstructionDiscovery } from '@opencode/core/instruction-discovery';
 import { InstructionBuiltIns } from '@opencode/core/instructions/builtins';
@@ -21,6 +21,24 @@ import { SqlError, UnknownError } from 'effect/sql/SqlError';
 const ENVIRONMENT_INSTRUCTION = 'core/environment';
 const DETAIL_LIMIT = 1000;
 const ABORTED = 'aborted';
+// NUL paths ensure OpenCode's migration cannot import a local CLI auth.json.
+const NOWHERE = {
+  home: '\0',
+  data: '\0',
+  cache: '\0',
+  config: '\0',
+  state: '\0',
+  tmp: '\0',
+  bin: '\0',
+  log: '\0',
+  repos: '\0',
+};
+const SPAN_EVENTS = [
+  'session.step.started',
+  'session.step.ended',
+  'session.step.failed',
+  'session.retry.scheduled',
+] as const;
 
 const InTransaction = Context.Service<SqlClient.TransactionConnection, SqlClient.TransactionConnection.Service>(
   '@restatedev/agents/OpenCodeTransaction',
@@ -28,37 +46,34 @@ const InTransaction = Context.Service<SqlClient.TransactionConnection, SqlClient
 
 const OpenCodeGlobal = Context.Service<
   Exclude<Layer.Services<typeof OpenCodeDatabase.layerFromClient>, SqlClient.SqlClient>,
-  Record<'home' | 'data' | 'cache' | 'config' | 'state' | 'tmp' | 'bin' | 'log' | 'repos', string>
+  typeof NOWHERE
 >('@opencode/Global');
+
+const SILENT_LOGGER = Layer.merge(
+  Logger.layer([], { mergeWithExisting: false }),
+  Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
 
 function sqlError(operation: string, cause: unknown): SqlError {
   return new SqlError({
-    reason: new UnknownError({
-      cause,
-      message: cause instanceof Error ? cause.message : String(cause),
-      operation,
-    }),
+    reason: new UnknownError({ cause, message: cause instanceof Error ? cause.message : String(cause), operation }),
   });
 }
 
+const runSql = <A>(fn: () => Promise<A>) => Effect.tryPromise({ try: fn, catch: (e) => sqlError('execute', e) });
+
 function makeConnection(target: restate.DatabaseWriter): Connection {
-  const run = (sql: string, params: readonly unknown[] = []) =>
-    Effect.tryPromise({
-      try: () => target.query(sql, params as restate.SqlValue[]),
-      catch: (cause) => sqlError('execute', cause),
-    });
-  const runValues = (sql: string, params: readonly unknown[] = []) =>
-    Effect.tryPromise({
-      try: () => target.values(sql, params as restate.SqlValue[]),
-      catch: (cause) => sqlError('execute', cause),
-    });
-  const execute: Connection['execute'] = (sql, params, transformRows) =>
-    transformRows ? Effect.map(run(sql, params), transformRows) : run(sql, params);
+  const query = (sql: string, params: readonly unknown[] = []) =>
+    runSql(() => target.query(sql, params as restate.SqlValue[]));
+  const values = (sql: string, params: readonly unknown[] = []) =>
+    runSql(() => target.values(sql, params as restate.SqlValue[]));
+  const execute: Connection['execute'] = (sql, params, transform) =>
+    transform ? Effect.map(query(sql, params), transform) : query(sql, params);
   return {
     execute,
-    executeRaw: run,
-    executeValues: runValues,
-    executeValuesUnprepared: runValues,
+    executeRaw: query,
+    executeValues: values,
+    executeValuesUnprepared: values,
     executeUnprepared: execute,
     executeStream: () => {
       throw new Error('executeStream is not supported');
@@ -114,7 +129,7 @@ function runTransaction<A, E, R>(
   });
 }
 
-function sqlClientLayer(db: restate.Database): Layer.Layer<SqlClient.SqlClient> {
+export function sqlClientLayer(db: restate.Database): Layer.Layer<SqlClient.SqlClient> {
   const make = Effect.gen(function* () {
     const client = yield* SqlClient.make({
       acquirer: Effect.succeed(makeConnection(db)),
@@ -132,28 +147,10 @@ function sqlClientLayer(db: restate.Database): Layer.Layer<SqlClient.SqlClient> 
 }
 
 function openCodeDatabaseLayer(db: restate.Database) {
-  // NUL paths ensure OpenCode's migration cannot import a local CLI auth.json.
-  const nowhere = '\0';
-  const dirs = Layer.succeed(
-    OpenCodeGlobal,
-    OpenCodeGlobal.of({
-      home: nowhere,
-      data: nowhere,
-      cache: nowhere,
-      config: nowhere,
-      state: nowhere,
-      tmp: nowhere,
-      bin: nowhere,
-      log: nowhere,
-      repos: nowhere,
-    }),
+  return OpenCodeDatabase.layerFromClient.pipe(
+    Layer.provide(sqlClientLayer(db)),
+    Layer.provide(Layer.succeed(OpenCodeGlobal, OpenCodeGlobal.of(NOWHERE))),
   );
-  return OpenCodeDatabase.layerFromClient.pipe(Layer.provide(sqlClientLayer(db)), Layer.provide(dirs));
-}
-
-function sourceOf(replacement: ReturnType<typeof ServerWorkerd.replacements>[number]): unknown {
-  const key = Object.getOwnPropertySymbols(replacement).find((s) => s.description === 'LayerNode.Replacement');
-  return key && (replacement as unknown as Record<symbol, { source: unknown }>)[key]?.source;
 }
 
 function discoveryOff(config: Record<string, unknown>) {
@@ -188,18 +185,10 @@ export function unwrapTerminal(error: unknown): restate.TerminalError | undefine
     seen.add(at);
     if (at instanceof restate.TerminalError) return at;
     if (typeof at !== 'object') continue;
-    for (const sym of Object.getOwnPropertySymbols(at)) {
-      queue.push((at as Record<symbol, unknown>)[sym]);
-    }
-    const obj = at as {
-      cause?: unknown;
-      reason?: unknown;
-      error?: unknown;
-      defect?: unknown;
-      reasons?: unknown;
-    };
-    if (Array.isArray(obj.reasons)) queue.push(...obj.reasons);
-    queue.push(obj.cause, obj.reason, obj.error, obj.defect);
+    for (const sym of Object.getOwnPropertySymbols(at)) queue.push((at as Record<symbol, unknown>)[sym]);
+    const rec = at as Record<string, unknown>;
+    if (Array.isArray(rec.reasons)) queue.push(...rec.reasons);
+    queue.push(rec.cause, rec.reason, rec.error, rec.defect);
   }
   return undefined;
 }
@@ -218,15 +207,15 @@ export interface BootedHost {
   close: () => Promise<void>;
 }
 
-const silentLogger = Layer.merge(
-  Logger.layer([], { mergeWithExisting: false }),
-  Layer.succeed(References.MinimumLogLevel, 'Info'),
-);
-
 function runEffect<A, E>(effect: Effect.Effect<A, E>, options?: { signal?: AbortSignal }): Promise<A> {
   return Effect.runPromise(effect, options).catch((err: unknown) => {
     throw unwrapTerminal(err) ?? err;
   });
+}
+
+function isDatabaseReplacement(replacement: object): boolean {
+  const key = Object.getOwnPropertySymbols(replacement).find((s) => s.description === 'LayerNode.Replacement');
+  return Boolean(key && (replacement as Record<symbol, { source: unknown }>)[key]?.source === OpenCodeDatabase.node);
 }
 
 /** Boot OpenCode's workerd profile on `db` through `createEmbeddedRoutes` + `ServerFetch.build`. */
@@ -236,11 +225,8 @@ export async function bootOpenCode(
 ): Promise<BootedHost> {
   const alarm = { setAlarm: async () => {}, deleteAlarm: async () => {} };
   const profile = { storage: alarm as never, models: { fetch: false } };
-  const rest = ServerWorkerd.replacements(profile).filter(
-    (r: Parameters<typeof sourceOf>[0]) => sourceOf(r) !== OpenCodeDatabase.node,
-  );
   const requests = new AbortController();
-  const baseFetch = fetch ?? ((input, init) => globalThis.fetch(input, init));
+  const baseFetch = fetch ?? globalThis.fetch;
   const abortable: typeof globalThis.fetch = (input, init) =>
     baseFetch(input, {
       ...init,
@@ -250,7 +236,7 @@ export async function bootOpenCode(
     ServerWorkerd.serverOptions({ ...profile, config: { content: JSON.stringify(config) }, fetch: abortable }),
     [
       OpenCodeDatabase.node.replace(openCodeDatabaseLayer(db)),
-      ...rest,
+      ...ServerWorkerd.replacements(profile).filter((r: object) => !isDatabaseReplacement(r)),
       SessionRestart.node.replace(
         SessionRestart.node.mapLayer(() => SessionRestart.layer({ maxAttempts: Infinity }) as never),
       ),
@@ -269,18 +255,14 @@ export async function bootOpenCode(
   try {
     type HostServices = Context.Context<SdkPlugins.Service | Session.Service | Bus.Service | SessionRestart.Service>;
     const services = await runEffect<HostServices, unknown>(
-      ServerFetch.build(routes.pipe(Layer.provideMerge(silentLogger))).pipe(Scope.provide(scope)),
+      ServerFetch.build(routes.pipe(Layer.provideMerge(SILENT_LOGGER))).pipe(Scope.provide(scope)),
     );
     const sdkPlugins = Context.get(services, SdkPlugins.Service);
-    for (const plugin of plugins) {
-      await runEffect(sdkPlugins.register(fromPromise(plugin)));
-    }
-    const session = Context.get(services, Session.Service);
-    const bus = Context.get(services, Bus.Service);
+    for (const plugin of plugins) await runEffect(sdkPlugins.register(fromPromise(plugin)));
     const restart = Context.get(services, SessionRestart.Service);
     return {
-      session,
-      bus,
+      session: Context.get(services, Session.Service),
+      bus: Context.get(services, Bus.Service),
       sweep: () => runEffect(restart.resumeSuspendedSessions),
       run: runEffect,
       close,
@@ -301,25 +283,13 @@ interface SpanEvent {
   };
 }
 
-const SPAN_EVENT_TYPES = [
-  'session.step.started',
-  'session.step.ended',
-  'session.step.failed',
-  'session.retry.scheduled',
-] as const;
+const modelSpanName = (model?: { readonly providerID?: string; readonly id?: string }) =>
+  model?.id === undefined
+    ? `model ${model?.providerID ?? 'unknown'}`
+    : `model ${model.providerID ?? 'unknown'}/${model.id}`;
 
-function boundText(text: string): string {
-  return text.length > DETAIL_LIMIT ? `${text.slice(0, DETAIL_LIMIT)}…` : text;
-}
-
-function modelSpanName(model: { readonly providerID?: string; readonly id?: string } | undefined): string {
-  const { providerID = 'unknown', id } = model ?? {};
-  return id === undefined ? `model ${providerID}` : `model ${providerID}/${id}`;
-}
-
-function isCancelled(signal: AbortSignal | undefined): boolean {
-  return Boolean(signal?.aborted && signal.reason instanceof restate.CancelledError);
-}
+const isCancelled = (signal?: AbortSignal) =>
+  Boolean(signal?.aborted && signal.reason instanceof restate.CancelledError);
 
 /** Observes OpenCode hooks and events to record `model <provider>/<id>` and `tool <name>` spans. */
 export class SpanTracker {
@@ -344,107 +314,94 @@ export class SpanTracker {
     const settle = this.#open.get(key);
     if (settle === undefined) return;
     this.#open.delete(key);
-    settle(failure === undefined ? undefined : boundText(failure));
+    settle(failure !== undefined && failure.length > DETAIL_LIMIT ? `${failure.slice(0, DETAIL_LIMIT)}…` : failure);
   }
 
-  #finishStep(sessionID: string | undefined, step: string, failure?: string) {
-    if (this.#open.has(`step ${step}`)) this.#finish(`step ${step}`, failure);
-    else if (sessionID !== undefined) this.#finish(`request ${sessionID}`, failure);
-  }
-
-  #tie(sessionID: string, step: string): boolean {
-    const settle = this.#open.get(`request ${sessionID}`);
-    if (settle === undefined) return false;
-    this.#open.delete(`request ${sessionID}`);
-    this.#finish(`step ${step}`, 'not ended');
-    this.#open.set(`step ${step}`, settle);
-    return true;
-  }
-
-  #onEvent(event: SpanEvent) {
-    const { type, data } = event;
+  #onEvent({ type, data }: SpanEvent) {
     const step = data?.assistantMessageID;
     if (step === undefined) return;
     if (type === 'session.step.started') {
-      if (data?.sessionID === undefined || !this.#tie(data.sessionID, step)) {
+      const reqKey = data?.sessionID !== undefined ? `request ${data.sessionID}` : undefined;
+      const settle = reqKey !== undefined ? this.#open.get(reqKey) : undefined;
+      if (reqKey !== undefined && settle !== undefined) {
+        this.#open.delete(reqKey);
+        this.#finish(`step ${step}`, 'not ended');
+        this.#open.set(`step ${step}`, settle);
+      } else {
         this.#start(`step ${step}`, modelSpanName(data?.model));
       }
       return;
     }
-    if (type === 'session.step.ended') {
-      this.#finishStep(data?.sessionID, step);
-      return;
+    const key = this.#open.has(`step ${step}`)
+      ? `step ${step}`
+      : data?.sessionID
+        ? `request ${data.sessionID}`
+        : undefined;
+    if (key === undefined) return;
+    if (type === 'session.step.ended') this.#finish(key);
+    else if (type === 'session.step.failed' || type === 'session.retry.scheduled') {
+      this.#finish(key, isCancelled(this.#signal) ? ABORTED : (data?.error?.message ?? 'failed'));
     }
-    if (type === 'session.step.failed' || type === 'session.retry.scheduled') {
-      const failure = isCancelled(this.#signal) ? ABORTED : (data?.error?.message ?? 'failed');
-      this.#finishStep(data?.sessionID, step, failure);
+  }
+
+  async #setup(opencode: Parameters<Plugin.Plugin['setup']>[0]) {
+    const hooks: { dispose: () => Promise<void> }[] = [];
+    const register = [
+      () =>
+        opencode.session.hook('model.request', (made) => {
+          if (made.kind === 'primary') this.#start(`request ${made.sessionID}`, modelSpanName(made.model));
+        }),
+      () => opencode.tool.hook('execute.before', (call) => this.#start(`call ${call.id}`, `tool ${call.tool}`)),
+      () =>
+        opencode.tool.hook('execute.after', (call) =>
+          this.#finish(
+            `call ${call.id}`,
+            call.status === 'error'
+              ? isCancelled(this.#signal)
+                ? ABORTED
+                : call.error.message || 'failed'
+              : undefined,
+          ),
+        ),
+    ];
+    try {
+      for (const reg of register) hooks.push(await reg());
+    } catch (err) {
+      for (const h of hooks) await h.dispose().catch(() => {});
+      throw err;
+    }
+    const stop = new AbortController();
+    const stream = opencode.event.subscribe({ types: [...SPAN_EVENTS], signal: stop.signal });
+    const events = stream[Symbol.asyncIterator]();
+    const loop = this.#drain(events);
+    return async () => {
+      stop.abort();
+      await events.return?.()?.catch(() => {});
+      await loop;
+      for (const h of hooks) await h.dispose().catch(() => {});
+    };
+  }
+
+  async #drain(events: AsyncIterator<SpanEvent>) {
+    try {
+      for (let next = await events.next(); !next.done; next = await events.next()) this.#onEvent(next.value);
+    } catch {
+      // Host closed or subscription aborted.
     }
   }
 
   plugin(): Plugin.Plugin {
-    return {
-      id: 'restate.spans',
-      setup: async (opencode) => {
-        const hooks: { dispose: () => Promise<void> }[] = [];
-        try {
-          hooks.push(
-            await opencode.session.hook('model.request', (made) => {
-              if (made.kind === 'primary') this.#start(`request ${made.sessionID}`, modelSpanName(made.model));
-            }),
-          );
-          hooks.push(
-            await opencode.tool.hook('execute.before', (call) => this.#start(`call ${call.id}`, `tool ${call.tool}`)),
-          );
-          hooks.push(
-            await opencode.tool.hook('execute.after', (call) => {
-              const failure =
-                call.status === 'error'
-                  ? isCancelled(this.#signal)
-                    ? ABORTED
-                    : call.error.message || 'failed'
-                  : undefined;
-              this.#finish(`call ${call.id}`, failure);
-            }),
-          );
-        } catch (err) {
-          for (const h of hooks) await h.dispose().catch(() => {});
-          throw err;
-        }
-        const stop = new AbortController();
-        const stream = opencode.event.subscribe({ types: [...SPAN_EVENT_TYPES], signal: stop.signal });
-        const events = stream[Symbol.asyncIterator]();
-        const loop = (async () => {
-          try {
-            for (let next = await events.next(); !next.done; next = await events.next()) {
-              this.#onEvent(next.value);
-            }
-          } catch {
-            // Host closed or subscription aborted.
-          }
-        })();
-        return async () => {
-          stop.abort();
-          await events.return?.()?.catch(() => {});
-          await loop;
-          for (const h of hooks) await h.dispose().catch(() => {});
-        };
-      },
-    };
+    return { id: 'restate.spans', setup: (opencode) => this.#setup(opencode) };
   }
 
   close() {
     this.#closed = true;
-    if (isCancelled(this.#signal)) {
-      for (const settle of this.#open.values()) settle(ABORTED);
-      this.#open.clear();
-      return;
-    }
-    if (this.#ctx.request.attemptCompletedSignal.aborted) {
-      // Attempt ended: leave spans without an end in this attempt's record.
-      this.#open.clear();
-      return;
-    }
-    for (const settle of this.#open.values()) settle('not ended');
+    const reason = isCancelled(this.#signal)
+      ? ABORTED
+      : this.#ctx.request.attemptCompletedSignal.aborted
+        ? undefined
+        : 'not ended';
+    if (reason !== undefined) for (const settle of this.#open.values()) settle(reason);
     this.#open.clear();
   }
 }
