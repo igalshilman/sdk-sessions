@@ -213,7 +213,7 @@ describe.skipIf(skip)("the spans of a pi turn in Restate's record, against a Res
     const id = await send('Spans/par/chat', 'parallel');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'answered after 2 tool results' });
     const { shown, nested, late } = await spansOf(id);
-    expect(nested.toSorted()).toEqual([
+    expect(nested.toSorted(([a], [b]) => a.localeCompare(b))).toEqual([
       ['SpanStock/count', 'tool lookup'],
       ['commit', 'tool note'],
     ]);

@@ -59,7 +59,7 @@ const nap = (ctx: restate.SessionContext, idempotencyKey: string) =>
   ctx.rpc<string>({ service: 'LoggedSleeper', key: ctx.key, handler: 'nap', input: null, idempotencyKey });
 
 /** Resolve the awakeable the callee `LoggedHeld/<key>` registered, once it has. */
-async function answer(key: string, value: string): Promise<void> {
+async function answerHeld(key: string, value: string): Promise<void> {
   await until(`the awakeable of LoggedHeld/${key}`, () => held.has(`LoggedHeld/${key}`));
   await resolveAwakeable(held.get(`LoggedHeld/${key}`)!, value);
 }
@@ -147,7 +147,7 @@ const logged = restate.sessionObject({
     /** Reads a signal the test sends, with no scope open: suspends, then answers. */
     readsSignal: async (ctx: restate.SessionContext) => {
       const value = await readSignal(ctx, 'go', 0);
-      return `${new TextDecoder().decode(value!)} on attempt ${ctx.request.attempt}`;
+      return `${new TextDecoder().decode(value)} on attempt ${ctx.request.attempt}`;
     },
     /** Waits on a gate the test holds on its first attempt, with no scope open; the process goes away meanwhile. */
     waitsForGoAway: async (ctx: restate.SessionContext) => {
@@ -229,7 +229,7 @@ describe.skipIf(skip)('what the package logs of an attempt, against a Restate se
   it('[S-13] an attempt that suspends in ctx.suspendable: no line; the next attempt answers', async () => {
     const id = await send('Logged/s1/suspends');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
-    await answer('s1', 'paid');
+    await answerHeld('s1', 'paid');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'paid on attempt 2' });
     expect(await outcomes(id)).toEqual(['suspended', 'returned']);
     expect(linesOf(id)).toEqual([]);
@@ -238,7 +238,7 @@ describe.skipIf(skip)('what the package logs of an attempt, against a Restate se
   it('[S-13] an attempt that suspends, and whose function then throws an error of its own: no line; the next attempt answers', async () => {
     const id = await send('Logged/s2/suspendsThenThrows');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
-    await answer('s2', 'paid');
+    await answerHeld('s2', 'paid');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'paid on attempt 2' });
     expect(await outcomes(id)).toEqual(['suspended', 'returned']);
     expect(linesOf(id)).toEqual([]);
@@ -267,7 +267,7 @@ describe.skipIf(skip)('what the package logs of an attempt, against a Restate se
   it('[S-13][S-40] an attempt that suspends on a call awaited outside any scope: no line; the next attempt answers', async () => {
     const id = await send('Logged/c1/suspendsOnCall');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
-    await answer('c1', 'paid');
+    await answerHeld('c1', 'paid');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'paid on attempt 2' });
     expect(await outcomes(id)).toEqual(['suspended', 'returned']);
     expect(linesOf(id)).toEqual([]);
@@ -330,7 +330,7 @@ describe.skipIf(skip)('what the package logs of an attempt, against a Restate se
   it("[S-13] a pi turn that suspends in its tool's ctx.suspendable: no line; the next attempt answers", async () => {
     const id = await send('Logged/p1/chat', 'Wait for it');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
-    await answer('p1', 'paid');
+    await answerHeld('p1', 'paid');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'Done: paid' });
     expect(await outcomes(id)).toEqual(['suspended', 'returned']);
     expect(linesOf(id)).toEqual([]);

@@ -164,15 +164,15 @@ describe('the heartbeat interval', () => {
   });
 });
 
-describe('an attempt Restate shut down with nothing keeping it alive', () => {
-  /** Restate closes the request body, and the driver ticks. */
-  const shutDown = async (vm: TestVm, driver: AttemptDriver) => {
-    driver.notifyInputClosed();
-    await tick(driver);
-    expect(driver.over?.name).toBe('AttemptShutDown');
-    expect(vm.closed).toBe(true);
-  };
+/** Restate closes the request body, and the driver ticks. */
+const shutDown = async (vm: TestVm, driver: AttemptDriver) => {
+  driver.notifyInputClosed();
+  await tick(driver);
+  expect(driver.over?.name).toBe('AttemptShutDown');
+  expect(vm.closed).toBe(true);
+};
 
+describe('an attempt Restate shut down with nothing keeping it alive', () => {
   it('[S-40] counts when no scope is open, no database call waits, and no result is outstanding; a call already answered is not', async () => {
     const vm = new TestVm();
     const driver = attemptOn(vm);
