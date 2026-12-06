@@ -161,7 +161,17 @@ const langgraph = withLangGraph({
 
 chat: (ctx, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
 history: (ctx) =>
-  langgraph(ctx, async ({ messages }) => (await messages()).map((m) => ({ role: m.getType(), text: m.text }))),
+  langgraph(ctx, async ({ messages }) =>
+    (await messages()).flatMap((m) => {
+      if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
+      // The tools' results are left out.
+      if (!AIMessage.isInstance(m)) return [];
+      const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
+      // One that only calls tools often has no text: its calls are its rows.
+      if (m.text !== '') rows.unshift({ role: 'assistant', text: m.text });
+      return rows;
+    }),
+  ),
 ```
 
 In Restate's UI, each node's run, model request, and tool call of a turn is a span of its own, beside LangGraph's

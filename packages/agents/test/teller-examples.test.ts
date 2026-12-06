@@ -1,7 +1,7 @@
 // The handlers of the docs' teller programs (packages/examples/docs/pi-teller.ts
 // and langgraph-teller.ts), as they are written there, with scripted models:
 // `chatWithId`, whose message carries an id of the caller's, and LangGraph's
-// `history` view.
+// `history` view, which packages/examples/basic/langgraph.ts has too.
 import { describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
 import { AIMessage, type BaseMessage, HumanMessage } from '@langchain/core/messages';
@@ -116,7 +116,7 @@ const langgraphOf = (model: Teller) =>
     },
   });
 
-/** The example's `history` view. */
+/** The `history` view of the LangGraph examples (docs/langgraph-teller.ts and basic/langgraph.ts: the same code). */
 const historyOf = (langgraph: ReturnType<typeof langgraphOf>) => (ctx: restate.ViewContext) =>
   langgraph(ctx, async ({ messages }) =>
     (await messages()).flatMap((m) => {
@@ -178,5 +178,23 @@ describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () =
   it('history: empty on a key never written', async () => {
     const { object } = bankDyingIn(bank, []);
     expect(await object.read(historyOf(langgraphOf(new Teller({}))))).toEqual([]);
+  });
+});
+
+describe("LangGraph's basic example (packages/examples/basic/langgraph.ts)", () => {
+  const bank = restate.sessionObject({ name: 'langgraph_basic', handlers: {} });
+
+  it('history: the user and assistant messages with their text and a row per tool call, no empty rows, after two turns', async () => {
+    const langgraph = langgraphOf(new QuietTeller({}));
+    const { object } = bankDyingIn(bank, []);
+    await object.run('inv1', (ctx) => langgraph(ctx, ({ ask }) => ask('Please move 5 from 1 to 2'))).result;
+    await object.run('inv2', (ctx) => langgraph(ctx, ({ ask }) => ask('Hello'))).result;
+    expect(await object.read(historyOf(langgraph))).toEqual([
+      { role: 'user', text: 'Please move 5 from 1 to 2' },
+      { role: 'tool call', text: 'transfer' },
+      { role: 'assistant', text: 'Done: moved 5' },
+      { role: 'user', text: 'Hello' },
+      { role: 'assistant', text: 'Ask me to "move 5 from 1 to 2", or to "audit" the books.' },
+    ]);
   });
 });
