@@ -165,12 +165,10 @@ export async function ask(
   const requestId = options?.requestId ?? ctx.request.id;
   const thread = options?.thread ?? 'main';
   return ctx.stoppable(async (signal) => {
-    if (signal.aborted) throw signal.reason;
     const handler = new SpanHandler(ctx, signal);
     const config = { configurable: { thread_id: thread }, durability: 'sync' as const, signal, callbacks: [handler] };
     try {
       const state = await app.getState(config);
-      if (signal.aborted) throw signal.reason;
       const said = (state.values.messages ?? []) as BaseMessage[];
       const at = said.findIndex((m) => m.getType() === 'human' && m.id === requestId);
       const last = said.findLastIndex((m) => m.getType() === 'human');
