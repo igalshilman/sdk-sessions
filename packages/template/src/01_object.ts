@@ -1,5 +1,5 @@
 /**
- * 01 · A virtual object
+ * 01 · An object
  *
  * Throughout this tutorial we build a wallet. Every user has one, and Restate
  * finds it by key: `wallet/alice` and `wallet/bob` are two instances of the
@@ -19,7 +19,7 @@
  */
 import * as restate from '@restatedev/sessions';
 
-// A session object: a virtual object that gets a database in the next lesson.
+// A session object. It gets a database in the next lesson.
 const wallet = restate.sessionObject({
   name: 'wallet',
   handlers: {

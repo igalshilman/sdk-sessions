@@ -5,11 +5,11 @@ These pages tell you how to build on session objects (`@restatedev/sessions`) an
 
 ## Start
 
-| Page                                           | Read it to                                                                    |
-| ---------------------------------------------- | ----------------------------------------------------------------------------- |
-| [Getting started](getting-started.md)          | go from an empty directory to a session object answering a request            |
-| [Concepts](concepts.md)                        | learn the model: object, key, database, handler, view, attempt                |
-| [The tutorial](../packages/template/README.md) | build a wallet one idea per file, from a virtual object to an assistant on pi |
+| Page                                           | Read it to                                                                              |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------- |
+| [Getting started](getting-started.md)          | go from an empty directory to a session object answering a request                      |
+| [Concepts](concepts.md)                        | learn the model: object, key, database, handler, view, attempt                          |
+| [The tutorial](../packages/template/README.md) | build a wallet one idea per file, from an object with one handler to an assistant on pi |
 
 ## Session objects
 

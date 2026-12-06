@@ -1,4 +1,4 @@
-// Session objects: Restate virtual objects whose state is a SQL database per
+// Session objects: objects on Restate whose state is a SQL database per
 // key. This module is the Restate SDK (`import * as restate from
 // '@restatedev/sessions'`) plus `restate.sessionObject` (example in object.ts).
 // See README.md.

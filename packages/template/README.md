@@ -1,7 +1,7 @@
 # Tutorial: a wallet, from a database to an assistant
 
 In this tutorial you build one application step by step: a wallet for every
-user. It starts as a Restate virtual object, gets its own SQL database,
+user. It starts as an object that Restate calls by key, gets its own SQL database,
 learns to move money safely between wallets, and ends with an AI assistant
 on pi that keeps its conversation in a database of its own and deposits into
 your wallet.
@@ -47,7 +47,7 @@ Lesson 09 uses OpenAI's models, with your API key in `OPENAI_API_KEY`.
 
 | Lesson                                 | You learn                                              |
 | -------------------------------------- | ------------------------------------------------------ |
-| [`01_object.ts`](src/01_object.ts)     | A virtual object: handlers that Restate calls by key   |
+| [`01_object.ts`](src/01_object.ts)     | An object: handlers that Restate calls by key          |
 | [`02_database.ts`](src/02_database.ts) | `ctx.db`: every wallet has its own SQL database        |
 | [`03_views.ts`](src/03_views.ts)       | Views: reading the database while a handler is running |
 | [`04_schema.ts`](src/04_schema.ts)     | Changing the tables of databases that already exist    |
