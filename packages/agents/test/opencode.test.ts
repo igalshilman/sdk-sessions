@@ -282,7 +282,7 @@ describe('OpenCode on a plain session object, through its integration', () => {
   }, 60_000);
 
   it.each(['pieces', 'factory'] as const)(
-    '[T-32][T-2][U-7] finishes a turn its attempt died in by asking the model to continue, and continues it (%s)',
+    '[T-32][T-2][U-7][U-9] finishes a turn its attempt died in by asking the model to continue, and continues it (%s)',
     async (how) => {
       const { object, calls, answer, kept, keptInTool, chat } = await diedInATool(how);
       expect(answer).toBe('Done: moved 5');
