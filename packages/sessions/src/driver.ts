@@ -629,6 +629,14 @@ export class AttemptDriver {
     this.act((vm) => vm.setState('invocation', key, value, false, this.optionsOf(key)));
   }
 
+  stateClear(key: string): void {
+    this.act((vm) => vm.clearState('invocation', key, false, this.optionsOf(key)));
+  }
+
+  stateKeys(): Promise<string[]> {
+    return quiet(this.ask((vm) => vm.getStateKeys('invocation', this.optionsOf())).then((keys) => keys as string[]));
+  }
+
   // --- Signals: addressed to an invocation, by name
 
   /**

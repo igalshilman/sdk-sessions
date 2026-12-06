@@ -12,6 +12,9 @@ import { attach, call, gate, isWaiting, open, outcomes, send, serve, signal, ski
 /** The invocations whose handler has made the read the test waits for. */
 const reading = new Set<string>();
 
+/** What attempt 1 of `tidies` found in its storage after its writes, by invocation. */
+const tidied = new Map<string, unknown>();
+
 const inbox = restate.sessionObject({
   name: 'Inbox',
   schema: ['CREATE TABLE acts (idx INTEGER, step TEXT, attempt INTEGER)'],
@@ -24,6 +27,18 @@ const inbox = restate.sessionObject({
       if (ctx.request.attempt === 1) throw new Error('once more');
       if (ctx.request.attempt === 2) await ctx.invocation.signal('go').next(0);
       return seen;
+    },
+    /** Sets `a` and `b`, then clears `a`; attempt 1 notes what it then finds, and fails. */
+    tidies: async (ctx: restate.SessionContext) => {
+      const { storage } = ctx.invocation;
+      if (ctx.request.attempt === 1) {
+        storage.set('a', 1);
+        storage.set('b', 2);
+        storage.clear('a');
+        tidied.set(ctx.request.id, { keys: await storage.keys(), a: await storage.get('a') });
+        throw new Error('once more');
+      }
+      return { keys: await storage.keys(), a: await storage.get('a'), b: await storage.get('b') };
     },
     /** What its own invocation's storage holds under `seen`. */
     peek: async (ctx: restate.SessionContext) => ctx.invocation.storage.get('seen'),
@@ -78,6 +93,12 @@ describe.skipIf(skip)("a handler's ctx.invocation, against a Restate server", ()
     expect((await attach(id)).body).toEqual(['attempt 1', 'attempt 2']);
     expect(await outcomes(id)).toHaveLength(3);
     expect((await call('Inbox/a/peek')).body).toBeNull();
+  });
+
+  it('[S-41][A-50] a cleared key reads null and is gone from keys(), which lists what was set, in the attempt and the next', async () => {
+    const id = await send('Inbox/f/tidies');
+    expect((await attach(id)).body).toEqual({ keys: ['b'], a: null, b: 2 });
+    expect(tidied.get(id)).toEqual({ keys: ['b'], a: null });
   });
 
   it('[S-42][A-51] a signal sent before the handler reads it and one sent while it waits are read at their indexes', async () => {

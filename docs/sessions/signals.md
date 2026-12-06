@@ -85,14 +85,14 @@ sequenceDiagram
   leaves the row without the position, and the next attempt handles that signal again: `collect` keys its row by the
   signal's index, so the second insert does nothing. Work that is a database write can keep its position in a table
   of its own instead, in the same transaction: then the two are one commit.
-- A payload is read with the handler's `serde` option, JSON by default. A signal that carries nothing reads as
+- A payload is read as JSON, whatever the handler's `serde` option. A signal that carries nothing reads as
   `undefined`; one that carries a failure rejects `next` with its `TerminalError`.
 
 ## The storage
 
-- `get(key)` answers `null` for a key never set; `set(key, value)` returns nothing, and Restate applies it in the
-  order the attempt made its actions. Values are read and written with the handler's
-  `serde` option.
+- `get(key)` answers `null` for a key never set or cleared, and `keys()` lists the keys that have a value.
+  `set(key, value)` and `clear(key)` return nothing, and Restate applies them in the order the attempt made its
+  actions. Values are read and written as JSON, whatever the handler's `serde` option.
 - Every attempt of the invocation finds it. Another invocation, of the same key or not, does not, and it ends with the
   invocation. It is not part of the key's database.
 - A view has no `ctx.invocation`. On an attempt not served by Restate (a test's host, see [testing](testing.md)), its

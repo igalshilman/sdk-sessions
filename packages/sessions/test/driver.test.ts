@@ -44,6 +44,8 @@ class TestVm {
   clearScheduler = () => {};
   heartbeat = () => void this.beats++;
   getState = (_scope: string, key: string) => this.#make(`get ${key}`);
+  getStateKeys = () => this.#make('keys');
+  clearState = (_scope: string, key: string) => void this.made.push(`clear ${key}`);
   setState = (_scope: string, key: string, bytes: Uint8Array) =>
     void this.made.push(`set ${key} ${Buffer.from(bytes).toString()}`);
   signalRead = (name: string, index: number) => this.#make(`signal ${name}#${index}`);
@@ -80,11 +82,12 @@ const outcome = (promise: Promise<unknown>) =>
   );
 
 describe('which waits a cancellation takes', () => {
-  it('[S-18][S-20] a cancellation rejects a signal read that waits, and leaves an invocation-state read and a flush waiting', async () => {
+  it('[S-18][S-20] a cancellation rejects a signal read that waits, and leaves an invocation-state read, a key listing and a flush waiting', async () => {
     const vm = new TestVm();
     const driver = attemptOn(vm);
     const signal = outcome(driver.signalRead('go', 0));
     const read = outcome(driver.stateGet('k'));
+    const keys = outcome(driver.stateKeys());
     const flushed = outcome(driver.flushActions());
     vm.cancel();
     await tick(driver);
@@ -92,9 +95,11 @@ describe('which waits a cancellation takes', () => {
     // The rejected signal read was the delivery.
     expect(driver.stop.cancelled).toBe(true);
     vm.answer('get k', { kind: 'success', bytes: Buffer.from('v') });
+    vm.answer('keys', { kind: 'stateKeys', keys: ['k'] });
     vm.answer('flush', { kind: 'void' });
     await tick(driver);
     expect(await read).toEqual({ value: Buffer.from('v') });
+    expect(await keys).toEqual({ value: ['k'] });
     expect(await flushed).toEqual({ value: undefined });
   });
 
@@ -124,7 +129,7 @@ const unused = () => {
   throw new Error('not in this test');
 };
 
-it("[S-41][S-42] a handler's ctx.invocation over the driver: storage and signals through the handler's serde, a key never set read as null, a signal read anew at every call, one with nothing as the serde reads no bytes, a failure as its TerminalError", async () => {
+it("[S-41][S-42] a handler's ctx.invocation over the driver: storage and signals in JSON whatever the handler's serde, a key never set read as null, a signal read anew at every call, one with nothing as undefined, a failure as its TerminalError", async () => {
   const vm = new TestVm();
   const driver = attemptOn(vm);
   const request = {} as restate.SessionRequest;
@@ -137,21 +142,28 @@ it("[S-41][S-42] a handler's ctx.invocation over the driver: storage and signals
     send: unused,
     cancel: unused,
   };
-  const { invocation } = contextOf(host, memoryDatabase());
+  // A handler whose serde is not JSON.
+  const { invocation } = contextOf(host, memoryDatabase(), { serde: restate.serde.binary });
   const { storage } = invocation;
   storage.set('next', 3);
-  contextOf(host, memoryDatabase(), { serde: restate.serde.binary }).invocation.storage.set('raw', Buffer.from('hi'));
-  const [next, none] = [storage.get<number>('next'), storage.get('none')];
+  storage.set('order', { sku: 'a', qty: 2 });
+  storage.clear('old');
+  const [next, order, none] = [storage.get<number>('next'), storage.get('order'), storage.get('none')];
+  const keys = storage.keys();
   const approvals = invocation.signal<string>('approval');
   const [first, empty, failed] = [0, 1, 2].map((i) => approvals.next(i));
   vm.answer('get next', { kind: 'success', bytes: Buffer.from('3') });
+  vm.answer('get order', { kind: 'success', bytes: Buffer.from('{"sku":"a","qty":2}') });
   vm.answer('get none', { kind: 'void' });
+  vm.answer('keys', { kind: 'stateKeys', keys: ['next', 'order'] });
   vm.answer('signal approval#0', { kind: 'success', bytes: Buffer.from('"yes"') });
   vm.answer('signal approval#1', { kind: 'void' });
   vm.answer('signal approval#2', { kind: 'failure', failure: { code: 403, message: 'no', metadata: [] } });
   await tick(driver);
   expect(await next).toBe(3);
+  expect(await order).toEqual({ sku: 'a', qty: 2 });
   expect(await none).toBeNull();
+  expect(await keys).toEqual(['next', 'order']);
   expect(await first).toBe('yes');
   expect(await empty).toBeUndefined();
   await expect(failed).rejects.toMatchObject({ name: 'TerminalError', code: 403, message: 'no' });
@@ -159,9 +171,12 @@ it("[S-41][S-42] a handler's ctx.invocation over the driver: storage and signals
   void approvals.next(0);
   expect(vm.made).toEqual([
     'set next 3',
-    'set raw hi',
+    'set order {"sku":"a","qty":2}',
+    'clear old',
     'get next',
+    'get order',
     'get none',
+    'keys',
     'signal approval#0',
     'signal approval#1',
     'signal approval#2',

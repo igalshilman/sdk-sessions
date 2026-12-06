@@ -131,8 +131,8 @@ export interface SessionContext {
   span<T>(name: string, fn: () => Promise<T>): Promise<T>;
   /**
    * What belongs to this invocation alone: its storage, and the signals it
-   * received. Values go through the handler's `serde` (JSON by default). On
-   * an attempt not served by Restate (a test's), each call throws a
+   * received. Values and payloads are JSON, whatever the handler's `serde`.
+   * On an attempt not served by Restate (a test's), each call throws a
    * `TerminalError`.
    */
   readonly invocation: Invocation;
@@ -141,11 +141,14 @@ export interface SessionContext {
 export interface Invocation {
   /**
    * Every attempt of the invocation finds it, no other invocation does, and
-   * it ends with the invocation. `get` is `null` for a key never set.
+   * it ends with the invocation. `get` is `null` for a key never set or
+   * cleared; `keys` lists the keys that have a value.
    */
   readonly storage: {
     get<T>(key: string): Promise<T | null>;
     set(key: string, value: unknown): void;
+    clear(key: string): void;
+    keys(): Promise<string[]>;
   };
   /**
    * The signals named `name` this invocation received, in arrival order,
@@ -330,7 +333,7 @@ export function contextOf(
     stoppable: (fn) => stop.stoppable(fn),
     suspendable: (fn) => stop.suspendable(fn),
     span: (name, fn) => (host.driver === undefined ? fn() : host.driver.inSpan(name, fn)),
-    invocation: invocationOf(host, serde ?? restate.serde.json),
+    invocation: invocationOf(host),
   };
   return Object.freeze(HOST.on(context, host));
 }
@@ -344,23 +347,26 @@ function driverOf(host: AttemptHost | undefined, of: string): AttemptDriver {
 
 // The driver is looked up on each call: a test's host has none. A read is quiet, as the driver's are: the
 // attempt's end rejects it, also when nothing awaits it.
-function invocationOf(host: AttemptHost, serde: Serde<unknown>): Invocation {
+function invocationOf(host: AttemptHost): Invocation {
+  const { json } = restate.serde;
   return {
     storage: {
       get: <T>(key: string) =>
         quiet(
           driverOf(host, 'ctx.invocation')
             .stateGet(key)
-            .then((bytes) => (bytes === null ? null : (serde.deserialize(bytes) as T))),
+            .then((bytes) => (bytes === null ? null : (json.deserialize(bytes) as T))),
         ),
-      set: (key, value) => driverOf(host, 'ctx.invocation').stateSet(key, serde.serialize(value)),
+      set: (key, value) => driverOf(host, 'ctx.invocation').stateSet(key, json.serialize(value)),
+      clear: (key) => driverOf(host, 'ctx.invocation').stateClear(key),
+      keys: () => driverOf(host, 'ctx.invocation').stateKeys(),
     },
     signal: <T>(name: string) => ({
       next: (index: number) =>
         quiet(
           driverOf(host, 'ctx.invocation')
             .signalRead(name, index)
-            .then((bytes) => serde.deserialize(bytes) as T),
+            .then((bytes) => json.deserialize(bytes) as T),
         ),
     }),
   };
