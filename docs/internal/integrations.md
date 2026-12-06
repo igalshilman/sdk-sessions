@@ -67,6 +67,10 @@ package's exports and peers, and the text of the shared pages.
 
 ### Their rules in `docs/semantics.md`
 
+(LangGraph's ids are back in `docs/semantics.md`: T-19 to T-26, T-37, C-2, C-5, U-4, U-5, A-21 to A-24, A-33 and
+A-39, with T-1, T-7, T-9, C-11 and A-38 widened to both integrations again, and T-40 and A-49 new. OpenCode's stay
+removed.)
+
 Removed ids, none reused: T-19 to T-38, C-2, C-3, C-5, U-4, U-5, U-6, A-21 to A-24, A-27 to A-31, A-33, A-39, A-40,
 A-43, A-46, A-47. Their text, and their rows in section 8 (each naming the test that observes it), are in
 `fd258642:docs/semantics.md`: the subsections "LangGraph" and "OpenCode" of section 3, the LangGraph and OpenCode
@@ -92,6 +96,9 @@ the database `opencode`), C-11 (no scope between a model request and a tool, whi
 Nothing they used was removed from sessions; they left `@restatedev/ai` alone.
 
 ### The ground moved
+
+(LangGraph's part of what follows is done: its peers are optional again, pi's too, and CI and the nightly run
+`turns` for pi and LangGraph.)
 
 They were built on this protocol: `fd258642` is a commit of this branch, after `cefd1cf3`. What changed since is the
 package around them:

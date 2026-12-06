@@ -127,6 +127,13 @@ retry does not find the message: it puts the message in again, after an
 error answer to the tool calls the cut-off run left open, and a tool the
 model calls runs in each turn. Today: use an id the same on every attempt.
 
+**An id whose run never ended returns a non-answer once another message
+followed it** (T-21). `ask` under the id of a message whose turn was
+cancelled, or left by an invocation never retried, returns the last message
+before the next one: the message itself (stopped in a model request) or the
+error answer to its open tool call. Today: when such an id may come back,
+read the thread with `messages()` and look for an AI reply after it.
+
 **Two asks at once on one thread are two runs at once** (T-3). `ask` does
 not queue: each reads the thread and runs the graph, as two `invoke`s of
 one thread would on any host. Today: make the asks one after the other.

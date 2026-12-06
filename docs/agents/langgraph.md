@@ -135,6 +135,10 @@ its id, instead of putting it in again.
   number, a client's message id) makes a message idempotent. The run of the
   thread's last message, if another invocation left it cut off, is resumed
   by an `ask` under its id, as LangGraph resumes a thread with pending steps.
+  But once another message followed a run that never ended (cancelled, or
+  left by an invocation never retried), `ask` under its id returns the last
+  message before the next one, which is no answer: the message itself, or
+  the error answer to its cut-off tool call ([limits](limits.md#langgraph)).
 
 Two turns in one invocation, the second under an id of its own:
 

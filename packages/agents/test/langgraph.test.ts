@@ -313,6 +313,57 @@ describe('withLangGraph', () => {
     ]);
   });
 
+  it('[T-3][T-21] an explicit id whose run another invocation left cut off in a tool call, asked again by the next invocation: LangGraph resumes the run, and it answers', async () => {
+    const model = new CountingTeller({});
+    const { object, calls, inTool } = bankDyingIn(bank, [1]);
+    const teller = tellerOf(model);
+    const chat = (ctx: restate.SessionContext) =>
+      teller(ctx, ({ ask }) => ask('Please move 5 from 1 to 2', { requestId: 'order-7' }));
+    const left = object.run('inv1', chat);
+    await inTool(1);
+    left.kill();
+    expect(await object.run('inv2', chat).result).toBe('Done: moved 5');
+    // The cut-off call runs again under its call id, whose key names the invocation that made it.
+    expect(calls.map(([, c]) => c.idempotencyKey!.split(':')[0])).toEqual(['inv1', 'inv2']);
+    expect(model.asked).toEqual(['Please move 5 from 1 to 2', 'moved 5']);
+  });
+
+  it.each([
+    ['cancelled in its model request', 'the message itself', [] as number[]],
+    ['left in its tool call', "the cut-off call's error answer", [1]],
+  ])(
+    '[T-3][T-21] an id whose run never ended and that another message followed (%s): ask under it returns, without running, the last message before the next one: %s',
+    async (how, _what, dying) => {
+      const model = how.startsWith('cancelled') ? new WaitingTeller({}) : new CountingTeller({});
+      const { object, inTool } = bankDyingIn(bank, dying);
+      const teller = tellerOf(model);
+      const first = object.run('inv1', (ctx) =>
+        teller(ctx, ({ ask }) => ask('Please move 5 from 1 to 2', { requestId: 'order-7' })),
+      );
+      if (model instanceof WaitingTeller) {
+        await model.started.promise;
+        first.cancel();
+        await expect(first.result).rejects.toBeInstanceOf(restate.CancelledError);
+      } else {
+        await inTool(1);
+        first.cancel();
+        await expect(first.result).rejects.toBeInstanceOf(restate.CancelledError);
+      }
+      const next = tellerOf(new CountingTeller({}));
+      expect(await object.run('inv2', (ctx) => next(ctx, ({ ask }) => ask('Hello'))).result).toBe(
+        'Ask me to "move 5 from 1 to 2", or to "audit" the books.',
+      );
+      const again = await object.run('inv3', (ctx) =>
+        next(ctx, ({ ask }) => ask('Please move 5 from 1 to 2', { requestId: 'order-7' })),
+      ).result;
+      expect(again).toBe(
+        model instanceof WaitingTeller
+          ? 'Please move 5 from 1 to 2'
+          : 'This tool call was cancelled before it finished.',
+      );
+    },
+  );
+
   it('[T-3] an id that differs between attempts: the retry does not find the cut-off message and asks it again, after an error answer to its open call', async () => {
     const model = new RecordingTeller({});
     const { object, calls, inTool } = bankDyingIn(bank, [1]);
