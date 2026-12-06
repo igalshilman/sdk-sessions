@@ -31,8 +31,10 @@ async function collect(ctx: restate.SessionContext, voters: number) {
 }
 // #endregion
 
+// #region object
 export const poll = restate.sessionObject({
   name: 'poll',
   schema: ['CREATE TABLE votes (invocation TEXT, idx INTEGER, choice TEXT NOT NULL, PRIMARY KEY (invocation, idx))'],
   handlers: { collect },
 });
+// #endregion

@@ -139,6 +139,7 @@ interface SessionContext {
   stoppable<T>(fn: (signal: AbortSignal) => T | Promise<T>): Promise<T>; // the same, with a stop signal
   suspendable<T>(fn: () => T | Promise<T>): Promise<T>; // the scopes around fn stop keeping the attempt alive
   span<T>(name: string, fn: () => Promise<T>): Promise<T>; // fn's calls, sends and commits nested in a span of Restate's UI
+  readonly invocation: Invocation; // this invocation's own storage, and the signals it received
 }
 
 interface ViewContext {
@@ -150,8 +151,11 @@ interface ViewContext {
 }
 ```
 
-Neither has key/value state, `run`, `sleep`, awakeables, promises or
-signals: the database is a session's only state. You can await their
+Neither has the object's key/value state, `run`, `sleep`, awakeables or
+promises: the database is a session's only state. A handler's `invocation`
+holds what belongs to its invocation alone, a key/value storage and the
+signals the invocation received
+([signals](../../docs/sessions/signals.md)). You can await their
 operations concurrently, with `Promise.all` or `Promise.race`.
 
 ### Long work outside Restate
@@ -721,7 +725,7 @@ storage in the session's database.
 
 ## Not supported
 
-- Key/value state, durable steps, timers and awakeables in a session object.
+- The object's key/value state, durable steps, timers and awakeables in a session object.
   Put them in a regular `restate.object`, `service` or `workflow`, and call
   it.
 - Request/response deployments, such as Lambda. A session object needs a
@@ -787,12 +791,9 @@ scope held open until it is released, for a framework's hooks; `pinned`, a
 `ctx.suspendable` the scope a framework's hook opened apart from the work it
 keeps alive; it returns a function that takes the locator back).
 Provisional, for libraries, from a context of an attempt on the VM:
-`invocationState` (state of the invocation's own, which every attempt of it
-finds), `readSignal` and `sendSignal` (signals addressed to an invocation, by
-name), and `flush` (resolves once every action before it is applied). A
-view's context writes no invocation state and sends no signal: those throw a
-`TerminalError`. A cancellation takes `readSignal` as it takes a `ctx.rpc`;
-it never fails an invocation-state read or a flush.
+`sendSignal` (a signal to an invocation, by name) and `flush` (resolves once
+every action before it is applied). A view's context sends no signal: that
+throws a `TerminalError`. A cancellation never fails a flush.
 
 Nothing is kept per process but the native page cache, and the wrapper the
 package installs on the SDK's endpoint class. What a session

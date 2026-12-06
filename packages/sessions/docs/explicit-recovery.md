@@ -385,9 +385,10 @@ Run the suites on Node 24, which this repository requires.
 - **`RESTATE_SESSIONS_HEARTBEAT`** (milliseconds), see 6 above.
 - **`ctx.span`** and **`ctx.request.attempt`**: a span of Restate's UI around
   a handler's work, and the attempt's number.
-- **Provisional, in `@restatedev/sessions/internal`:** `invocationState`,
-  `readSignal`, `sendSignal` and `flush`, what the protocol adds beyond calls
-  and sends.
+- **`ctx.invocation`**: the invocation's own storage, and the signals it
+  received, read by index ([signals](../../../docs/sessions/signals.md)).
+- **Provisional, in `@restatedev/sessions/internal`:** `sendSignal` and
+  `flush`.
 
 ## What differs from the SDK's path, beyond the VM
 
