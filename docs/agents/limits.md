@@ -20,17 +20,17 @@ when the retry is due** (A-13, C-8). Today: keep Restate's retry delays
 short.
 
 **A failed model request ends the turn in pi, and in LangGraph only on a
-non-retryable 4xx or terminal error** (T-15, T-24). pi retries inside the
+model refusal or terminal error** (T-15, T-24). pi retries inside the
 attempt under `settings.retry`, then ends the turn on any model error;
-LangGraph's `ask` ends the turn at once on any error in the run that carries an
-HTTP 4xx status other than 408, 409, 425 and 429 (or LangChain's
-`ContextOverflowError`, or LangGraph's `GraphRecursionError`,
-`InvalidUpdateError` or `EmptyInputError`), naming the error or status only,
-and leaves every other failure (a 5xx, a 429, a network error) to Restate's
-retries. Today, in LangGraph: to end the turn on another error you choose,
-catch it around `ask` and throw a `TerminalError` (`ask` passes an existing
-`TerminalError` through unchanged). Otherwise Restate retries as its retry
-policy says; this package sets no limit.
+LangGraph's `ask` ends the turn at once on a model request's refusal (an HTTP
+4xx status other than 408, 409, 425 and 429) or on LangChain's
+`ContextOverflowError` or LangGraph's `GraphRecursionError`,
+`InvalidUpdateError` or `EmptyInputError`, naming the error or status only,
+and leaves every other failure (a 5xx, a 429, a network error, or a tool's or
+node's own 4xx) to Restate's retries. Today, in LangGraph: to end the turn on
+another error you choose, catch it around `ask` and throw a `TerminalError`
+(`ask` passes an existing `TerminalError` through unchanged). Otherwise Restate
+retries as its retry policy says; this package sets no limit.
 
 **pi's `messages()` can write** (T-6). On a key whose pi tables are
 missing, reading the history creates them. In an invocation
@@ -135,11 +135,6 @@ longer needed.
 waits in `ctx.suspendable`, that scope is paused, so another tool running at
 the same time is not kept alive in its own work. Today: wrap a tool's own long
 work in `ctx.working`.
-
-**Any 4xx error in the run ends the turn** (T-24). `ask` does not distinguish
-a model provider's 4xx refusal from another error in the run carrying a
-non-retryable 4xx status (other than 408, 409, 425 and 429). Today: catch and
-map non-model 4xx errors inside your tool or node if they should be retried.
 
 **A graph that removes the request's message asks it again on a retry**
 (T-21). `ask` finds its retry by a message whose id is the request id. Today:

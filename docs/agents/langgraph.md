@@ -250,14 +250,14 @@ const transfer = (ctx: restate.SessionContext) =>
 - **The attempt dies during a tool call.** The retry runs the tool call again
   under the same tool call id, unless its result was stored, so the
   idempotency key reaches the same callee invocation.
-- **A request is refused (4xx) or LangGraph raises a terminal graph error.**
-  An error in the run that carries an HTTP status of 4xx other than 408, 409,
-  425 and 429 (on itself or along its `cause` chain: a bad request, a wrong
-  key, a missing model), or LangChain's `ContextOverflowError`, or LangGraph's
-  `GraphRecursionError`, `InvalidUpdateError` or `EmptyInputError`, ends the
-  invocation with a `TerminalError` naming the error or status only (such as
-  "request refused (401)"). Restate does not retry it. Any error in the run
-  that carries such a 4xx status ends the turn, not only a model request's.
+- **A model request is refused (4xx) or LangGraph raises a terminal graph
+  error.** A model request error that carries an HTTP status of 4xx other than
+  408, 409, 425 and 429 (on itself or along its `cause` chain: a bad request, a
+  wrong key, a missing model), or LangChain's `ContextOverflowError`, or
+  LangGraph's `GraphRecursionError`, `InvalidUpdateError` or `EmptyInputError`,
+  ends the invocation with a `TerminalError` naming the error or status only
+  (such as "request refused (401)"). Restate does not retry it. A tool's or
+  node's own 4xx error is not treated as a model refusal and stays retryable.
   The provider's message is not in the `TerminalError`: it is on the step's
   span in Restate's UI (cut to 1000 characters). The thread holds the message
   with no reply, and the next message's request holds both.

@@ -540,6 +540,57 @@ describe('terminal errors', () => {
     const original = new restate.TerminalError('mine', { errorCode: 418 });
     expect(await runThrowing('pass', original)).toBe(original);
   });
+
+  it('[T-24] leaves a tool error carrying 404 retryable and reruns the tool on retry', async () => {
+    let toolCalls = 0;
+    const model = new ScriptedModel(async (thread) =>
+      thread.some((m) => m.getType() === 'tool')
+        ? new AIMessage(`got ${thread.at(-1)!.text}`)
+        : new AIMessage({ content: '', tool_calls: [{ id: 'c1', name: 'lookup', args: {} }] }),
+    );
+    const appFor = (ctx: restate.SessionContext) => {
+      const lookup = tool(
+        async () => {
+          if (++toolCalls === 1) throw Object.assign(new Error('not there yet'), { status: 404 });
+          return 'found';
+        },
+        { name: 'lookup', description: 'Look up a record.', schema: z.object({}) },
+      );
+      return new StateGraph(MessagesAnnotation)
+        .addNode('model', async ({ messages: thread }) => ({
+          messages: [await model.bindTools([lookup]).invoke(thread)],
+        }))
+        .addNode('tools', new ToolNode([lookup], { handleToolErrors: false }))
+        .addEdge('__start__', 'model')
+        .addConditionalEdges('model', toolsCondition)
+        .addEdge('tools', 'model')
+        .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
+    };
+    const object = objectOf(bank, async () => undefined);
+    const err = await object.run('inv1', (ctx) => ask(ctx, appFor(ctx), 'find it')).result.catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(restate.TerminalError);
+    expect(await object.run('inv1', (ctx) => ask(ctx, appFor(ctx), 'find it')).result).toBe('got found');
+    expect(toolCalls).toBe(2);
+  });
+
+  it('[T-24] leaves a node error carrying 401 retryable and reruns the node on retry', async () => {
+    let nodeCalls = 0;
+    const appFor = (ctx: restate.SessionContext) =>
+      new StateGraph(MessagesAnnotation)
+        .addNode('fetch', async () => {
+          if (++nodeCalls === 1) throw Object.assign(new Error('expired token'), { status: 401 });
+          return { messages: [new AIMessage('fetched')] };
+        })
+        .addEdge('__start__', 'fetch')
+        .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
+    const object = objectOf(bank, async () => undefined);
+    const err = await object.run('inv1', (ctx) => ask(ctx, appFor(ctx), 'go')).result.catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(restate.TerminalError);
+    expect(await object.run('inv1', (ctx) => ask(ctx, appFor(ctx), 'go')).result).toBe('fetched');
+    expect(nodeCalls).toBe(2);
+  });
 });
 
 async function tellerRun(withSpans: boolean) {

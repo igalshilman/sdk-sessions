@@ -26,6 +26,7 @@ class SpanHandler extends BaseCallbackHandler {
   readonly #ctx: restate.SessionContext;
   readonly #signal: AbortSignal | undefined;
   readonly #open = new Map<string, (failure?: string) => void>();
+  readonly llmErrors = new Set<unknown>();
 
   constructor(ctx: restate.SessionContext, signal?: AbortSignal) {
     super();
@@ -69,7 +70,10 @@ class SpanHandler extends BaseCallbackHandler {
   override handleChatModelStart = this.#model;
   override handleLLMStart = this.#model;
   override handleLLMEnd = this.#end;
-  override handleLLMError = this.#fail;
+  override handleLLMError = (error: unknown, runId: string) => {
+    this.llmErrors.add(error);
+    this.#fail(error, runId);
+  };
   override handleToolEnd = this.#end;
   override handleToolError = this.#fail;
   override handleChainEnd = this.#end;
@@ -117,15 +121,17 @@ export function spans(ctx: restate.SessionContext, signal?: AbortSignal): BaseCa
 }
 
 /** Errors a retry would meet again, mapped to a `TerminalError` without provider text. */
-function terminalOf(error: unknown): restate.TerminalError | undefined {
+function terminalOf(error: unknown, llmErrors: ReadonlySet<unknown>): restate.TerminalError | undefined {
   if (error instanceof restate.TerminalError) return undefined;
   if (error instanceof GraphRecursionError || error instanceof InvalidUpdateError || error instanceof EmptyInputError) {
     return new restate.TerminalError(error.name);
   }
   const seen: object[] = [];
+  let fromModel = false;
   for (let at = error; seen.length < 8 && typeof at === 'object' && at !== null && !seen.includes(at);) {
     seen.push(at);
     if (ContextOverflowError.isInstance(at)) return new restate.TerminalError('ContextOverflowError');
+    fromModel ||= llmErrors.has(at);
     const e = at as {
       response?: { status?: unknown };
       status?: unknown;
@@ -136,7 +142,7 @@ function terminalOf(error: unknown): restate.TerminalError | undefined {
     const status = [e.response?.status, e.status, e.statusCode, e.$metadata?.httpStatusCode].find(
       (v) => typeof v === 'number',
     );
-    if (status !== undefined && status >= 400 && status < 500 && !RETRYABLE_4XX.has(status)) {
+    if (fromModel && status !== undefined && status >= 400 && status < 500 && !RETRYABLE_4XX.has(status)) {
       return new restate.TerminalError(`request refused (${status})`);
     }
     at = e.cause;
@@ -182,7 +188,7 @@ export async function ask(
       const input = { messages: [...answersToOpenCalls(said), new HumanMessage({ id: requestId, content: message })] };
       return (await app.invoke(input, config)).messages.at(-1)!.text;
     } catch (error) {
-      throw terminalOf(error) ?? error;
+      throw terminalOf(error, handler.llmErrors) ?? error;
     } finally {
       handler.close();
     }
