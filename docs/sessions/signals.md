@@ -118,8 +118,6 @@ sequenceDiagram
   transaction rolls back.
 - A cancellation of the sender neither refuses a send nor fails one that waits: a send that was applied cannot be taken
   back.
-- A handler cannot send to its own key's waiting invocation: Restate runs one handler of a key at a time, so the
-  sender queues behind the reader. Send from another key, as the voters do.
 
 ## The storage
 
