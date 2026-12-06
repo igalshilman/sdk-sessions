@@ -134,6 +134,13 @@ before the next one: the message itself (stopped in a model request) or the
 error answer to its open tool call. Today: when such an id may come back,
 read the thread with `messages()` and look for an AI reply after it.
 
+**A node that adds a human message is taken for the end of the turn**
+(T-21). `ask` tells a turn by its human message. A graph whose node adds a
+`HumanMessage` during the run, cut off after it by a crash, is not resumed by
+the retry: `ask` returns the last message before the node's, the request
+itself when nothing came between. Today: have such a node add another kind of
+message, or resume such a run with your own `invoke(null, config)`.
+
 **Two asks at once on one thread are two runs at once** (T-3). `ask` does
 not queue: each reads the thread and runs the graph, as two `invoke`s of
 one thread would on any host. Today: make the asks one after the other.

@@ -256,7 +256,7 @@ The pieces, for a need the factory does not cover: `SqlCheckpointSaver`,
   function called directly, outside LangChain's runnable machinery, is not.
   Each node's run, model request and tool call it sees is a span, side by
   side: `node <name>`, `tool <name>`, and `model` with the provider and the
-  model's name; `releaseAll()` ends those still open.
+  model's name; `releaseAll()` ends those still open, and the handler opens nothing after it.
 - A tool that awaits its call in `ctx.suspendable` lets the invocation
   suspend on it. The callback opens the tool's scope apart from the tool's
   function, so `KeepRunAlive` tells `ctx.suspendable` the scope by the tool

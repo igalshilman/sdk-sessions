@@ -129,7 +129,9 @@ its id, instead of putting it in again.
   invocation, pass another `requestId`.
 - **Across attempts**, the same id is the retry: a run that ended returns
   its answer without a model request, and the run of the thread's last
-  message, cut off, is resumed.
+  message, cut off, is resumed. `ask` tells a turn by its human message: a
+  graph whose node adds a human message during the run is not resumed
+  after a crash ([limits](limits.md#langgraph)).
 - **Across invocations**, an id the thread holds returns the answer of that
   message's run, whichever invocation asked it: an id of your own (an order
   number, a client's message id) makes a message idempotent. The run of the
