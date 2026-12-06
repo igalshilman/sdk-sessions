@@ -679,10 +679,10 @@ async function modelFails(fw: Framework) {
       const spans = record.filter((e) => e.ty === 'SpanStarted');
       assert.deepEqual(
         spans.map((e) => e.name),
-        ['withPi.ask'],
-        `one span, the turn's: ${JSON.stringify(spans)}`,
+        ['model slow/slow', 'withPi.ask'],
+        `the model request's span, then the turn's: ${JSON.stringify(spans)}`,
       );
-      const end = record.find((e) => e.ty === 'SpanEnded' && e.span_id === spans[0]!.span_id);
+      const end = record.find((e) => e.ty === 'SpanEnded' && e.span_id === spans[1]!.span_id);
       assert.ok(
         JSON.stringify(end ?? {}).includes(FAILS),
         `the provider's message where the span ends: ${JSON.stringify(end)}`,

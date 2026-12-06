@@ -54,6 +54,11 @@ async function expire(ctx: restate.SessionContext) {
 
 - **`ctx.rpc`** makes the call again on every attempt that reaches it. The package makes up no idempotency key. With
   one, the call reaches the invocation the first call started, whatever its input, and gets its result.
+- Not a workflow's `run`: it runs once per workflow key, and a call made again (from a resumed attempt, under the same
+  idempotency key too) fails with a `TerminalError`, "the workflow method was already invoked", instead of getting its
+  result. To wait for what a workflow decides, call a shared handler of it that awaits the result (a durable
+  promise): a call made again with the key gets the same answer
+  ([a tool that waits for a person](../agents/tools.md#waiting-for-a-person)).
 - **`ctx.send`** is made at once, on every attempt that reaches it. With an idempotency key, Restate drops the repeat.
 - **`tx.send`** rides the transaction's commit: the commit is one atomic group, its rows and then its sends, which
   Restate applies whole or not at all. So the sends of a committed transaction are made once per commit, and those of
@@ -97,6 +102,6 @@ async function expire(ctx: restate.SessionContext) {
   a transaction's sends ride its commit.
 - [S-13](../semantics.md#keep-alive): after the attempt's end, `ctx.rpc` rejects and `ctx.send` is dropped.
 - [A-9](../semantics.md#restate), [A-11](../semantics.md#restate),
-  [A-45](../semantics.md#further-framework-and-storage-assumptions): keys and their retention, commands stored in
-  order, one keyed client.
+  [A-45](../semantics.md#further-framework-and-storage-assumptions): keys and their retention (not for a workflow's
+  `run`), commands stored in order, one keyed client.
 - [Known limits](../semantics.md#7-known-limits-and-open-decisions): the S-31, S-32 row.

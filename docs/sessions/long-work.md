@@ -59,6 +59,12 @@ async function order(ctx: restate.SessionContext, prompt: string) {
   on the server is not seen: there, set `RESTATE_SESSIONS_HEARTBEAT` below half of it.
 - While the count is zero, nothing keeps the attempt alive: not a pending `ctx.rpc`, a timer, a promise or JavaScript
   work.
+- A handler that waits that way for longer than the inactivity timeout, on a timer or work of its own with no call
+  outstanding, never ends: Restate shuts the attempt down at the timeout and starts the next at once, which runs the
+  handler from its first line and waits again, without end. Nothing is logged, and the invocation stays running. On
+  the invocation's page, the Attempts tab shows it: one attempt after another, each ended "Restarted" after the
+  inactivity timeout, the next started at once with the cause "Restart", none with an error. Put such work in
+  `ctx.working` or `ctx.stoppable`.
 - A `ctx.rpc` awaited inside a scope that counts holds the process for as long as the call takes. Wrap it in
   `ctx.suspendable` to let the invocation suspend instead.
 

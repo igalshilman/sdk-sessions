@@ -64,7 +64,8 @@ export function goAway(): number {
  * the status the VM refuses it with (415), and nothing runs. `log` gets a
  * line for that refusal, for an attempt that fails and is retried, and for
  * one the VM failed (a protocol failure): the error's message, never the
- * input or a header.
+ * input or a header. A function that settles after its attempt ended (a
+ * suspension) gets none, whatever it throws.
  */
 export async function serveSession(
   definition: { name: string },
@@ -248,6 +249,9 @@ function endWith(
 ): void {
   if (error instanceof AttemptShutDown) return; // the attempt is over; nothing more is sent
   if (error instanceof AttemptFailed) return; // the VM wrote why
+  // The attempt ended before the function did (a suspension, say): whatever it threw writes nothing, and nothing
+  // retries it, so it is no failure to report.
+  if (driver.over !== undefined) return;
   const mapped = error instanceof restate.TerminalError ? error : asTerminalError?.(error) || error;
   if (mapped instanceof restate.TerminalError) {
     driver.endFailure(mapped);

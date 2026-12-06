@@ -23,7 +23,9 @@
 //
 // Keep-alive and stop: each model request (keepalive.ts) and tool call
 // (tools.ts) runs in a `ctx.stoppable` scope and gets its stop signal; a tool
-// may await a call to Restate in `ctx.suspendable`. A cancelled run ends
+// may await a call to Restate in `ctx.suspendable`. Each is also a span of the
+// invocation in Restate's UI, `model <provider>/<model id>` or `tool <name>`,
+// which only observes. A cancelled run ends
 // unanswered, as cancelled. `abortLeft` (left.ts) aborts a run another
 // invocation left, so the next message does not resume it, and keeps the runs
 // of this invocation's earlier attempts, told apart by the writer pi's

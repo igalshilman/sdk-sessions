@@ -47,7 +47,8 @@ The package logs through the endpoint's logger (`setLogger`; by default the cons
 line starting with `@restatedev/sessions:`:
 
 - a warning for an attempt that failed and is retried, with its invocation id and the error's name and message (a
-  database open that fails on a bad variable is one);
+  database open that fails on a bad variable is one). An attempt that Restate ended first (a suspension, a shutdown)
+  logs nothing, whatever the handler throws afterwards;
 - a warning for an attempt the VM failed (a protocol failure), with its message;
 - a warning for a request refused with 401 (its signature does not verify; the line names the path) or 415;
 - an error for an invocation that could not be served at all, which is answered 500 with a fixed text: the line has
