@@ -67,26 +67,26 @@ const transfer = (ctx: restate.SessionContext) =>
   });
 ```
 
-LangGraph: the call id is `toolCall.id`; a retry runs the tool call again
-under that id.
+LangGraph: the call id is `config.toolCall.id`, and `sessionContext(config)`
+reads the invocation's `ctx`; a retry runs the tool call again under that id.
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#tool -->
 
 ```ts
-const transfer = (ctx: restate.SessionContext) =>
-  tool(
-    async (move, { toolCall }) => {
-      if (!toolCall?.id) throw new Error('a tool call without an id');
-      // The session's key and the call id: the same in every invocation that runs or resumes this call.
-      const idempotencyKey = `${ctx.key}:${toolCall.id}`;
-      return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
-    },
-    {
-      name: 'transfer',
-      description: 'Move an amount of money from one account to another.',
-      schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
-    },
-  );
+const transfer = tool(
+  async (move, config) => {
+    const ctx = sessionContext(config);
+    if (!config.toolCall?.id) throw new Error('a tool call without an id');
+    // The session's key and the call id: the same in every invocation that runs or resumes this call.
+    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
+    return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+  },
+  {
+    name: 'transfer',
+    description: 'Move an amount of money from one account to another.',
+    schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
+  },
+);
 ```
 
 ## Long work
@@ -245,7 +245,7 @@ error.
 |                           | pi                                                                       | LangGraph                                                         |
 | ------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------- |
 | The call id               | `callId` of the second argument                                          | `toolCall.id` of the second argument                              |
-| The tool's `ctx`          | built per invocation and passed in `options.tools`                       | built per invocation when compiling the graph                     |
+| The tool's `ctx`          | built per invocation and passed in `options.tools`                       | `sessionContext(config)` from the second argument                 |
 | Kept alive                | the whole turn (`ask`'s `ctx.stoppable`)                                 | the whole run (`ask`'s `ctx.stoppable`)                           |
 | `ctx.suspendable`         | pauses the turn's scope; put concurrent long work in `ctx.working`       | pauses the run's scope; put concurrent long work in `ctx.working` |
 | A call cut off by a crash | runs again, same id (`replay: 'safe'`); otherwise answered "interrupted" | runs again, same id, unless its result was stored                 |

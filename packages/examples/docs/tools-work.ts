@@ -61,8 +61,7 @@ const piOptions = {
 };
 
 const llm = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
-const langGraphApp = (ctx: restate.SessionContext) =>
-  createReactAgent({ llm, tools: [langGraphReadPage], checkpointer: new SqlCheckpointSaver(ctx.db) });
+const langGraphApp = createReactAgent({ llm, tools: [langGraphReadPage], checkpointer: new SqlCheckpointSaver() });
 
 const piReader = restate.sessionObject({
   name: 'pi_reader',
@@ -70,6 +69,6 @@ const piReader = restate.sessionObject({
 });
 const langGraphReader = restate.sessionObject({
   name: 'langgraph_reader',
-  handlers: { chat: (ctx, message: string) => langGraphAsk(ctx, langGraphApp(ctx), message) },
+  handlers: { chat: (ctx, message: string) => langGraphAsk(ctx, langGraphApp, message) },
 });
 await restate.serve(piReader, langGraphReader);

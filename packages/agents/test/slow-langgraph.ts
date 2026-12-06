@@ -1,7 +1,8 @@
 // Test only: a plain session object running LangGraph natively through
-// @restatedev/agents/langgraph (`ask`, `messages`, `SqlCheckpointSaver`),
-// shaped as examples/basic/langgraph.ts. Its model takes SLOW_SECONDS (default
-// 75) to answer: one model request a turn, or with SLOW_TOOL_SECONDS /
+// @restatedev/agents/langgraph (`ask`, `messages`, `sessionContext`,
+// `SqlCheckpointSaver`), shaped as examples/basic/langgraph.ts. Its graph is
+// compiled once at module scope. Its model takes SLOW_SECONDS (default 75) to
+// answer: one model request a turn, or with SLOW_TOOL_SECONDS /
 // SLOW_WORK_SECONDS a tool round when the message contains "First".
 import { createHash } from 'node:crypto';
 import * as restate from '@restatedev/sessions';
@@ -13,7 +14,7 @@ import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
 import { serveIfMain } from '@restatedev/sessions/test/faults';
-import { ask, messages, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { ask, messages, sessionContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import {
   asked,
   attempted,
@@ -99,31 +100,43 @@ class SlowModel extends BaseChatModel {
 
 export const slowLangGraphTool = napper('SlowLangGraphTool');
 
-function appOf(
-  model: SlowModel,
-  ctx: restate.SessionContext,
-  toolSeconds = 0,
-  workSeconds: number | undefined,
-  heeds: boolean,
-  how: Napping,
-) {
-  const nap = tool(
-    async (_input, { toolCall, signal }) => {
-      if (workSeconds !== undefined) return work(workSeconds, heeds ? signal : undefined, ctx.key);
-      if (!toolCall?.id) throw new Error('a tool call without an id');
-      const idempotencyKey = `${ctx.key}:${toolCall.id}`;
-      return napping(ctx, () => ctx.rpc(slowLangGraphTool, ctx.key, { idempotencyKey }).nap(toolSeconds), how, signal);
-    },
-    { name: 'nap', description: NAP, schema: z.object({}) },
-  );
-  return new StateGraph(MessagesAnnotation)
-    .addNode('model', async ({ messages: thread }) => ({ messages: [await model.bindTools([nap]).invoke(thread)] }))
-    .addNode('tools', new ToolNode([nap]))
-    .addEdge('__start__', 'model')
-    .addConditionalEdges('model', toolsCondition)
-    .addEdge('tools', 'model')
-    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
+interface RunOptions {
+  model: SlowModel;
+  toolSeconds: number;
+  workSeconds: number | undefined;
+  heeds: boolean;
+  how: Napping;
 }
+
+const runs = new WeakMap<restate.SessionContext, RunOptions>();
+
+const nap = tool(
+  async (_input, config) => {
+    const ctx = sessionContext(config);
+    const { toolSeconds, workSeconds, heeds, how } = runs.get(ctx)!;
+    if (workSeconds !== undefined) return work(workSeconds, heeds ? config.signal : undefined, ctx.key);
+    if (!config.toolCall?.id) throw new Error('a tool call without an id');
+    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
+    return napping(
+      ctx,
+      () => ctx.rpc(slowLangGraphTool, ctx.key, { idempotencyKey }).nap(toolSeconds),
+      how,
+      config.signal,
+    );
+  },
+  { name: 'nap', description: NAP, schema: z.object({}) },
+);
+
+const tools = [nap];
+const app = new StateGraph(MessagesAnnotation)
+  .addNode('model', async ({ messages: thread }, config) => ({
+    messages: [await runs.get(sessionContext(config))!.model.bindTools(tools).invoke(thread)],
+  }))
+  .addNode('tools', new ToolNode(tools))
+  .addEdge('__start__', 'model')
+  .addConditionalEdges('model', toolsCondition)
+  .addEdge('tools', 'model')
+  .compile({ checkpointer: new SqlCheckpointSaver() });
 
 export async function answer(
   ctx: restate.SessionContext,
@@ -156,9 +169,13 @@ export async function answer(
     againId?: string;
   } & Napping = {},
 ) {
-  const model = new SlowModel(seconds, toolSeconds ?? workSeconds, naps, ctx.key, fails, refuses);
-  const how = { suspends, aroundSeconds };
-  const app = appOf(model, ctx, toolSeconds, workSeconds, heeds, how);
+  runs.set(ctx, {
+    model: new SlowModel(seconds, toolSeconds ?? workSeconds, naps, ctx.key, fails, refuses),
+    toolSeconds: toolSeconds ?? 0,
+    workSeconds,
+    heeds,
+    how: { suspends, aroundSeconds },
+  });
   const reply = await ask(ctx, app, message, { requestId });
   if (holds) await holdAfterAsk(ctx);
   if (again === undefined) return reply;

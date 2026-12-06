@@ -278,41 +278,44 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { ask, messages, spans, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { ask, messages, runConfig, sessionContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 
-// A tool that reaches its invocation's ctx, built with the app for each invocation.
-const double = (ctx: restate.SessionContext) =>
-  tool(async ({ n }, { toolCall }) => \`\${2 * n} (\${ctx.key}:\${toolCall?.id})\`, {
+// A tool and a graph compiled once at module scope; each invocation passes its ctx through ask() or runConfig().
+const double = tool(
+  async ({ n }, config) => {
+    const ctx = sessionContext(config);
+    return \`\${2 * n} (\${ctx.key}:\${config.toolCall?.id})\`;
+  },
+  {
     name: 'double',
     description: 'Doubles a number.',
     schema: z.object({ n: z.number() }),
-  });
-const appOf = (ctx: restate.SessionContext) => {
-  const tools = [double(ctx)];
-  return new StateGraph(MessagesAnnotation)
-    .addNode('model', async () => ({ messages: [] }))
-    .addNode('tools', new ToolNode(tools))
-    .addEdge('__start__', 'model')
-    .addConditionalEdges('model', toolsCondition)
-    .addEdge('tools', 'model')
-    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
-};
+  },
+);
+const app = new StateGraph(MessagesAnnotation)
+  .addNode('model', async () => ({ messages: [] }))
+  .addNode('tools', new ToolNode([double]))
+  .addEdge('__start__', 'model')
+  .addConditionalEdges('model', toolsCondition)
+  .addEdge('tools', 'model')
+  .compile({ checkpointer: new SqlCheckpointSaver() });
 
 export const teller = restate.sessionObject({
   name: 'teller',
   handlers: {
-    chat: (ctx, message: string) => ask(ctx, appOf(ctx), message, { requestId: ctx.request.id }),
+    chat: (ctx, message: string) => ask(ctx, app, message, { requestId: ctx.request.id }),
+    custom: (ctx) => ctx.stoppable((signal) => app.invoke({ messages: [] }, runConfig(ctx, { signal }))),
   },
   views: {
     history: async (ctx) => (await messages(ctx.db)).map((m) => m.getType()),
   },
 });
-const loaded = [ask, messages, spans, SqlCheckpointSaver].every((f) => typeof f === 'function');
+const loaded = [ask, messages, runConfig, sessionContext, SqlCheckpointSaver].every((f) => typeof f === 'function');
 console.log(loaded && Object.keys(teller).length > 0 ? '@restatedev/agents/langgraph runs' : 'no LangGraph integration');
 
 // Types, not run: a view's context cannot be passed to \`ask\`.
 // @ts-expect-error
-export const noAsk = (ctx: restate.ViewContext) => ask(ctx, appOf(ctx as unknown as restate.SessionContext), 'Hello');
+export const noAsk = (ctx: restate.ViewContext) => ask(ctx, app, 'Hello');
 `,
 );
 run(process.execPath, ['langgraph.ts'], { cwd: app });

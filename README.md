@@ -138,22 +138,22 @@ Install `@restatedev/agents` with `@restatedev/sessions` and LangGraph's package
 npm install @restatedev/agents @restatedev/sessions @langchain/langgraph@^1.7.3 @langchain/langgraph-checkpoint@^1.2.2 @langchain/core@^1.4.0
 ```
 
-Compile your graph with `SqlCheckpointSaver` from `@restatedev/agents/langgraph` over `ctx.db`, run turns with `ask`,
-and read the thread in a view with `messages` ([`basic/langgraph.ts`](packages/examples/basic/langgraph.ts)):
+Compile your graph once with `SqlCheckpointSaver` from `@restatedev/agents/langgraph`, run turns with `ask` (tools read
+`ctx` via `sessionContext(config)`), and read the thread in a view with `messages`
+([`basic/langgraph.ts`](packages/examples/basic/langgraph.ts)):
 
 ```ts
-const app = (ctx: restate.SessionContext) => {
-  const tools = [transfer(ctx)];
-  return new StateGraph(MessagesAnnotation)
-    .addNode('model', async ({ messages: thread }) => ({ messages: [await model.bindTools(tools).invoke(thread)] }))
-    .addNode('tools', new ToolNode(tools))
-    .addEdge('__start__', 'model')
-    .addConditionalEdges('model', toolsCondition)
-    .addEdge('tools', 'model')
-    .compile({ checkpointer: new SqlCheckpointSaver(ctx.db) });
-};
+const tools = [transfer];
+const modelWithTools = model.bindTools(tools);
+const app = new StateGraph(MessagesAnnotation)
+  .addNode('model', async ({ messages: thread }) => ({ messages: [await modelWithTools.invoke(thread)] }))
+  .addNode('tools', new ToolNode(tools))
+  .addEdge('__start__', 'model')
+  .addConditionalEdges('model', toolsCondition)
+  .addEdge('tools', 'model')
+  .compile({ checkpointer: new SqlCheckpointSaver() });
 
-chat: (ctx, message: string) => ask(ctx, app(ctx), message),
+chat: (ctx, message: string) => ask(ctx, app, message),
 history: async (ctx) =>
   (await messages(ctx.db)).flatMap((m) => {
     if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
