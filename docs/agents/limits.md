@@ -149,6 +149,15 @@ it; when you must, look at the callee.
 the thread's last message, the error answer goes after that message, not
 after the call. Today: nothing to do.
 
+**A `ctx.rpc` made by a tool or node after a delivered cancellation still runs**
+(S-19, C-5). `sessionContext(config)` throws if `config.signal` has already
+aborted, so a tool or node starting after the cancellation gets no context; one
+that already got `ctx` before the cancellation, was busy with its own work, and
+makes a `ctx.rpc` after it still makes the call and leaves the callee running
+while the turn has ended cancelled (the runtime's rule for a call made after a
+delivered cancellation, S-19). Today: check `config.signal?.aborted` before a
+call that must not happen after a cancellation.
+
 ## Exactly
 
 [Section 7 of the specification](../semantics.md#7-known-limits-and-open-decisions)
