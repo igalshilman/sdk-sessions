@@ -199,6 +199,13 @@ export class AttemptDriver {
   private theInput: VmInput | undefined;
   /** Restate closed the request body. */
   private inputClosed = false;
+  /** Input reached the VM since a tick last took notifications: a notification may wait in it. */
+  private unread = false;
+  /**
+   * Restate closed the body with input unread: the VM then answers the shutdown first, and a
+   * notification that waited (a cancellation) is never taken.
+   */
+  private closedUnread = false;
   /** The process ends the attempt itself (`goAway`). */
   private wentAway = false;
   /** The attempt's end was written: the function's value or terminal error, or a retryable failure. */
@@ -217,6 +224,7 @@ export class AttemptDriver {
   // --- Input and output
 
   notifyInput(chunk: Uint8Array): void {
+    this.unread = true;
     this.vm.notifyInput(chunk);
     this.schedule();
   }
@@ -224,6 +232,7 @@ export class AttemptDriver {
   /** The end of the request body. While the handler runs, this means Restate shut the attempt down. */
   notifyInputClosed(): void {
     this.inputClosed = true;
+    this.closedUnread = this.unread;
     this.vm.notifyInputClosed();
     this.schedule();
   }
@@ -298,6 +307,7 @@ export class AttemptDriver {
       this.waiting.delete(handle);
       waiting.reject(new Error('the atomic group of this action was aborted'));
     }
+    this.unread = false;
     let notification: VmNotification | null;
     try {
       while ((notification = this.vm.takeNotification()) !== null) {
@@ -336,6 +346,7 @@ export class AttemptDriver {
       !this.wentAway &&
       !this.finished &&
       !this.cancellationIn &&
+      !this.closedUnread &&
       this.stop.alive === 0 &&
       this.waiting.size === 0 &&
       [...this.calls.values()].every((call) => call.done);
@@ -360,7 +371,8 @@ export class AttemptDriver {
   /**
    * Whether Restate shut the attempt down while nothing kept it alive and it
    * waited on nothing of Restate's: it closed the request body, the attempt
-   * had written no end of its own and knew of no cancellation, no scope
+   * had written no end of its own and knew of no cancellation (nor had input
+   * unread when the body closed, which may hold one), no scope
    * counted and no database call waited (`Stop.alive` 0), and no action's
    * result was outstanding, a call's answer included. Restate then starts the
    * next attempt at once (S-11). Set as the attempt ends; `serveSession` logs
