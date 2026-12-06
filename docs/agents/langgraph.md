@@ -42,8 +42,9 @@ reads `OPENAI_API_KEY`. Set it where you start the service:
 OPENAI_API_KEY=… node docs/langgraph-teller.ts    # from packages/examples
 ```
 
-A wrong key fails the model request, and LangGraph's error is retryable:
-the attempt fails, Restate retries the invocation
+A wrong key fails the model request with the provider's refusal (a 401),
+which ends the invocation with a `TerminalError` that gives the provider's
+message; Restate does not retry it
 ([when things go wrong](#when-things-go-wrong)).
 
 ## Configure once
