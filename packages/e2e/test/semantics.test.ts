@@ -718,6 +718,8 @@ describe.skipIf(skip)('the semantics of a session handler, against a Restate ser
       const id = await send('Sem/n6/ignores', { next: 'send' });
       await cancelWhileHeld(id, 'n6');
       expect(await attach(id)).toMatchObject({ status: 200, body: 'ok,ok,CancelledError,ok' });
+      // The caller's answer can come before the send's invocation shows in Restate's tables: wait for it, then count.
+      await until('the send’s invocation', async () => (await made(id, 'SemEcho/n6/echo')).length > 0);
       expect(await made(id, 'SemEcho/n6/echo')).toHaveLength(1);
     });
 
