@@ -71,38 +71,32 @@ sequenceDiagram
 ```
 
 - `ctx.invocation.signal(name)` reads the signals of that name the invocation received: one queue per name, in the
-  order they arrived, from 0. Reading never consumes a signal: `next(i)` is the signal at `i`, for every attempt that
-  asks, as often as it asks.
-- A signal sent before the handler reads it waits for it: the invocation keeps its signals for as long as it runs.
-- `next(i)` waits until the signal at `i` has arrived, and is answered at once if it has. It is a wait on Restate, as a
-  call is: outside `ctx.working` and `ctx.stoppable`, an attempt that waits longer than the inactivity timeout is shut
-  down and the invocation suspends. The signal wakes it, and the next attempt runs the handler from its first line
-  ([long work](long-work.md#what-suspends)).
-- The receiver keeps no position. A handler that handles each signal once keeps its own, as `collect` keeps `next` in
-  `ctx.invocation.storage`: the next attempt starts where the last position it stored says.
-- Storing the position and committing the row are two writes. An attempt that ends between them (a crash, a SIGTERM)
-  leaves the row without the position, and the next attempt handles that signal again. `collect` keys its row by the
-  signal's index, so the second insert does nothing. A handler whose work is a database write can instead keep its
-  position in a table of its own, written in the same transaction as the work: then the two are one commit.
-- A signal's payload is read with the handler's `serde` option, JSON by default. A signal that carries nothing reads as
-  `undefined`. A signal that carries a failure rejects `next` with that `TerminalError`.
-- A cancellation rejects a `next` that waits with a `CancelledError`, as it rejects a call's result
+  order they arrived, from 0, kept for as long as the invocation runs. `next(i)` is the signal at `i`, for every
+  attempt that asks, as often as it asks: reading consumes nothing.
+- `next(i)` waits for that signal, and is answered at once if it has arrived. It is a wait on Restate, as a call is:
+  an attempt that waits past the inactivity timeout outside `ctx.working` and `ctx.stoppable` is shut down, the
+  invocation suspends, and the signal starts the next attempt from the handler's first line
+  ([long work](long-work.md#what-suspends)). A cancellation rejects it with a `CancelledError`
   ([cancellation](cancellation.md)).
-- A handler sends a signal to another invocation with `sendSignal(ctx, invocationId, name, bytes)` of
-  `@restatedev/sessions/internal`, provisional.
+- The receiver keeps no position, and there is no listing of the signals received so far: an attempt cannot learn how
+  many have arrived without waiting for the next. A handler that handles each signal once keeps its own position, as
+  `collect` keeps `next` in `ctx.invocation.storage`.
+- Storing the position and committing the row are two writes. An attempt that ends between them (a crash, a SIGTERM)
+  leaves the row without the position, and the next attempt handles that signal again: `collect` keys its row by the
+  signal's index, so the second insert does nothing. Work that is a database write can keep its position in a table
+  of its own instead, in the same transaction: then the two are one commit.
+- A payload is read with the handler's `serde` option, JSON by default. A signal that carries nothing reads as
+  `undefined`; one that carries a failure rejects `next` with its `TerminalError`.
 
 ## The storage
 
-- `ctx.invocation.storage` has `get(key)`, which answers `null` for a key never set or cleared, `set(key, value)` and
-  `clear(key)`. Values are written and read with the handler's `serde` option, JSON by default.
-- Every attempt of the invocation finds it, after a retry or a suspension. Another invocation, of the same key or
-  not, does not see it, and it ends with the invocation. It is not part of the key's database: a view does not read
-  it.
-- `set` and `clear` return nothing: Restate applies them in the order the attempt made its actions.
+- `get(key)` answers `null` for a key never set or cleared; `set(key, value)` and `clear(key)` return nothing, and
+  Restate applies them in the order the attempt made its actions. Values are read and written with the handler's
+  `serde` option.
+- Every attempt of the invocation finds it. Another invocation, of the same key or not, does not, and it ends with the
+  invocation. It is not part of the key's database.
 - A view has no `ctx.invocation`. On an attempt not served by Restate (a test's host, see [testing](testing.md)), its
   calls throw a `TerminalError`.
-- There is no listing of the signals received so far, and `next` takes its index: an attempt cannot learn how many
-  signals of a name have arrived without waiting for the next one.
 
 ## Exactly
 

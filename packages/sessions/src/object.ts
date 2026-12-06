@@ -131,20 +131,18 @@ export interface SessionContext {
   span<T>(name: string, fn: () => Promise<T>): Promise<T>;
   /**
    * What belongs to this invocation alone: its storage, and the signals it
-   * received. On an attempt not served by Restate (a test's), each of their
-   * calls throws a `TerminalError`.
+   * received. Values go through the handler's `serde` (JSON by default). On
+   * an attempt not served by Restate (a test's), each call throws a
+   * `TerminalError`.
    */
   readonly invocation: Invocation;
 }
 
-/** See {@link SessionContext.invocation}. Values go through the handler's `serde` (JSON by default). */
 interface Invocation {
   /**
-   * The invocation's own key/value storage: every attempt of the invocation
-   * finds it, no other invocation does, and it ends with the invocation.
-   * `get` is `null` for a key never set or cleared. `set` and `clear` return
-   * nothing: Restate applies them in the order the attempt made its actions,
-   * and a `get` of the same attempt sees them at once.
+   * Every attempt of the invocation finds it, no other invocation does, and
+   * it ends with the invocation. `get` is `null` for a key never set or
+   * cleared.
    */
   readonly storage: {
     get<T>(key: string): Promise<T | null>;
@@ -153,19 +151,17 @@ interface Invocation {
   };
   /**
    * The signals named `name` this invocation received, in arrival order,
-   * from 0: one queue per name, which reading never consumes. A signal is
-   * sent through Restate's admin API (`POST /invocations/<id>/signals/<name>`).
+   * from 0, never consumed. Restate's admin API sends one:
+   * `POST /invocations/<id>/signals/<name>`.
    */
   signal<T = unknown>(name: string): SignalReceiver<T>;
 }
 
 interface SignalReceiver<T> {
   /**
-   * The signal at `index`, waited for: its payload, or a rejection with the
-   * `TerminalError` it carries. Every call is a new read, answered at once
-   * for a signal that has arrived; the receiver keeps no position. A wait on
-   * Restate, as a `ctx.rpc` is: an attempt shut down while it waits
-   * suspends, the signal wakes the invocation, and a cancellation rejects it.
+   * The signal at `index`: its payload, or a rejection with the
+   * `TerminalError` it carries. A wait on Restate, as a `ctx.rpc` is. The
+   * receiver keeps no position: every call is a new read.
    */
   next(index: number): Promise<T>;
 }
@@ -341,8 +337,8 @@ export function contextOf(
   return Object.freeze(HOST.on(context, host));
 }
 
-// The driver is looked up on each call: a test's host has none, and only a call throws for it. A read is
-// quiet, as the driver's are: the attempt's end rejects it, also when nothing awaits it.
+// The driver is looked up on each call: a test's host has none. A read is quiet, as the driver's are: the
+// attempt's end rejects it, also when nothing awaits it.
 function invocationOf(host: AttemptHost, serde: Serde<unknown>): Invocation {
   return {
     storage: {

@@ -1,7 +1,7 @@
 // Session objects on the explicit recovery protocol, against a real Restate
 // server, over as many attempts as an invocation takes: a commit with its
 // send, a call that outlives its attempt, restarts, a SIGTERM, signals, a
-// malformed id, a refused send, invocation storage, cancellation and spans.
+// malformed id, a refused send, cancellation and spans.
 // What the runtime saw is read from the attempt record (`sys_journal_events`).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
@@ -20,7 +20,6 @@ import {
   isWaiting,
   open,
   outcomes,
-  query,
   resolveAwakeable,
   send,
   serve,
@@ -157,15 +156,6 @@ const ledger = restate.sessionObject({
       await ctx.db.execute("INSERT INTO entries (body) VALUES ('after')");
       return caught;
     },
-    /** Invocation storage: attempt 1 notes its step, then waits on nothing until it is shut down. */
-    progress: async (ctx: restate.SessionContext) => {
-      const { storage } = ctx.invocation;
-      if ((await storage.get('step')) === null) {
-        storage.set('step', 'reserved');
-        await gate(`progress/${ctx.key}`);
-      }
-      return `${await storage.get<string>('step')} on attempt ${ctx.request.attempt}`;
-    },
     /** A call the test holds: a cancellation lands while it is under way. */
     held: async (ctx: restate.SessionContext) =>
       ctx.rpc({ service: 'Payments', key: ctx.key, handler: 'slow', input: 'x' }),
@@ -234,7 +224,7 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     ({ close } = await serve([ledger, mailer, payments, oracle]));
   });
   afterAll(async () => {
-    for (const name of ['once/e', 'once/f', 'progress/j']) open(name);
+    for (const name of ['once/e', 'once/f']) open(name);
     await close?.();
   });
 
@@ -382,18 +372,6 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     expect((await attach(target)).body).toMatch(/^shipped on attempt \d$/);
   });
 
-  it('[S-41][A-50] ctx.invocation.storage carries progress across attempts, apart from the object', async () => {
-    const answer = await call('Ledger/j/progress');
-    expect(answer.body).toBe('reserved on attempt 2');
-    const id = await invocationOf('Ledger', 'j', 'progress');
-    expect(await outcomes(id)).toEqual(['restarted', 'returned']);
-    // Not the object's: its state has no `step`.
-    const objectState = await query<{ key: string }>(
-      "SELECT key FROM state WHERE service_name = 'Ledger' AND service_key = 'j'",
-    );
-    expect(objectState.some((r) => r.key === 'step')).toBe(false);
-  });
-
   it('[S-18][S-23][A-7][A-8] a cancellation cancels the call under way and fails its await', async () => {
     const id = await send('Ledger/k/held');
     await until('the held call', () => held.has('Payments/k/slow'));
@@ -407,7 +385,7 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     expect((await callees(id))[0]!.completion_failure).toMatch(/409|[Cc]ancel/);
   });
 
-  it('[S-16][S-21][S-24][A-6][A-7] a suspended invocation wakes on its cancellation, and the next attempt knows it from the start', async () => {
+  it('[S-16][S-21][S-24][S-42][A-6][A-7] a suspended invocation wakes on its cancellation, and the next attempt knows it from the start', async () => {
     const id = await send('Ledger/l/approve');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
     await admin(id, 'cancel');

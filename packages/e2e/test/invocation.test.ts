@@ -1,27 +1,13 @@
 // A handler's `ctx.invocation` against a real Restate server: its storage
 // across a retry and a suspension, and the signals it received, read by index
-// before and while it waits, again by a retry, through a process that goes
-// away between acting on one and storing the position, and under a
-// cancellation; and the docs' example (packages/examples/docs/signals.ts).
+// before and while it waits, again by a retry, and through a process that goes
+// away between acting on one and storing the position; and the docs' example
+// (packages/examples/docs/signals.ts).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
-import { flush, goAway, sendSignal } from '@restatedev/sessions/internal';
+import { goAway } from '@restatedev/sessions/internal';
 import { poll } from '../../examples/docs/signals.ts';
-import {
-  admin,
-  attach,
-  call,
-  causes,
-  gate,
-  isWaiting,
-  open,
-  outcomes,
-  send,
-  serve,
-  signal,
-  skip,
-  until,
-} from './restate.ts';
+import { attach, call, gate, isWaiting, open, outcomes, send, serve, signal, skip, until } from './restate.ts';
 
 /** The invocations whose handler has made the read the test waits for. */
 const reading = new Set<string>();
@@ -71,17 +57,6 @@ const inbox = restate.sessionObject({
       }
       return ctx.db.query('SELECT idx, step, attempt FROM acts ORDER BY rowid');
     },
-    /** A signal read kept alive, marked once made. */
-    waits: async (ctx: restate.SessionContext) => {
-      const read = ctx.invocation.signal('never').next(0);
-      reading.add(ctx.request.id);
-      return ctx.working(() => read);
-    },
-    /** Sends `item` to `target`, and waits until Restate applied it. */
-    item: async (ctx: restate.SessionContext, { target, value }: { target: string; value: string }) => {
-      sendSignal(ctx, target, 'item', new TextEncoder().encode(JSON.stringify(value)));
-      await flush(ctx);
-    },
   },
 });
 
@@ -105,14 +80,14 @@ describe.skipIf(skip)("a handler's ctx.invocation, against a Restate server", ()
     expect((await call('Inbox/a/peek')).body).toBeNull();
   });
 
-  it('[S-42][A-51] a signal sent before the handler reads it and one sent while it waits are read at their indexes, through the admin API and sendSignal', async () => {
+  it('[S-42][A-51] a signal sent before the handler reads it and one sent while it waits are read at their indexes', async () => {
     const id = await send('Inbox/b/takes');
     gates.push(`takes/${id}`);
     await until('the handler at its gate', () => isWaiting(`takes/${id}`));
     await signal(id, 'item', 'early');
     open(`takes/${id}`);
     await until('the second read', () => reading.has(id));
-    await call('Inbox/b2/item', { target: id, value: 'late' });
+    await signal(id, 'item', 'late');
     expect((await attach(id)).body).toEqual(['early', 'late']);
   });
 
@@ -137,14 +112,6 @@ describe.skipIf(skip)("a handler's ctx.invocation, against a Restate server", ()
       { idx: 1, step: 'b', attempt: 2 },
       { idx: 2, step: 'c', attempt: 2 },
     ]);
-  });
-
-  it('[S-18][S-42] a cancellation rejects a read the attempt waits on, and ends the invocation', async () => {
-    const id = await send('Inbox/e/waits');
-    await until('the read', () => reading.has(id));
-    await admin(id, 'cancel');
-    expect((await attach(id)).status).toBe(409);
-    expect(await causes(id)).toEqual([{ kind: 'first' }]);
   });
 
   it("[S-41][S-42] the docs' poll counts each vote once, across a suspension", async () => {
