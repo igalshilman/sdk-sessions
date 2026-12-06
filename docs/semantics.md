@@ -562,8 +562,14 @@ its request id, `options.requestId` as it is, by default `ctx.request.id`
 (pi's `requestId`, LangGraph's `HumanMessage.id`), waits for the run of that
 message to end, and returns the answer's text. A retry finds the message by
 that id and waits for the same run instead of storing it again (T-11, T-12,
-T-21). Source: `packages/agents/src/pi/factory.ts` `withPi`;
-`packages/agents/src/langgraph/factory.ts` `withLangGraph`.
+T-21). pi refuses an id that is empty or holds a lone surrogate or NUL: `ask`
+rejects with pi's `StorageRequestError`, a plain `Error`, without storing its
+message, and a later `ask` in the closure is answered. Source:
+`packages/agents/src/pi/factory.ts` `withPi`;
+`packages/agents/src/langgraph/factory.ts` `withLangGraph`. Read:
+`@earendil-works/pi-durable@1.8.0` `dist/session/session.js`
+`checkReadIdentity`; `@earendil-works/pi-durable@1.8.0` `dist/ids.js`
+`identityProblem`.
 
 **T-3.** `ask` checks nothing of its own, neither the id nor how often it is
 used; what one id is follows the framework. In pi, one request id is one
@@ -618,12 +624,12 @@ call not declared replay-safe ending "interrupted", in one attempt), and its
 `abortLeft`, if it reads the writer row before the first closure's commit
 recorded it, aborts this invocation's own run. Await each closure before
 starting the next. Source: `packages/agents/src/pi/factory.ts` `withPi`. Read:
-`@earendil-works/pi-durable@1.7.0` `dist/harness/submissions.js`
-`admitSubmission`; `@earendil-works/pi-durable@1.7.0`
+`@earendil-works/pi-durable@1.8.0` `dist/harness/submissions.js`
+`admitSubmission`; `@earendil-works/pi-durable@1.8.0`
 `dist/storage/sqlite/commit.js` (the id check of a commit);
-`@earendil-works/pi-durable@1.7.0` `dist/harness/generation.js`
-`endFailedRun`; `@earendil-works/pi-durable@1.7.0` `dist/harness/inbox.js`
-`applyBoundary`; `@earendil-works/pi-durable@1.7.0`
+`@earendil-works/pi-durable@1.8.0` `dist/harness/generation.js`
+`endFailedRun`; `@earendil-works/pi-durable@1.8.0` `dist/harness/inbox.js`
+`applyBoundary`; `@earendil-works/pi-durable@1.8.0`
 `dist/harness/scheduler.js` `open` (running tasks back to pending).
 
 In LangGraph, `ask` finds an id the thread holds (T-21). In one attempt, a
@@ -680,8 +686,8 @@ Read, not tested (no database of an older pi version is at hand): on tables
 an older version left, the same opening migrates them. Source:
 `packages/agents/src/pi/factory.ts` `rootMessages`; `packages/agents/src/langgraph/factory.ts`
 `withLangGraph`. Read:
-`@earendil-works/pi-durable@1.7.0` `dist/storage/sqlite/storage.js`
-`applySqliteMigrationsForSchema`; `@earendil-works/chord@1.7.0`
+`@earendil-works/pi-durable@1.8.0` `dist/storage/sqlite/storage.js`
+`applySqliteMigrationsForSchema`; `@earendil-works/chord@1.8.0`
 `dist/sqlite/migrations.js` `applySqliteMigrations`.
 
 **T-7.** `withPi` takes a handler's context only; `withLangGraph` takes a
@@ -769,7 +775,7 @@ call id, when the tool was declared `replay: 'safe'` and still is (A-16, A-32).
 Otherwise pi answers the call with an error result ("interrupted and may have
 partially run") and the run goes on: the model is asked with that result.
 Source: `packages/agents/src/pi/tools.ts` `keptTools`. Read:
-`@earendil-works/pi-durable@1.7.0` `dist/harness/tool.js` `ToolTask`.
+`@earendil-works/pi-durable@1.8.0` `dist/harness/tool.js` `ToolTask`.
 
 **T-15.** A model request that fails is retried by pi inside the attempt if pi
 deems the error retryable, under its retry policy; when the policy gives up,
@@ -816,13 +822,13 @@ aborts the invocation's own runs. A table of yours named
 key), and with it `harness()` and `ask`. Source:
 `packages/agents/src/pi/left.ts` `abortLeft`; `packages/agents/src/pi/storage.ts`
 `recordWriter`, `lastWriter`, `SqlKvDatabase.transaction`. Read:
-`@earendil-works/pi-durable@1.7.0` `dist/storage/sqlite/storage.js`
+`@earendil-works/pi-durable@1.8.0` `dist/storage/sqlite/storage.js`
 `SqliteStorage.open` (migrations), `SqliteStorage.commit` (a transaction);
 `dist/harness/harness.js` `ConversationImpl.abort` (resumes the scheduler,
 then aborts); `dist/harness/scheduler.js` `abortConversation` (the marks'
 commit queued before its first await), `#kick` (dispatch in a microtask);
 `dist/session/session.js` `#enqueue` (commits in the order queued);
-`@earendil-works/chord@1.7.0` `dist/sqlite/migrations.js`
+`@earendil-works/chord@1.8.0` `dist/sqlite/migrations.js`
 `applySqliteMigrations`.
 
 **T-17.** The `tools` option's tools are installed in the closure's registry as
@@ -834,7 +840,7 @@ runs, at `ask`'s submit (A-17). A tool missing then ends the call with "Tool
 <name> was interrupted and may have partially run", and the run goes on.
 Source:
 `packages/agents/src/pi/factory.ts` `withPi`; `packages/agents/src/pi/tools.ts`
-`keptTools`. Read: `@earendil-works/pi-durable@1.7.0`
+`keptTools`. Read: `@earendil-works/pi-durable@1.8.0`
 `dist/harness/registry.js` `install` (an extension of a known name replaces
 it).
 
@@ -848,26 +854,39 @@ writes nothing. Source: `packages/agents/src/pi/factory.ts` `withPi`, `rootMessa
 **T-39.** Each model request and each tool call of a turn is a span of the
 invocation (`ctx.span`), shown in Restate's UI; the spans observe only. A
 model request (a request through the models `keptModels` wraps) is a span
-`model <provider>/<model id>`, opened once the request is made and ended when
-its response ends (a stream's `result()`, a request's promise); it ends with
-an error when the response ended in one (`stopReason` `error` or `aborted`:
-its `errorMessage`, cut to 1000 characters) or the request rejected. Nothing
-runs inside it, so pi's commits around the request are not under it. A tool
-call is a span `tool <name>` inside the tool's scope and around its `execute`
-alone: what `execute` does (a `ctx.rpc`, a `ctx.span`, the commit of a
-statement or a transaction on `ctx.db`, S-39) is nested under it, and it ends
-with the tool's error when `execute` throws. pi's own commits, which store
-each step, are made outside `execute`, so under no model or tool span. Two tool
-calls at work at once are two spans, each with what its own tool does under it.
-All of them are inside the span the closure runs in, if any. With them, pi makes
-the same requests in the same order, gets the same values and errors in the same
-places, and makes the same commits, calls and attempts; the scopes are the same.
-Each span is two actions the attempt writes (its start and its end; no commit),
-which count as output for the heartbeat as any output does (S-9). A span open
-when the attempt ends (a tool that suspends in `ctx.suspendable`, a crash) has
-no end in that attempt's record; the next attempt opens a new one when it runs
-the step again. Source: `packages/agents/src/pi/keepalive.ts` `keptModels`,
-`observed`; `packages/agents/src/pi/tools.ts` `keptTools`;
+`model <provider>/<model id>`, opened once the request is made, and also when
+its method throws as it is called: the span then ends with the throw, before
+the caller gets it as without the span (from a stream method a throw, the span
+ended first; from a request method a rejection, as `ctx.stoppable` makes it).
+It ends when its response ends (a stream's `result()`, a request's promise),
+with an error when the response ended in one (`stopReason` `error` or
+`aborted`: its `errorMessage`) or the request rejected (its message); either
+is cut to 1000 characters. A stream's span ends sooner when its keep-alive
+ends before its result settles: with the error `abandoned` when its consumer
+stops reading, `aborted` when the stop signal or the caller's signal aborts it
+(a signal already aborted when the stream is made included). A result that
+has settled when that happens, in the same turn or before, still ends the span
+with its own outcome. The caller gets the request's value or error one step
+after the span's function settles, so the span ends before a span of the
+caller that awaits the request or lets its throw through, and a rejection the
+caller leaves unhandled is reported as without the span (a stream's `result()`
+makes that promise when first asked). Nothing runs inside it, so pi's commits
+around the request are not under it. A tool call is a span `tool <name>`
+inside the tool's scope and around its `execute` alone: what `execute` does (a
+`ctx.rpc`, a `ctx.span`, the commit of a statement or a transaction on
+`ctx.db`, S-39) is nested under it, and it ends with the tool's error when
+`execute` throws. pi's own commits, which store each step, are made outside
+`execute`, so under no model or tool span. Two tool calls at work at once are
+two spans, each with what its own tool does under it. All of them are inside
+the span the closure runs in, if any. With them, pi makes the same requests in
+the same order, gets the same values and errors in the same places, and makes
+the same commits, calls and attempts; the scopes are the same. Each span is
+two actions the attempt writes (its start and its end; no commit), which count
+as output for the heartbeat as any output does (S-9). A span open when the
+attempt ends (a tool that suspends in `ctx.suspendable`, a crash) has no end in
+that attempt's record; the next attempt opens a new one when it runs the step
+again. Source: `packages/agents/src/pi/keepalive.ts` `keptModels`, `observed`,
+`keptStream`; `packages/agents/src/pi/tools.ts` `keptTools`;
 `packages/sessions/src/driver.ts` `AttemptDriver.inSpan`.
 
 ### LangGraph
@@ -1263,13 +1282,13 @@ shut down repeatedly, would back off or pause. Notice: `test/protocol.test.ts`
 timing; growing retry counts. Not observed by a check: that such a restart is
 not counted against the policy (no check exhausts it).
 
-### pi (`@earendil-works/pi-durable`, read at 1.7.0; `peerDependencies` allows `~1.7.0`)
+### pi (`@earendil-works/pi-durable`, read at 1.8.0; `peerDependencies` allows `~1.8.0`)
 
 **A-15.** A submission whose request id the conversation already holds returns
 the stored submission without writing. Breaks: T-12: a retry submits the
 message a second time; T-3: a second `ask` under one id stores its message. Notice: `pi.test.ts` "answers a retried attempt of the
 same request without submitting the message again". Read:
-`@earendil-works/pi-durable@1.7.0` `dist/harness/submissions.js`
+`@earendil-works/pi-durable@1.8.0` `dist/harness/submissions.js`
 `admitSubmission`.
 
 **A-16.** A tool call cut off in its `execute` phase runs again under the same
@@ -1277,7 +1296,7 @@ call id only if the stored and the current tool both say `replay: 'safe'`;
 otherwise it ends with an "interrupted" error result and the run continues.
 Breaks: T-14, U-3. Notice: `pi.test.ts` "runs again a tool call of the `tools`
 option a crash cut off, under the same call id". Read:
-`@earendil-works/pi-durable@1.7.0` `dist/harness/tool.js` `ToolTask`.
+`@earendil-works/pi-durable@1.8.0` `dist/harness/tool.js` `ToolTask`.
 
 **A-17.** `Harness.open` counts a restart of every task it finds running
 (`restartLimit`, default 5, ends a task cut off that often) but runs none: pi's
@@ -1289,16 +1308,16 @@ not reach a left run's next model request before `abortLeft`'s abort is
 committed. `abortLeft`'s abort resumes the scheduler too; it aborts only when
 no live run is this invocation's own (T-16), so no cut-off call of this
 invocation's runs inside `harness()`. Breaks: T-12, T-16, T-17,
-U-3. Notice: `pi-rules.test.ts` T-17 and A-17 tests. Read: `@earendil-works/pi-durable@1.7.0`
-`dist/harness/scheduler.js` `restarts`; `@earendil-works/pi-durable@1.7.0`
+U-3. Notice: `pi-rules.test.ts` T-17 and A-17 tests. Read: `@earendil-works/pi-durable@1.8.0`
+`dist/harness/scheduler.js` `restarts`; `@earendil-works/pi-durable@1.8.0`
 `dist/harness/agent.js` `DEFAULT_RESTART_LIMIT`.
 
 **A-18.** pi charges a model request cut off by a restart as a failed attempt of
 `settings.retry` (default 3 retries from a base delay of 2 s), as it does a
 retryable model error, and ends the run unanswered once the policy gives up.
 Breaks: T-13, T-15. Notice: `pi-rules.test.ts` T-13 tests. Read:
-`@earendil-works/pi-durable@1.7.0` `dist/harness/generation.js` `interrupted`;
-`@earendil-works/pi-durable@1.7.0` `dist/harness/agent.js`
+`@earendil-works/pi-durable@1.8.0` `dist/harness/generation.js` `interrupted`;
+`@earendil-works/pi-durable@1.8.0` `dist/harness/agent.js`
 `DEFAULT_RETRY_POLICY`.
 
 **A-19.** pi stores the input before the run's first model request, stores an
@@ -1318,7 +1337,7 @@ ends the call's task `failed`, and goes on with the run: the next model
 request has that result. Read in pi, not tested: while pi aborts the call's
 task, a throw ends it as aborted instead. Breaks: what a tool's author can expect of a throw
 (a `TerminalError` would end the turn). Notice: `pi.test.ts` "answers a tool
-that throws". Read: `@earendil-works/pi-durable@1.7.0`
+that throws". Read: `@earendil-works/pi-durable@1.8.0`
 `dist/harness/tool.js` `run`.
 
 **A-48.** pi starts a background compaction (a summarization request) in
@@ -1335,8 +1354,8 @@ inside the turn and waits for it before the request. With
 `backgroundTokens: 0` pi starts no background compaction, and compacts only
 so, inside the turn. Breaks: what a turn costs (a cut-off summarization
 request per turn) and when the context shrinks. Notice: `pi.test.ts` A-48 tests. Read:
-`@earendil-works/pi-durable@1.7.0` `dist/harness/generation.js`
-`thresholdCompaction`; `@earendil-works/pi-durable@1.7.0`
+`@earendil-works/pi-durable@1.8.0` `dist/harness/generation.js`
+`thresholdCompaction`; `@earendil-works/pi-durable@1.8.0`
 `dist/harness/compaction.js` `createCompaction`.
 
 **A-46.** `Harness.root(context, { agent })` applies `agent` only in the commit
@@ -1345,8 +1364,8 @@ unchanged. A conversation's agent changes only through pi's own `configure`
 on it (`Conversation.configure`). Breaks: T-11 (a deployment whose factory
 names another model would, or would not, change keys that chatted). Notice:
 `pi.test.ts` "keeps the agent a conversation was created with" and "pi's
-configure on the root". Read: `@earendil-works/pi-durable@1.7.0`
-`dist/harness/harness.js` `#create`; `@earendil-works/pi-durable@1.7.0`
+configure on the root". Read: `@earendil-works/pi-durable@1.8.0`
+`dist/harness/harness.js` `#create`; `@earendil-works/pi-durable@1.8.0`
 `dist/harness/agent.js` `configure`.
 
 ### LangGraph (`@langchain/langgraph` read at 1.7.3, allowed `^1.7.3`; `@langchain/core` 1.4.0, allowed `^1.4.0`)
@@ -1499,7 +1518,7 @@ call's id in the next turn"; a tool the model called that never ran. Read:
 | S-12            | After a handler's end is written, the stop signal and `attemptCompletedSignal` abort with `AttemptShutDown`, which names a shutdown.                                                                                                                                                                                                        | A reason that names the attempt's normal end.                                                                                                                                                                                       |
 | S-37            | A `ctx.db` call from work started before a transaction, which its body awaits, deadlocks instead of being refused.                                                                                                                                                                                                                          | Track the calls queued before the transaction, and refuse an await of one inside the body.                                                                                                                                          |
 | S-40            | An invocation cancelled while its handler waits with nothing keeping it alive is restarted at every inactivity timeout as well (each next attempt starts with the cancellation owed, which nothing takes while it waits), and logs no warning.                                                                                              | Log the warning for it too, naming the owed cancellation: the package's (`AttemptDriver.endedUnkept` drops the cancellation's guard). That such an invocation is restarted at all, and not ended as cancelled, is Restate's (A-14). |
-| A-48            | A background compaction pi starts is aborted when the closure ends unless it finished first: with short turns, each turn past the threshold pays for a cut-off summarization request until pi compacts inside a turn.                                                                                                                       | Wait for pi's background tasks before closing (pi 1.7.0's `waitForIdle` does not cover them); today, `settings.compaction.backgroundTokens: 0`.                                                                                     |
+| A-48            | A background compaction pi starts is aborted when the closure ends unless it finished first: with short turns, each turn past the threshold pays for a cut-off summarization request until pi compacts inside a turn.                                                                                                                       | Wait for pi's background tasks before closing (pi 1.8.0's `waitForIdle` does not cover them); today, `settings.compaction.backgroundTokens: 0`.                                                                                     |
 | A-13, C-8       | A cancellation of an invocation that waits for its retry takes effect only when the retry is due.                                                                                                                                                                                                                                           | Restate's to change; keep retry delays short.                                                                                                                                                                                       |
 | T-3, T-16       | An explicit request id whose run its invocation left in flight (cancelled, killed) is aborted by the next invocation, so a later `ask` under that id rejects with `unanswered: aborted`; pi on another host would resume the run and answer it.                                                                                             | Keep the run of a live input whose id the new `ask` names: decided at `ask`, after `harness()` has aborted.                                                                                                                         |
 | T-3             | Two closures at once on a key's storage are not supported. When both open before either writes, pi refuses the second's first commit with a plain `Error`, and Restate retries the invocation; a closure opened while the other's run is in flight may run that run's tasks again, or abort it (read in pi, not observed).                  | Share one writing Harness per attempt across closures.                                                                                                                                                                              |
@@ -1648,7 +1667,7 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 | S-39 |  | `test/protocol.test.ts` "spans nest what is done inside them; a transaction opens none, and its commit is in the span it runs in"; `test/span-commits.test.ts` "a statement's commit outside a transaction, and a transaction's, are nested under the span they run in; a key's first invocation also commits the schema, under no span"; `test/span-commits.test.ts` "a read in a span commits nothing, and the statement after the span commits under none"; `test/span-commits.test.ts` "a statement started in a span that ends before it commits is nested under that span, and the handler answers"; `test/span-commits.test.ts` "a text of several statements in one call, in a span, commits once, nested under the span"; `test/span-commits.test.ts` "on a database beside the object's, a statement's and a transaction's commit are nested under the span they run in" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without shared-core's VM (`driver.test.ts` drives the driver on a VM of its own, for which waits a cancellation takes), so these are checked against the runtime image (`test/*.test.ts`). |  |
 | S-40 | `sessions/test/driver.test.ts` "counts when no scope is open, no database call waits, and no result is outstanding; a call already answered is not"; `sessions/test/driver.test.ts` "does not count with a call outstanding, awaited or not: Restate suspends the invocation on it"; `sessions/test/driver.test.ts` "does not count with a signal read outstanding"; `sessions/test/driver.test.ts` "does not count while a scope counts, or a database call waits (the keep-alive)"; `sessions/test/driver.test.ts` "does not count when the process ends the attempt (goAway), even with the body closed in the same turn"; `sessions/test/driver.test.ts` "does not count when the VM failed the attempt as the body closed"; `sessions/test/driver.test.ts` "does not count when the VM closed without Restate closing the body"; `sessions/test/driver.test.ts` "does not count after the attempt's end was written: a value, or a retryable failure"; `sessions/test/driver.test.ts` "does not count once the attempt knew of a cancellation"; `sessions/test/driver.test.ts` "counts when Restate closes the body with nothing outstanding"; `sessions/test/driver.test.ts` "does not count when the cancel signal was taken before the body closed"; `sessions/test/driver.test.ts` "does not count when the cancel signal arrived and the body closed before a tick took it" | `test/logging.test.ts` "an attempt that waits with nothing keeping it alive: Restate restarts it at its inactivity timeout, the next waits again, and each restarted attempt logs one warning"; `test/logging.test.ts` "the same wait in ctx.working: kept alive, it answers in one attempt, and no line is logged"; `test/logging.test.ts` "an attempt that suspends on a call awaited outside any scope: no line; the next attempt answers"; `test/logging.test.ts` "an attempt that suspends on a call whose callee sleeps durably, outside any scope and in ctx.suspendable: no line; the next attempt answers"; `test/logging.test.ts` "an attempt that suspends on a signal read outside any scope: no line; the signal starts the next attempt, which answers"; `test/logging.test.ts` "an attempt the process ends (a SIGTERM) while it waits with nothing keeping it alive: no line; the next attempt answers"; `test/logging.test.ts` "an attempt that learned of a cancellation, then waits with nothing keeping it alive past the inactivity timeout: no line; the next attempt ends cancelled"; `test/logging.test.ts` "an attempt killed, or paused, while it waits with nothing keeping it alive: no line (Restate breaks the request off)" |  |  |
 | T-1 | `agents/test/langgraph.test.ts` "builds the app for each invocation, with its own context: a tool of one is not in the next"; `agents/test/pi-rules.test.ts` "calls the `tools` option once per call, before the closure runs, also when the closure only reads"; `agents/test/pi.test.ts` "hands each invocation its own registry: a tool installed in one is not in the next"; `agents/test/pi.test.ts` "calls the `tools` option once per invocation, with its ctx: each turn's tool is bound to its own" |  |  | decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself. |
-| T-2 | `agents/test/langgraph.test.ts` "resumes a run its attempt died in, without asking the model again, continues the thread, and a view reads it"; `agents/test/langgraph.test.ts` "a second ask under the same request id returns the first's answer, asks nothing and stores nothing; under another id it is a second turn"; `agents/test/pi-rules.test.ts` "answers two asks under different ids in one invocation, one after the other: two model requests, the history in order"; `agents/test/pi-rules.test.ts` "a requestId of null, or options of null, is the invocation id"; `agents/test/pi.test.ts` "answers a retried attempt of the same request without submitting the message again" | `real-model.ts` "a turn that uses the tool is answered; the callee ran once"; `turns.ts` "Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once"; `turns.ts` "the service killed during a model request and started again: the request is made again once, the turn answered, its message stored once"; `turns.ts` "two asks under different request ids in one invocation: both answered, one model request each, the history in order" |  |  |
+| T-2 | `agents/test/langgraph.test.ts` "resumes a run its attempt died in, without asking the model again, continues the thread, and a view reads it"; `agents/test/langgraph.test.ts` "a second ask under the same request id returns the first's answer, asks nothing and stores nothing; under another id it is a second turn"; `agents/test/pi-rules.test.ts` "answers two asks under different ids in one invocation, one after the other: two model requests, the history in order"; `agents/test/pi-rules.test.ts` "a requestId of null, or options of null, is the invocation id"; `agents/test/pi-rules.test.ts` "a requestId %s is refused by pi: ask rejects with pi's StorageRequestError, a plain Error, its message not stored; the next ask in the closure is answered"; `agents/test/pi.test.ts` "answers a retried attempt of the same request without submitting the message again" | `real-model.ts` "a turn that uses the tool is answered; the callee ran once"; `turns.ts` "Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once"; `turns.ts` "the service killed during a model request and started again: the request is made again once, the turn answered, its message stored once"; `turns.ts` "two asks under different request ids in one invocation: both answered, one model request each, the history in order" |  |  |
 | T-3 | `agents/test/langgraph-edges.test.ts` "a run another invocation left in the tool's call, resumed by the next under the same request id: the call is made again under the same key, and reaches one callee invocation"; `agents/test/langgraph.test.ts` "a second ask under the same request id returns the first's answer, asks nothing and stores nothing; under another id it is a second turn"; `agents/test/langgraph.test.ts` "a crash during the second of two asks, in its tool's call: the retry gets the first's stored answer without a model request, and the second's run resumes and completes once"; `agents/test/langgraph.test.ts` "two asks made at once under different ids: two runs from the same checkpoint, each answered, and the thread keeps the run that stored last"; `agents/test/langgraph.test.ts` "an explicit id whose run another invocation left cut off in a tool call, asked again by the next invocation: LangGraph resumes the run, and it answers"; `agents/test/langgraph.test.ts` "an id whose run never ended and that another message followed (%s): ask under it returns, without running, the last message before the next one: %s"; `agents/test/langgraph.test.ts` "an id that differs between attempts: the retry does not find the cut-off message and asks it again, after an error answer to its open call"; `agents/test/pi-rules.test.ts` "two asks made at once, the first fails: the second stays queued and does not settle, also in a retry; the next invocation aborts it"; `agents/test/pi-rules.test.ts` "two asks made at once under `Promise.all`, the first fails: the invocation fails with its error, and the next one aborts the second"; `agents/test/pi-rules.test.ts` "with pi’s `afterFailedRun: "withdraw"`, two asks made at once, the first fails: the second rejects"; `agents/test/pi-rules.test.ts` "with pi’s `followUpMode: "all"`, three asks made at once: the first runs alone, the other two share the next run and its answer"; `agents/test/pi-rules.test.ts` "answers two asks under different ids in one invocation, one after the other: two model requests, the history in order"; `agents/test/pi-rules.test.ts` "answers two asks under different ids made at once: pi runs one turn after the other"; `agents/test/pi-rules.test.ts` "answers a second ask under %s in one attempt with the first's answer: one model request, the second message not stored"; `agents/test/pi-rules.test.ts` "an id that differs between attempts (a random one): the retry keeps the earlier run and submits the message again, two turns, and the tool moves twice"; `agents/test/pi-rules.test.ts` "the same explicit id from another invocation gets the stored submission's answer, without a model request"; `agents/test/pi-rules.test.ts` "the same explicit id from another invocation, its run left in flight: the run is aborted, and the ask rejects unanswered"; `agents/test/pi.test.ts` "answers a second ask under the same request id with the first's answer, and asks nothing"; `agents/test/pi.test.ts` "answers a second ask under the invocation id across %s with the first's answer, and asks nothing"; `agents/test/pi.test.ts` "rejects a second ask under the id of a failed first ask with the first's error, and asks nothing"; `agents/test/pi.test.ts` "two asks made at once in two closures, under %s: each closure's Harness writes pi's storage, and pi refuses the second's commit with a plain Error; the retry answers both"; `agents/test/pi.test.ts` "lets one closure ask and another read the messages in the same invocation" | `turns.ts` "a second ask under the invocation id, from a second factory: the first's answer, the model asked once, the second message not stored"; `turns.ts` "two asks under different request ids in one invocation: both answered, one model request each, the history in order" |  |  |
 | T-4 | `agents/test/langgraph.test.ts` "builds nothing until used, and refuses to be used after its closure ended"; `agents/test/pi.test.ts` "refuses to be used after its closure ended" |  |  | decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself. |
 | T-5 | `agents/test/langgraph-edges.test.ts` "ends the spans a run left open (a run the closure did not wait for) before the span the closure runs in ends"; `agents/test/langgraph-edges.test.ts` "opens no scope and no span for a run a tool starts after the closure ended"; `agents/test/langgraph-rules.test.ts` "releases the scopes its callbacks hold open when the closure returns"; `agents/test/langgraph.test.ts` "releases the scopes still open when the work throws"; `agents/test/pi.test.ts` "closes the Harness when the work throws"; `agents/test/pi.test.ts` "keeps the work's error when closing the Harness fails too"; `agents/test/pi.test.ts` "fails the invocation when closing the Harness fails after the work succeeded" |  |  | decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself. |
@@ -1674,7 +1693,7 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 | T-25 | `agents/test/langgraph.test.ts` "reads no messages on a key never written, in a handler and in a view"; `agents/test/langgraph.test.ts` "reads the thread's messages, and writes, asks and calls nothing, a run another invocation left included" | `turns.ts` "a history read while a turn runs answers at once (a view), without the running turn's answer" |  |  |
 | T-26 | `agents/test/langgraph-rules.test.ts` "new input on a thread with pending tasks discards them: the left tool call does not run"; `agents/test/langgraph-rules.test.ts` "while suspended on a tool's call: the retry starts cancelled and fails at the state read, writes nothing, and the next message answers the open call"; `agents/test/langgraph.test.ts` "answers the tool calls a cancelled turn left open, ahead of the next message"; `agents/test/langgraph.test.ts` "answers every open tool call of the thread, not only those of its last message"; `agents/test/langgraph.test.ts` "a model that reuses a cut-off call's id in the next turn: LangGraph's ToolNode does not run the call, which the error answer already answers"; `agents/test/langgraph.test.ts` "adds no message ahead of the next one when no tool call is open"; `agents/test/langgraph.test.ts` "resumes a retry of the same request, its tool call open, without answering the call itself" | `real-model.ts` "cancelled while the tool's call is in flight: ends cancelled, the callee cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "a turn left by an invocation killed mid-call, then a new message: the open tool call answered ahead of it, the new message answered in one request"; `turns.ts` "a turn left by an invocation killed mid-call, then a new turn whose service is killed in its own tool's call: the left call answered as cut off, the retry resumes the new turn's run, the turn answered, the callee invoked once for it"; `turns.ts` "a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request" |  |  |
 | T-37 | `agents/test/langgraph-rules.test.ts` "reopened after a failure, on a key whose stored database lacks the tables, its next read fails"; `agents/test/langgraph-rules.test.ts` "reopened after a failure, on a key whose stored database has the tables, reads on"; `agents/test/langgraph-rules.test.ts` "in a handler, reopened after a failure on a key never written, reads on: the schema was stored" |  |  | needs a view's session retired by a storage error, which a real server cannot be made to give a view on purpose; the unit test makes one by hand. |
-| T-39 | `agents/test/pi.test.ts` "makes each model request a span `model <provider>/<model id>` and each tool call a span `tool <name>`, in the order pi makes them; the turn is the same"; `agents/test/pi.test.ts` "nests the spans a tool opens under its call's span, and a turn's spans under the span the closure runs in"; `agents/test/pi.test.ts` "two tool calls of one reply, at work at once: a span each, and what each opens is under its own"; `agents/test/pi.test.ts` "a tool that throws: its span ends with the tool's error, and the model gets the error result as without spans"; `agents/test/pi.test.ts` "a model request that fails: its span ends with the provider's error, bounded to 1000 characters" | `test/pi-spans.test.ts` "a turn of two tool rounds: a span per model request and per tool call, in order, the tool's call to another object and its statement's commit nested under its tool span, pi's commits under none"; `test/pi-spans.test.ts` "two tool calls of one reply: a span each, both under no span, each with what its tool does under it, the model request before and after"; `test/pi-spans.test.ts` "a tool that throws: its span ends with the tool's error; a model request that fails: its span ends with the provider's error"; `test/pi-spans.test.ts` "a turn that suspends in a tool: the tool span is left open, with no end in the record; the next attempt opens it again, then the model request" |  |  |
+| T-39 | `agents/test/model-spans.test.ts` "a request inside a span of the caller that returns its promise: the request’s span ends before the caller’s"; `agents/test/model-spans.test.ts` "a stream inside a span of the caller that returns its result: the request’s span ends before the caller’s"; `agents/test/model-spans.test.ts` "a request that rejects, its promise neither awaited nor caught: the rejection is unhandled, as without the span"; `agents/test/model-spans.test.ts` "a request that rejects: its span ends with the error, bounded to 1000 characters"; `agents/test/model-spans.test.ts` "a stream whose result rejects: its span ends with the error, bounded to 1000 characters"; `agents/test/model-spans.test.ts` "%s that throws as it is called: the caller gets the throw as without the span, and a span ends with the error"; `agents/test/model-spans.test.ts` "a stream its consumer stops reading, whose result never settles: its span ends when the consumer stops"; `agents/test/model-spans.test.ts` "%s that throws as it is called, inside a span of the caller that lets the throw through: the request’s span ends before the caller’s"; `agents/test/model-spans.test.ts` "a stream made with a signal already aborted, whose provider has already ended it: its span ends with %s"; `agents/test/model-spans.test.ts` "a stream whose result has settled, its consumer stopping at once: its span ends with the response, not as abandoned"; `agents/test/model-spans.test.ts` "a stream whose result settles, the caller’s signal aborting in the same turn: its span ends with the response, not as aborted"; `agents/test/pi.test.ts` "makes each model request a span `model <provider>/<model id>` and each tool call a span `tool <name>`, in the order pi makes them; the turn is the same"; `agents/test/pi.test.ts` "nests the spans a tool opens under its call's span, and a turn's spans under the span the closure runs in"; `agents/test/pi.test.ts` "two tool calls of one reply, at work at once: a span each, and what each opens is under its own"; `agents/test/pi.test.ts` "a tool that throws: its span ends with the tool's error, and the model gets the error result as without spans"; `agents/test/pi.test.ts` "a model request that fails: its span ends with the provider's error, bounded to 1000 characters" | `test/pi-spans.test.ts` "a turn of two tool rounds: a span per model request and per tool call, in order, the tool's call to another object and its statement's commit nested under its tool span, pi's commits under none"; `test/pi-spans.test.ts` "two tool calls of one reply: a span each, both under no span, each with what its tool does under it, the model request before and after"; `test/pi-spans.test.ts` "a tool that throws: its span ends with the tool's error; a model request that fails: its span ends with the provider's error"; `test/pi-spans.test.ts` "a turn that suspends in a tool: the tool span is left open, with no end in the record; the next attempt opens it again, then the model request" |  |  |
 | T-40 | `agents/test/langgraph-edges.test.ts` "ends the spans a run left open (a run the closure did not wait for) before the span the closure runs in ends"; `agents/test/langgraph-edges.test.ts` "opens no scope and no span for a run a tool starts after the closure ended"; `agents/test/langgraph.test.ts` "makes each model request a span `model <provider>/<model name>`, each tool call `tool <name>` and each node's run `node <name>`, in the order LangGraph runs them"; `agents/test/langgraph.test.ts` "the turn is the same with the spans: the same model requests, calls, scopes and commits"; `agents/test/langgraph.test.ts` "puts the spans under the span the closure runs in; what a tool opens is beside its span, not under it"; `agents/test/langgraph.test.ts` "a tool that throws: its span ends with the tool's error, and the model gets ToolNode's error message as without spans"; `agents/test/langgraph.test.ts` "a model request that fails: its span and its node's end with the error, the model's bounded to 1000 characters"; `agents/test/langgraph.test.ts` "names a model that gives no model name by its provider alone" | `turns.ts` "a model request that fails: the invocation is retried by Restate (then cancelled, to end clean); the model request's span ends with the provider's message"; `test/langgraph-spans.test.ts` "a turn of two tool rounds: a span per node's run, model request and tool call, in order, side by side; the tool's call to another object and its statement's commit under no span"; `test/langgraph-spans.test.ts` "two tool calls of one reply: a span each, inside the node `tools`, the model request before and after"; `test/langgraph-spans.test.ts` "a tool that throws: its span ends with the tool's error; a model request that fails: its span and its node's end with the error, and Restate retries the attempt"; `test/langgraph-spans.test.ts` "a turn that suspends in a tool: its spans are left open, with no end in the record; the next attempt opens them again, then the model request" |  |  |
 | C-1 | `agents/test/pi-rules.test.ts` "during a model request: the request is aborted and not retried, the turn ends with the CancelledError, and the next message holds the cancelled one"; `agents/test/stop.test.ts` "holds the cancelled message with no reply, read through messages()" | `real-model.ts` "cancelled while the model writes a long answer: ends cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both" |  |  |
 | C-2 | `agents/test/langgraph.test.ts` "stops a model request on a cancellation through the config's signal"; `agents/test/langgraph.test.ts` "stops the model request on a cancellation through the config's signal" | `real-model.ts` "cancelled while the model writes a long answer: ends cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both" |  |  |

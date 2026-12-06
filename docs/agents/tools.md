@@ -260,7 +260,7 @@ error.
 - [T-14, T-17](../semantics.md#pi), [T-23](../semantics.md#langgraph): a tool
   call cut off by a crash.
 - [T-39, T-40](../semantics.md#3-turn): a tool call's span.
-- [A-47](../semantics.md#pi-earendil-workspi-durable-read-at-170-peerdependencies-allows-170): a tool that throws.
+- [A-47](../semantics.md#pi-earendil-workspi-durable-read-at-180-peerdependencies-allows-180): a tool that throws.
 - [A-32](../semantics.md#authors-and-model-providers): the idempotency key is
   the author's.
 - [A-9](../semantics.md#restate): a workflow's `run` cannot be called again

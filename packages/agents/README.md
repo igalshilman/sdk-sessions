@@ -17,7 +17,7 @@ code and the integration share them.
 
 | Entry                          | Framework  | Packages to install                                                                                       |
 | ------------------------------ | ---------- | --------------------------------------------------------------------------------------------------------- |
-| `@restatedev/agents/pi`        | pi-durable | `@earendil-works/pi-durable` `~1.7.0`, `@earendil-works/pi-ai` `~1.7.0`, `@earendil-works/chord` `~1.7.0` |
+| `@restatedev/agents/pi`        | pi-durable | `@earendil-works/pi-durable` `~1.8.0`, `@earendil-works/pi-ai` `~1.8.0`, `@earendil-works/chord` `~1.8.0` |
 | `@restatedev/agents/langgraph` | LangGraph  | `@langchain/langgraph` `^1.7.3`, `@langchain/langgraph-checkpoint` `^1.2.2`, `@langchain/core` `^1.4.0`   |
 
 The released 0.12.0 has the pi entry alone; the LangGraph entry is in this

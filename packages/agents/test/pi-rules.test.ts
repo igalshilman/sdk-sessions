@@ -20,6 +20,7 @@ import {
   defineSignal,
   defineTool,
   Harness,
+  StorageRequestError,
   type TaskId,
   type ToolRegistration,
 } from '@earendil-works/pi-durable';
@@ -1299,6 +1300,31 @@ describe('withPi: request ids', () => {
     expect(requests).toHaveLength(1);
   });
 
+  it.each([
+    ['empty', '', 'Request ID must not be empty'],
+    ['with a lone surrogate', 'a\ud800', 'contains a lone surrogate or NUL'],
+    ['with NUL', 'a\0b', 'contains a lone surrogate or NUL'],
+  ])(
+    "[T-2] a requestId %s is refused by pi: ask rejects with pi's StorageRequestError, a plain Error, its message not stored; the next ask in the closure is answered",
+    async (_, requestId, refusal) => {
+      const { models, requests } = teller();
+      const object = objectOf(bank, async () => 'moved 5');
+      const pi = withPi({ models, agent: { model } });
+      const [failure, next] = await object.run('inv1', (ctx) =>
+        pi(ctx, async ({ ask }) => [
+          await ask('Hello', { requestId }).catch((error: unknown) => error),
+          await ask('Again', { requestId: 'again' }),
+        ]),
+      ).result;
+      expect(failure).toBeInstanceOf(StorageRequestError);
+      expect(failure).not.toBeInstanceOf(restate.TerminalError);
+      expect((failure as Error).message).toContain(refusal);
+      expect(next).toBe('You said: Again');
+      expect(requests.map((r) => r.last)).toEqual(['Again']);
+      expect(await historyOf(object)).toEqual(['user: Again', 'assistant: You said: Again']);
+    },
+  );
+
   it('[T-12][T-16] a retry that makes the same asks in the other order: each finds its own submission', async () => {
     const { object, pi, requests } = await diesInSecond();
     const answers = await object.run('inv1', (ctx) =>
@@ -1828,7 +1854,7 @@ describe("pi-ai's Models, as keptModels wraps them", () => {
     'classify',
   ];
 
-  /** The methods of pi-ai's `Models` as read at 1.7.0 that make no model request. */
+  /** The methods of pi-ai's `Models` as read at 1.8.0 that make no model request. */
   const OTHERS = [
     'constructor',
     'setProvider',

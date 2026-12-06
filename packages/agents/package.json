@@ -36,10 +36,10 @@
     "prepack": "pnpm build:ts"
   },
   "devDependencies": {
-    "@earendil-works/chord": "1.7.0",
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-durable": "1.7.0",
-    "@earendil-works/pi-schema": "1.7.0",
+    "@earendil-works/chord": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-durable": "1.8.0",
+    "@earendil-works/pi-schema": "1.8.0",
     "@langchain/core": "1.4.0",
     "@langchain/langgraph": "1.7.3",
     "@langchain/langgraph-checkpoint": "1.2.2",
@@ -48,9 +48,9 @@
     "zod": "4.6.7"
   },
   "peerDependencies": {
-    "@earendil-works/chord": "~1.7.0",
-    "@earendil-works/pi-ai": "~1.7.0",
-    "@earendil-works/pi-durable": "~1.7.0",
+    "@earendil-works/chord": "~1.8.0",
+    "@earendil-works/pi-ai": "~1.8.0",
+    "@earendil-works/pi-durable": "~1.8.0",
     "@langchain/core": "^1.4.0",
     "@langchain/langgraph": "^1.7.3",
     "@langchain/langgraph-checkpoint": "^1.2.2",

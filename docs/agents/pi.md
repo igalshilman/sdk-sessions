@@ -18,12 +18,12 @@ curl localhost:8080/books/main/moves    # the transfer, recorded once
 In your project, install `@restatedev/agents` with `@restatedev/sessions` and pi's packages:
 
 ```sh
-npm install @restatedev/agents @restatedev/sessions @earendil-works/pi-durable@~1.7.0 @earendil-works/pi-ai@~1.7.0 @earendil-works/chord@~1.7.0
+npm install @restatedev/agents @restatedev/sessions @earendil-works/pi-durable@~1.8.0 @earendil-works/pi-ai@~1.8.0 @earendil-works/chord@~1.8.0
 ```
 
 The tool below builds its parameters with `@earendil-works/pi-schema`;
 install it too if you import it, at the same version:
-`npm install @earendil-works/pi-schema@~1.7.0`.
+`npm install @earendil-works/pi-schema@~1.8.0`.
 
 Restate runs from its image, and the service is registered as in getting started
 ([run it](../getting-started.md#run-it)).
@@ -85,7 +85,9 @@ each tool call is `tool <name>` (`tool transfer`), around the tool's
 `execute`, with what the tool does (a call to another service, a commit)
 nested under it. Two tool calls at work at once are two spans side by side.
 A step that fails ends its span with the error: the tool's, or the
-provider's (up to 1000 characters). pi's own commits, which store each step,
+provider's (up to 1000 characters); a stream that is aborted, or no longer
+read, before its response ends closes its span as `aborted` or `abandoned`.
+pi's own commits, which store each step,
 are shown beside the spans, not under them. A span left open when the
 attempt ends (a tool that suspends, a crash) has no end in that attempt, and
 the UI shows it "closed at attempt end"; the next attempt opens a new one
@@ -100,7 +102,8 @@ needs: a handler runs again from its first line after a crash, and its `ask`
 finds the submission of the attempt before by its id, instead of asking the
 model again. `ask(message, { requestId })` submits under `requestId`, given
 to pi as it is; without it, under the invocation id (`ctx.request.id`),
-which is the same on every attempt.
+which is the same on every attempt. pi refuses an id that is empty or holds
+a lone surrogate or NUL: that `ask` rejects with pi's `StorageRequestError`.
 
 - **In one attempt**, one id is one submission. A second `ask` under the
   same id, the default included, in the same closure or another, gets the
