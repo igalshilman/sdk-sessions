@@ -808,8 +808,7 @@ again, with no limit in this repository. Source:
 under the same tool call id, unless its task's writes were stored (A-22).
 `SqlCheckpointSaver` reads the run's database from `config.configurable` (or
 from its constructor for direct reads and `deleteThread`), stores each `put` as
-one statement and each `putWrites` as one transaction on that database, refuses
-`put` and `putWrites` once `config.signal` has aborted, creates
+one statement and each `putWrites` as one transaction on that database, creates
 tables `langgraph_checkpoints` and `langgraph_writes` once per database on first
 write in a handler, and keeps every checkpoint until `deleteThread`. Source:
 `packages/agents/src/langgraph/checkpointer.ts` `SqlCheckpointSaver.put`,
