@@ -1,9 +1,10 @@
 // The handlers of the docs' teller programs (packages/examples/docs/pi-teller.ts
 // and langgraph-teller.ts), as they are written there, with scripted models:
-// `chatWithId`, whose message carries an id of the caller's.
+// `chatWithId`, whose message carries an id of the caller's, and LangGraph's
+// `history` view.
 import { describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
-import type { BaseMessage } from '@langchain/core/messages';
+import { AIMessage, type BaseMessage, HumanMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
@@ -92,6 +93,14 @@ class CountingTeller extends Teller {
   }
 }
 
+/** The teller, but a reply that calls a tool has no text, as a model's often has none. */
+class QuietTeller extends CountingTeller {
+  override reply(messages: BaseMessage[]) {
+    const reply = super.reply(messages);
+    return reply.tool_calls?.length ? new AIMessage({ content: '', tool_calls: reply.tool_calls }) : reply;
+  }
+}
+
 /** The example's factory, with `model`. */
 const langgraphOf = (model: Teller) =>
   withLangGraph({
@@ -106,6 +115,20 @@ const langgraphOf = (model: Teller) =>
         .compile({ checkpointer });
     },
   });
+
+/** The example's `history` view. */
+const historyOf = (langgraph: ReturnType<typeof langgraphOf>) => (ctx: restate.ViewContext) =>
+  langgraph(ctx, async ({ messages }) =>
+    (await messages()).flatMap((m) => {
+      if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
+      // The tools' results are left out.
+      if (!AIMessage.isInstance(m)) return [];
+      const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
+      // One that only calls tools often has no text: its calls are its rows.
+      if (m.text !== '') rows.unshift({ role: 'assistant', text: m.text });
+      return rows;
+    }),
+  );
 
 describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () => {
   const bank = restate.sessionObject({ name: 'langgraph_teller', handlers: {} });
@@ -123,5 +146,37 @@ describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () =
     expect(second).toBe(first);
     expect(model.asked).toEqual(['Please move 4 from 1 to 3', 'moved 4']);
     expect(calls).toHaveLength(1);
+    expect(await object.read(historyOf(langgraph))).toEqual([
+      { role: 'user', text: 'Please move 4 from 1 to 3' },
+      { role: 'assistant', text: 'On it.' },
+      { role: 'tool call', text: 'transfer' },
+      { role: 'assistant', text: 'Done: moved 4' },
+    ]);
+  });
+
+  it('history: a row per tool call where the model said nothing, no empty rows, and no tool results', async () => {
+    const langgraph = langgraphOf(new QuietTeller({}));
+    const { object } = bankDyingIn(bank, []);
+    await object.run('inv1', (ctx) => langgraph(ctx, ({ ask }) => ask('Please move 5 from 1 to 2'))).result;
+    // The thread as LangGraph keeps it: the AI message that calls the tool has no text.
+    const kept = await object.read((ctx) =>
+      langgraph(ctx, async ({ messages }) => (await messages()).map((m) => [m.getType(), m.text])),
+    );
+    expect(kept).toEqual([
+      ['human', 'Please move 5 from 1 to 2'],
+      ['ai', ''],
+      ['tool', 'moved 5'],
+      ['ai', 'Done: moved 5'],
+    ]);
+    expect(await object.read(historyOf(langgraph))).toEqual([
+      { role: 'user', text: 'Please move 5 from 1 to 2' },
+      { role: 'tool call', text: 'transfer' },
+      { role: 'assistant', text: 'Done: moved 5' },
+    ]);
+  });
+
+  it('history: empty on a key never written', async () => {
+    const { object } = bankDyingIn(bank, []);
+    expect(await object.read(historyOf(langgraphOf(new Teller({}))))).toEqual([]);
   });
 });
