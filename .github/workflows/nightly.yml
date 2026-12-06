@@ -31,17 +31,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      # The runtime with the explicit recovery protocol, which no release has
-      # yet: the binary of the image of its `session-objects-protocol` branch,
-      # which the scripts start (RESTATE_SERVER) with the protocol's flag on.
-      - name: Restate server from ghcr.io/restatedev/restate:session-objects-protocol
-        run: |
-          docker pull ghcr.io/restatedev/restate:session-objects-protocol
-          id=$(docker create ghcr.io/restatedev/restate:session-objects-protocol)
-          docker cp "$id:/usr/local/bin/restate-server" "$RUNNER_TEMP/restate-server"
-          docker rm "$id"
-          echo "RESTATE_SERVER=$RUNNER_TEMP/restate-server" >> "$GITHUB_ENV"
-      - run: '"$RESTATE_SERVER" --version'
+      # The runtime with the explicit recovery protocol, at one build of its image
+      # (.github/actions/restate-server): the scripts below start its binary
+      # (RESTATE_SERVER), the vitest e2e tests its image (RESTATE_IMAGE).
+      - uses: ./.github/actions/restate-server
       - run: pnpm --filter e2e crash
         env:
           SOAK_MINUTES: 45
@@ -81,19 +74,10 @@ jobs:
       - run: pnpm --filter @restatedev/sessions test
       - run: pnpm --filter @restatedev/sessions test:rust
       - run: pnpm --filter @restatedev/agents test
-      # The runtime with the explicit recovery protocol, which no release has
-      # yet: the binary of the image of its `session-objects-protocol` branch,
-      # which the scripts start (RESTATE_SERVER) with the protocol's flag on.
+      # The runtime with the explicit recovery protocol, at one build of its image
+      # (.github/actions/restate-server).
       - if: runner.os == 'Linux'
-        name: Restate server from ghcr.io/restatedev/restate:session-objects-protocol
-        run: |
-          docker pull ghcr.io/restatedev/restate:session-objects-protocol
-          id=$(docker create ghcr.io/restatedev/restate:session-objects-protocol)
-          docker cp "$id:/usr/local/bin/restate-server" "$RUNNER_TEMP/restate-server"
-          docker rm "$id"
-          echo "RESTATE_SERVER=$RUNNER_TEMP/restate-server" >> "$GITHUB_ENV"
-      - if: runner.os == 'Linux'
-        run: '"$RESTATE_SERVER" --version'
+        uses: ./.github/actions/restate-server
       - if: runner.os == 'Linux'
         run: pnpm --filter e2e concurrency
       - if: runner.os == 'Linux'
@@ -122,17 +106,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      # The runtime with the explicit recovery protocol, which no release has
-      # yet: the binary of the image of its `session-objects-protocol` branch,
-      # which the scripts start (RESTATE_SERVER) with the protocol's flag on.
-      - name: Restate server from ghcr.io/restatedev/restate:session-objects-protocol
-        run: |
-          docker pull ghcr.io/restatedev/restate:session-objects-protocol
-          id=$(docker create ghcr.io/restatedev/restate:session-objects-protocol)
-          docker cp "$id:/usr/local/bin/restate-server" "$RUNNER_TEMP/restate-server"
-          docker rm "$id"
-          echo "RESTATE_SERVER=$RUNNER_TEMP/restate-server" >> "$GITHUB_ENV"
-      - run: '"$RESTATE_SERVER" --version'
+      # The runtime with the explicit recovery protocol, at one build of its image
+      # (.github/actions/restate-server): the scripts below start its binary
+      # (RESTATE_SERVER), the vitest e2e tests its image (RESTATE_IMAGE).
+      - uses: ./.github/actions/restate-server
       - run: mkdir -p "$RUNNER_TEMP/bench"
       - run: pnpm --filter e2e bench "$RUNNER_TEMP/bench/e2e.json"
       - uses: actions/upload-artifact@v4
