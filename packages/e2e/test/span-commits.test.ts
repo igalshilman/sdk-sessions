@@ -1,7 +1,8 @@
 // Where Restate's attempt record puts a handler's commits relative to its
 // spans (`ctx.span`), against a real Restate server: a statement on `ctx.db`
-// inside a span, and a transaction inside a span; and the commit of the
-// object's schema on a key's first invocation.
+// inside a span, a transaction inside a span, a read inside a span and a
+// statement after it, a statement a span starts and does not await; and the
+// commit of the object's schema on a key's first invocation.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
 import { call, events, invocationOf, serve, skip } from './restate.ts';
@@ -20,6 +21,21 @@ const spanned = restate.sessionObject({
         }),
       );
       return 'paid';
+    },
+    /** A read in a span `look`, which commits nothing, then a statement outside any span. */
+    look: async (ctx: restate.SessionContext) => {
+      await ctx.span('look', () => ctx.db.query('SELECT id FROM orders'));
+      await ctx.db.execute("INSERT INTO orders (id, status) VALUES (?, 'looked')", [ctx.request.id]);
+      return 'looked';
+    },
+    /** A statement started in a span `late`, which ends before the statement does; the handler awaits it after. */
+    late: async (ctx: restate.SessionContext) => {
+      let statement: Promise<void> | undefined;
+      await ctx.span('late', async () => {
+        statement = ctx.db.execute("INSERT INTO orders (id, status) VALUES (?, 'late')", [ctx.request.id]);
+      });
+      await statement;
+      return 'late';
     },
   },
 });
@@ -53,14 +69,30 @@ describe.skipIf(skip)("a handler's commits and its spans in Restate's record, ag
     await close?.();
   });
 
-  it("a transaction's commit is nested under the span it runs in; a statement's outside a transaction is under none; a key's first invocation also commits the schema, under no span", async () => {
+  it("[S-39] a statement's commit outside a transaction, and a transaction's, are nested under the span they run in; a key's first invocation also commits the schema, under no span", async () => {
     expect((await call('SpanCommits/k1/place')).body).toBe('paid');
     const first = await invocationOf('SpanCommits', 'k1', 'place');
     // The schema's steps, which the attempt commits as it opens the database (here once `record` has started), the
     // statement in `record`, the transaction in `confirm`.
-    expect(await commitsOf(first)).toEqual(['span record', 'commit', 'commit', 'span confirm', 'commit in confirm']);
+    expect(await commitsOf(first)).toEqual([
+      'span record',
+      'commit',
+      'commit in record',
+      'span confirm',
+      'commit in confirm',
+    ]);
     expect((await call('SpanCommits/k1/place')).body).toBe('paid');
     const second = await invocationOf('SpanCommits', 'k1', 'place');
-    expect(await commitsOf(second)).toEqual(['span record', 'commit', 'span confirm', 'commit in confirm']);
+    expect(await commitsOf(second)).toEqual(['span record', 'commit in record', 'span confirm', 'commit in confirm']);
+  });
+
+  it('[S-39] a read in a span commits nothing, and the statement after the span commits under none', async () => {
+    expect((await call('SpanCommits/k1/look')).body).toBe('looked');
+    expect(await commitsOf(await invocationOf('SpanCommits', 'k1', 'look'))).toEqual(['span look', 'commit']);
+  });
+
+  it('[S-39] a statement started in a span that ends before it commits is nested under that span, and the handler answers', async () => {
+    expect((await call('SpanCommits/k1/late')).body).toBe('late');
+    expect(await commitsOf(await invocationOf('SpanCommits', 'k1', 'late'))).toEqual(['span late', 'commit in late']);
   });
 });

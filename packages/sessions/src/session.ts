@@ -359,10 +359,11 @@ export class Attempt {
     this.config = config;
     this.name = name;
     this.sends = !view && name === undefined;
-    const base = sqlOver(
-      (sql, params) => this.askedNow(() => this.callNow((db) => db.queryColumnsNow(sql, params))),
-      handlerError,
-    );
+    const base = sqlOver((sql, params) => {
+      // A statement's commit is inside the span it is called in, as a transaction's is (see `commitSends`).
+      const parentSpan = this.sends ? host.driver?.currentSpan : undefined;
+      return this.askedNow(() => this.callNow((db) => db.queryColumnsNow(sql, params, parentSpan)));
+    }, handlerError);
     this.db = {
       ...base,
       transaction: (body) => this.asked(() => this.transaction(body)),

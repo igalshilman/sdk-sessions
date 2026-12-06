@@ -138,7 +138,7 @@ interface SessionContext {
   working<T>(fn: () => T | Promise<T>): Promise<T>; // keep the attempt alive while fn runs
   stoppable<T>(fn: (signal: AbortSignal) => T | Promise<T>): Promise<T>; // the same, with a stop signal
   suspendable<T>(fn: () => T | Promise<T>): Promise<T>; // the scopes around fn stop keeping the attempt alive
-  span<T>(name: string, fn: () => Promise<T>): Promise<T>; // fn's calls, sends and transactions' commits nested in a span of Restate's UI
+  span<T>(name: string, fn: () => Promise<T>): Promise<T>; // fn's calls, sends and ctx.db commits nested in a span of Restate's UI
 }
 
 interface ViewContext {
@@ -590,10 +590,10 @@ That can't work here, because a later attempt makes different reads,
 depending on what the page cache holds. The explicit recovery protocol has
 no journal: every attempt runs the handler again from the start against the
 state as it is, and Restate records what each attempt did for its UI
-(attempts, calls, commits and spans; a `db.transaction` opens no span of
-its own, and its commit is inside the `ctx.span` it runs in, if any, so
-`ctx.span('save', () => ctx.db.transaction(...))` shows it as one; a
-statement outside a transaction commits under no span).
+(attempts, calls, commits and spans; a `db.transaction` or a statement
+opens no span of its own, and its commit is inside the `ctx.span` it runs
+in, if any, so `ctx.span('save', () => ctx.db.transaction(...))` shows it as
+one).
 Recovery is then up to the storage:
 opening the database reads the head, so a commit the crashed attempt didn't
 finish is as if it never started.

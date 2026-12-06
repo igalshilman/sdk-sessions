@@ -119,17 +119,14 @@ export interface SessionContext {
   readonly suspendable: Suspendable;
   /**
    * Run `fn` inside a span `name`, shown in Restate's UI: the calls and sends
-   * it makes, and the commits of the transactions it runs, are nested under
-   * it. It ends with `fn`, with its failure if it throws. On an attempt not
-   * served by Restate (a test's), just `fn`. A `db.transaction` opens no span
-   * of its own: its commit is inside the span it runs in, if any. To show a
-   * transaction as a span, wrap it:
+   * it makes, and the commits of its statements and transactions on `ctx.db`,
+   * are nested under it. It ends with `fn`, with its failure if it throws. On
+   * an attempt not served by Restate (a test's), just `fn`. A `db.transaction`
+   * or a statement (`ctx.db.execute`) opens no span of its own: its commit is
+   * inside the span it runs in, if any. To show a transaction as a span, wrap
+   * it:
    *
    *   await ctx.span('save', () => ctx.db.transaction(async (tx) => { … }));
-   *
-   * A statement outside a transaction (`ctx.db.execute`) commits under no
-   * span: the database records its commit without one, so the UI shows it
-   * beside the span. Run it in a transaction to have its commit nested.
    */
   span<T>(name: string, fn: () => Promise<T>): Promise<T>;
 }

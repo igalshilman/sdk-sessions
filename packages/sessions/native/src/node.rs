@@ -788,8 +788,11 @@ impl Database {
     /// Run SQL (one or more statements; parameters bind to a single one) and
     /// return the rows of its last statement, with its column names. A
     /// commit is durable when this resolves.
+    ///
+    /// On the VM, the commit of SQL run outside a transaction is inside
+    /// `parentSpan`, if given, as a transaction's is (see [`Self::commit`]).
     #[napi(
-        ts_args_type = "sql: string, params?: SqlValue[]",
+        ts_args_type = "sql: string, params?: SqlValue[], parentSpan?: number",
         ts_return_type = "Answer<{ columns: string[]; rows: SqlValue[][] }>"
     )]
     pub fn query_columns<'env>(
@@ -797,9 +800,28 @@ impl Database {
         env: &'env Env,
         sql: String,
         params: Option<Vec<SqlValue>>,
+        parent_span: Option<u32>,
     ) -> Result<Either<QueryResult, PromiseRaw<'env, QueryResult>>> {
         let db = self.0.clone();
-        answer(env, async move { rows_of(&db, &sql, params).await })
+        let parent_span = parent_span.map(span_of).transpose()?;
+        let vm_store = self.1.clone().filter(|_| parent_span.is_some());
+        if let Some(store) = &vm_store {
+            *store
+                .with_commit
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(WithCommit {
+                sends: Vec::new(),
+                parent_span,
+            });
+        }
+        answer(env, async move {
+            let rows = rows_of(&db, &sql, params).await;
+            // What the SQL did not take: it committed nothing (a read), or failed.
+            if let Some(store) = &vm_store {
+                store.take_with_commit();
+            }
+            rows
+        })
     }
 
     /// [`Self::query_columns`] after `before`, SQL that runs first, each
