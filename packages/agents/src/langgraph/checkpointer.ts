@@ -17,16 +17,62 @@ import {
 } from '@langchain/langgraph-checkpoint';
 import type { Database, DatabaseReader, SessionContext, SqlValue } from '@restatedev/sessions';
 
-/** Key under `config.configurable` carrying the run's `SessionContext` (invisible to JSON/Object.entries/metadata). */
+/** Keys under `config.configurable` carrying the run's `SessionContext` and stop signal (invisible to JSON/metadata). */
 export const CONTEXT = Symbol.for('@restatedev/agents/langgraph/context');
+export const SIGNAL = Symbol.for('@restatedev/agents/langgraph/signal');
+
+type RunConfigurable = { [CONTEXT]?: SessionContext; [SIGNAL]?: AbortSignal };
 
 const ctxOf = (config?: { configurable?: object }) =>
-  config?.configurable ? (config.configurable as { [CONTEXT]?: SessionContext })[CONTEXT] : undefined;
+  config?.configurable ? (config.configurable as RunConfigurable)[CONTEXT] : undefined;
+
+const abortedSignal = (config?: { configurable?: object; signal?: AbortSignal }) => {
+  const runSignal = config?.configurable ? (config.configurable as RunConfigurable)[SIGNAL] : undefined;
+  return runSignal?.aborted ? runSignal : config?.signal?.aborted ? config.signal : undefined;
+};
+
+const abortError = (signal: AbortSignal): Error =>
+  signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? 'Aborted'));
+
+const checkNotAborted = (config?: { configurable?: object; signal?: AbortSignal }) => {
+  const signal = abortedSignal(config);
+  if (signal) throw abortError(signal);
+};
+
+function guardRpc(rpc: SessionContext['rpc'], signal: AbortSignal): SessionContext['rpc'] {
+  const refused = () => Promise.reject(abortError(signal));
+  return ((...args: unknown[]) => {
+    const first = args[0] as { service?: unknown; handler?: unknown } | undefined;
+    if (typeof first?.service === 'string' && typeof first?.handler === 'string') {
+      return signal.aborted ? refused() : (rpc as (...a: unknown[]) => unknown)(...args);
+    }
+    const client = (rpc as (...a: unknown[]) => object)(...args);
+    return new Proxy(client, {
+      get: (target, prop, receiver) => {
+        const value: unknown = Reflect.get(target, prop, receiver);
+        if (typeof value !== 'function') return value;
+        return (...callArgs: unknown[]) =>
+          signal.aborted ? refused() : (value as (...a: unknown[]) => unknown).apply(target, callArgs);
+      },
+    });
+  }) as SessionContext['rpc'];
+}
+
+/** Wrap `ctx` so `ctx.rpc` refuses calls once `signal` aborts, keeping own fields and non-enumerable session links. */
+export function guardContext(ctx: SessionContext, signal: AbortSignal): SessionContext {
+  return Object.freeze(
+    Object.create(ctx, {
+      ...Object.getOwnPropertyDescriptors(ctx),
+      rpc: { value: guardRpc(ctx.rpc, signal), enumerable: true },
+    }) as SessionContext,
+  );
+}
 
 /** Read the current invocation's `SessionContext` from a tool's or node's run config. */
-export function sessionContext(config?: { configurable?: object }): SessionContext {
+export function sessionContext(config?: { configurable?: object; signal?: AbortSignal }): SessionContext {
   const ctx = ctxOf(config);
   if (!ctx) throw new Error('sessionContext: no session context in config; run through ask() or runConfig()');
+  checkNotAborted(config);
   return ctx;
 }
 
@@ -227,6 +273,7 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
   }
 
   async put(config: RunnableConfig, checkpoint: Checkpoint, metadata: CheckpointMetadata): Promise<RunnableConfig> {
+    checkNotAborted(config);
     if (!config.configurable) throw new Error('Empty configuration supplied.');
     const {
       thread_id: threadId,
@@ -240,6 +287,7 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
       this.serde.dumpsTyped(metadata),
     ]);
     if (type1 !== type2) throw new Error('Failed to serialize checkpoint and metadata to the same type.');
+    checkNotAborted(config);
     await db.execute(
       `INSERT OR REPLACE INTO langgraph_checkpoints
        (thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata)
@@ -258,6 +306,7 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
   }
 
   async putWrites(config: RunnableConfig, writes: PendingWrite[], taskId: string, taskPath?: string): Promise<void> {
+    checkNotAborted(config);
     if (!config.configurable) throw new Error('Empty configuration supplied.');
     const { thread_id: threadId, checkpoint_ns: checkpointNs = '', checkpoint_id: checkpointId } = config.configurable;
     if (!threadId) throw new Error('Missing thread_id field in config.configurable.');
@@ -280,6 +329,7 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
         ];
       }),
     );
+    checkNotAborted(config);
     await db.transaction(async (tx) => {
       for (const row of rows) {
         await tx.execute(

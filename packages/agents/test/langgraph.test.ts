@@ -2,6 +2,7 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { ContextOverflowError } from '@langchain/core/errors';
 import { AIMessage, type BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import type { ChatResult } from '@langchain/core/outputs';
+import type { RunnableConfig } from '@langchain/core/runnables';
 import { tool } from '@langchain/core/tools';
 import { Annotation, EmptyInputError, InvalidUpdateError, MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
@@ -9,7 +10,7 @@ import * as restate from '@restatedev/sessions';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { ask, messages, runConfig, sessionContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
-import { bankDyingIn, objectOf, type Span } from './attempt.ts';
+import { bankDyingIn, objectOf, type Span, until } from './attempt.ts';
 import { Teller } from './fakes/langgraph.ts';
 
 const bank = restate.sessionObject({ name: 'langgraph_bank', handlers: {} });
@@ -176,8 +177,9 @@ describe('compiled-once graph: concurrency, context isolation and metadata', () 
 
     expect(answer).toBe('Done: moved 5');
     expect(seen).toHaveLength(2);
-    expect(seen[0]).toBe(firstCtx);
-    expect(seen[1]).toBe(secondCtx);
+    expect(seen[0]!.request).toBe(firstCtx!.request);
+    expect(seen[1]!.request).toBe(secondCtx!.request);
+    expect(seen[1]!.db).toBe(secondCtx!.db);
     expect(seen[1]).not.toBe(seen[0]);
     expect(calls[1]![1].idempotencyKey).toBe(calls[0]![1].idempotencyKey);
   });
@@ -579,6 +581,273 @@ describe('cancellation, kill, shutdown and unhandled rejections', () => {
       }
     },
   );
+});
+
+type ToolShape = 'tool()' | 'plain node';
+const SHAPES: readonly ToolShape[] = ['tool()', 'plain node'];
+
+function windowApp(
+  shape: ToolShape,
+  body: (config: RunnableConfig) => Promise<string>,
+  options: { onModel?: (thread: BaseMessage[]) => AIMessage; parallelFast?: () => void } = {},
+) {
+  const model = new ScriptedModel(async (thread) => {
+    if (options.onModel) return options.onModel(thread);
+    if (thread.some((m) => ToolMessage.isInstance(m))) return new AIMessage('after-tool');
+    return new AIMessage({
+      content: '',
+      tool_calls: [{ id: 'tc1', name: 'move', args: { from: 1, to: 2, amount: 5 } }],
+    });
+  });
+  const moveTool = tool(async (_args, config) => body(config), {
+    name: 'move',
+    description: 'Move money.',
+    schema: z.object({ from: z.number(), to: z.number(), amount: z.number() }),
+  });
+  const toolsNode =
+    shape === 'tool()'
+      ? new ToolNode([moveTool])
+      : async (_state: typeof MessagesAnnotation.State, config: RunnableConfig) => ({
+          messages: [new ToolMessage({ tool_call_id: 'tc1', content: await body(config) })],
+        });
+  const g = new StateGraph(MessagesAnnotation)
+    .addNode('model', async ({ messages: thread }) => ({
+      messages: [await model.bindTools([moveTool]).invoke(thread)],
+    }))
+    .addNode('tools', toolsNode)
+    .addEdge('__start__', 'model')
+    .addEdge('tools', 'model');
+  if (options.parallelFast) {
+    const fast = options.parallelFast;
+    g.addNode('fast', async () => {
+      fast();
+      return {};
+    });
+    g.addConditionalEdges('model', ({ messages: thread }) =>
+      (thread.at(-1) as AIMessage)?.tool_calls?.length ? ['fast', 'tools'] : '__end__',
+    );
+  } else {
+    g.addConditionalEdges('model', toolsCondition);
+  }
+  return g.compile({ checkpointer: new SqlCheckpointSaver() });
+}
+
+describe('cancellation windows (tool() and plain node)', () => {
+  it.each(SHAPES)(
+    '[C-6] window 1a (%s): cancellation during the model checkpoint commit never starts the tool or calls ctx.rpc',
+    async (shape) => {
+      for (const syncAt of [5, 6]) {
+        let entered = 0;
+        let rpcMade = 0;
+        let syncs = 0;
+        const object = objectOf(bank, async () => {
+          rpcMade++;
+          return new Promise(() => {});
+        });
+        const app = windowApp(shape, async (config) => {
+          entered++;
+          return sessionContext(config).rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
+        });
+        const run = object.run('inv1', (ctx) => ask(ctx, app, 'go'), {
+          onSync: async () => {
+            if (++syncs === syncAt) run.cancel();
+          },
+        });
+        await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+        await new Promise((r) => setTimeout(r, 20));
+        expect(entered).toBe(0);
+        expect(rpcMade).toBe(0);
+      }
+    },
+  );
+
+  it.each(SHAPES)(
+    '[C-6] window 1b (%s): cancellation during handleChainStart before the node body never issues ctx.rpc',
+    async (shape) => {
+      let rpcMade = 0;
+      const object = objectOf(bank, async () => {
+        rpcMade++;
+        return new Promise(() => {});
+      });
+      const app = windowApp(shape, async (config) =>
+        sessionContext(config).rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 }),
+      );
+      const spans: Span[] = [];
+      const events: string[] = [];
+      const origPush = events.push.bind(events);
+      const cancelNow = () => run.cancel();
+      events.push = (...items: string[]) => {
+        if (items.includes('start node tools')) cancelNow();
+        return origPush(...items);
+      };
+      const run = object.run('inv1', (ctx) => ask(ctx, app, 'go'), { spans, events });
+      await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(rpcMade).toBe(0);
+    },
+  );
+
+  it.each(
+    SHAPES.flatMap((shape) => [
+      [shape, 'before sessionContext'] as const,
+      [shape, 'after sessionContext (sync)'] as const,
+      [shape, 'after sessionContext (across await)'] as const,
+      [shape, 'with saved typed client'] as const,
+      [shape, 'with literal rpc target'] as const,
+    ]),
+  )(
+    '[C-6] window 1c (%s, %s): cancellation before ctx.rpc ends cancelled promptly without making an uncancelled call',
+    async (shape, timing) => {
+      let rpcMade = 0;
+      const object = objectOf(bank, async () => {
+        rpcMade++;
+        return new Promise(() => {});
+      });
+      const app = windowApp(shape, async (config) => {
+        if (timing === 'before sessionContext') {
+          run.cancel();
+          return sessionContext(config).rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
+        }
+        const ctx = sessionContext(config);
+        if (timing === 'with saved typed client') {
+          const client = ctx.rpc(books, 'main');
+          run.cancel();
+          await Promise.resolve();
+          return client.transfer({ from: 1, to: 2, amount: 5 });
+        }
+        run.cancel();
+        if (timing === 'after sessionContext (across await)') await Promise.resolve();
+        if (timing === 'with literal rpc target') {
+          return ctx.rpc<string>({
+            service: books.name,
+            key: 'main',
+            handler: 'transfer',
+            input: { from: 1, to: 2, amount: 5 },
+          });
+        }
+        return ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
+      });
+      const run = object.run('inv1', (ctx) => ask(ctx, app, 'go'));
+      await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(rpcMade).toBe(0);
+    },
+  );
+
+  it.each(
+    SHAPES.flatMap((shape) => [
+      [shape, 'throws', false] as const,
+      [shape, 'catches and returns', false] as const,
+      [shape, 'catches and returns', true] as const,
+    ]),
+  )(
+    '[C-6] window 2 (%s, %s, parallel=%s): cancellation during ctx.rpc never asks the model again or stores a tool result',
+    async (shape, behavior, parallel) => {
+      let asked = 0;
+      let inRpc = false;
+      let fastDone = false;
+      const object = objectOf(bank, async () => {
+        inRpc = true;
+        return new Promise(() => {});
+      });
+      const app = windowApp(
+        shape,
+        async (config) => {
+          const ctx = sessionContext(config);
+          try {
+            return await ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
+          } catch (error) {
+            if (behavior === 'catches and returns') return 'bogus-fallback';
+            throw error;
+          }
+        },
+        {
+          onModel: (thread) => {
+            asked++;
+            if (thread.some((m) => ToolMessage.isInstance(m))) return new AIMessage('after-cancel');
+            return new AIMessage({
+              content: '',
+              tool_calls: [{ id: 'tc1', name: 'move', args: { from: 1, to: 2, amount: 5 } }],
+            });
+          },
+          ...(parallel ? { parallelFast: () => void (fastDone = true) } : {}),
+        },
+      );
+      const run = object.run('inv1', (ctx) => ask(ctx, app, 'go'));
+      await until(() => inRpc && (!parallel || fastDone), 'inRpc');
+      if (parallel) await new Promise((r) => setTimeout(r, 15));
+      run.cancel();
+      await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(asked).toBe(1);
+      const stored = await object.read((ctx) => messages(ctx.db));
+      expect(stored.map((m) => m.getType())).toEqual(['human', 'ai']);
+      const errorWrites = await object.read((ctx) =>
+        ctx.db.query<{ channel: string }>("SELECT channel FROM langgraph_writes WHERE channel = '__error__'"),
+      );
+      expect(errorWrites).toEqual([]);
+
+      // The next turn answers the open tool call with CUT_OFF, never the caught fallback or a ToolNode error.
+      let seenNext: BaseMessage[] = [];
+      const nextApp = windowApp(shape, async () => 'unused', {
+        onModel: (thread) => {
+          seenNext = thread;
+          return new AIMessage('next-reply');
+        },
+      });
+      expect(await object.run('inv2', (ctx) => ask(ctx, nextApp, 'next')).result).toBe('next-reply');
+      expect(seenNext.map((m) => [m.getType(), m.text])).toEqual([
+        ['human', 'go'],
+        ['ai', ''],
+        ['tool', 'This tool call was cancelled before it finished.'],
+        ['human', 'next'],
+      ]);
+    },
+  );
+
+  it.each(SHAPES)(
+    '[C-6] window 2 (%s): a tool catching CancelledError from ctx.rpc cannot issue a second uncancelled ctx.rpc',
+    async (shape) => {
+      let rpcMade = 0;
+      const object = objectOf(bank, async () => {
+        rpcMade++;
+        return new Promise(() => {});
+      });
+      const app = windowApp(shape, async (config) => {
+        const ctx = sessionContext(config);
+        try {
+          return await ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
+        } catch {
+          return await ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 99 });
+        }
+      });
+      const run = object.run('inv1', (ctx) => ask(ctx, app, 'go'));
+      await until(() => rpcMade === 1, 'first rpc');
+      run.cancel();
+      await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(rpcMade).toBe(1);
+    },
+  );
+
+  it('documents the sessions boundary: a tool closing over raw ctx (not sessionContext) still issues ctx.rpc after delivered cancellation', async () => {
+    let rpcMade = 0;
+    const object = objectOf(bank, async () => {
+      rpcMade++;
+      return new Promise(() => {});
+    });
+    const run = object.run('inv1', (rawCtx) => {
+      const app = windowApp('tool()', async () => {
+        run.cancel();
+        return rawCtx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
+      });
+      return ask(rawCtx, app, 'go');
+    });
+    await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(rpcMade).toBe(1);
+  });
 });
 
 async function runThrowing(id: string, thrown: unknown): Promise<unknown> {

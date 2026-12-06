@@ -91,10 +91,12 @@ const app = new StateGraph(MessagesAnnotation)
 ```
 
 One compiled `app` serves every invocation of every key concurrently. At run
-time, `ask` (and `runConfig`) carries `ctx` through LangGraph's run config, so
-`SqlCheckpointSaver` reads and writes that invocation's `ctx.db` and
-`sessionContext(config)` returns that invocation's `ctx` in any tool, node, or
-subgraph. Nothing of `ctx` is stored in a checkpoint or its metadata.
+time, `ask` (and `runConfig`) carries `ctx` and the stop signal through
+LangGraph's run config, so `SqlCheckpointSaver` reads and writes that
+invocation's `ctx.db` and `sessionContext(config)` returns that invocation's
+`ctx` in any tool, node, or subgraph (throwing if the run was cancelled, and
+refusing `ctx.rpc` calls after cancellation). Nothing of `ctx` is stored in a
+checkpoint or its metadata.
 
 Checkpoints go to `ctx.db`, in tables `langgraph_checkpoints` and
 `langgraph_writes`. Tables are created on first write in a handler. Every

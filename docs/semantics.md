@@ -782,11 +782,15 @@ crash) has no end in that attempt's record. Source:
 
 **T-21.** `ask(ctx, app, message, options)` runs inside one
 `ctx.stoppable((signal) => …)` scope with `runConfig(ctx, { thread, signal })`
-(`configurable: { thread_id, [CONTEXT]: ctx }`, `durability: 'sync'`, `signal`,
+(`configurable: { thread_id, [CONTEXT], [SIGNAL] }`, `durability: 'sync'`, `signal`,
 `callbacks: [SpanHandler]`; `thread` defaults to `'main'`; `requestId` defaults
 to `ctx.request.id`). `sessionContext(config)` reads `ctx` from
-`config.configurable` in any tool, node, or subgraph, throwing if absent; the
-symbol key is invisible to checkpoint and metadata serialization. `ask` reads
+`config.configurable` in any tool, node, or subgraph, throwing if absent or if
+the run's `signal` has aborted; when `runConfig` is given `signal`, the
+returned `SessionContext`'s `rpc` also rejects calls once `signal` has aborted,
+so a tool or node cannot issue an uncancelled `ctx.rpc` after cancellation was
+delivered. The symbol keys are invisible to checkpoint and metadata
+serialization. `ask` reads
 the thread's state and looks for the human message whose id is the request id
 (T-2); a message of another kind with that id is not it. If it is the thread's
 last human message and tasks are pending, it resumes the run with `invoke(null,
@@ -796,7 +800,7 @@ next human message (or the thread's last). If none has the id, it invokes with
 the answers of T-26 followed by `HumanMessage({ id: requestId, content: message
 })`. It returns the text of the run's last message. Source:
 `packages/agents/src/langgraph/index.ts` `ask`, `runConfig`;
-`packages/agents/src/langgraph/checkpointer.ts` `sessionContext`.
+`packages/agents/src/langgraph/checkpointer.ts` `sessionContext`, `guardContext`.
 
 **T-22.** A retry resumes the run from its last stored step (A-21, A-22): a
 model reply stored is not requested again; a model request cut off is made
@@ -807,7 +811,8 @@ again, with no limit in this repository. Source:
 under the same tool call id, unless its task's writes were stored (A-22).
 `SqlCheckpointSaver` reads the run's database from `config.configurable` (or
 from its constructor for direct reads and `deleteThread`), stores each `put` as
-one statement and each `putWrites` as one transaction on that database, creates
+one statement and each `putWrites` as one transaction on that database, refuses
+`put` and `putWrites` once the run's `signal` has aborted, creates
 tables `langgraph_checkpoints` and `langgraph_writes` once per database on first
 write in a handler, and keeps every checkpoint until `deleteThread`. Source:
 `packages/agents/src/langgraph/checkpointer.ts` `SqlCheckpointSaver.put`,
@@ -1445,7 +1450,7 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 | C-2 | `agents/test/langgraph.test.ts` "cancellation during a model request ends cancelled and ends open spans as aborted" | `real-model.ts` "cancelled while the model writes a long answer: ends cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both" |  |  |
 | C-4 | `agents/test/pi.test.ts` "%s during %s leaves no unhandled rejection and no pi timer running"; `agents/test/tools.test.ts` "pi: the tool runs to its end, and the turn then ends with the CancelledError" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span ends as aborted" |  |  |
 | C-5 | `agents/test/langgraph.test.ts` "cancellation during a tool own work ends cancelled and ends the tool and node spans as aborted"; `agents/test/tools.test.ts` "LangGraph: the run ends with the CancelledError at once, and the tool’s function runs on to its end" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span and its node's end as aborted" |  |  |
-| C-6 | `agents/test/langgraph.test.ts` "cancellation during a tool call ends cancelled and ends the tool and node spans as aborted" | `real-model.ts` "cancelled while the tool's call is in flight: ends cancelled, the callee cancelled; a follow-up is answered"; `turns.ts` "cancelled during a tool's call: ends cancelled at once, the callee cancelled, no request answered after; the next message is one request" |  |  |
+| C-6 | `agents/test/langgraph.test.ts` "cancellation during a tool call ends cancelled and ends the tool and node spans as aborted"; `agents/test/langgraph.test.ts` "window 1a (%s): cancellation during the model checkpoint commit never starts the tool or calls ctx.rpc"; `agents/test/langgraph.test.ts` "window 1b (%s): cancellation during handleChainStart before the node body never issues ctx.rpc"; `agents/test/langgraph.test.ts` "window 1c (%s, %s): cancellation before ctx.rpc ends cancelled promptly without making an uncancelled call"; `agents/test/langgraph.test.ts` "window 2 (%s, %s, parallel=%s): cancellation during ctx.rpc never asks the model again or stores a tool result"; `agents/test/langgraph.test.ts` "window 2 (%s): a tool catching CancelledError from ctx.rpc cannot issue a second uncancelled ctx.rpc" | `real-model.ts` "cancelled while the tool's call is in flight: ends cancelled, the callee cancelled; a follow-up is answered"; `turns.ts` "cancelled during a tool's call: ends cancelled at once, the callee cancelled, no request answered after; the next message is one request" |  |  |
 | C-7 | `agents/test/pi.test.ts` "cancellation owed when ask starts stores pi abort so the next message does not resume the run"; `agents/test/pi.test.ts` "an owed cancellation taken by a ctx.db call before ask leaves pi un-aborted, so the next message finishes the run first" | `turns.ts` "cancelled while suspended on a tool's call: ends cancelled; the callee runs on to its end (a known limit)"; `turns.ts` "a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request" |  |  |
 | C-8 | `agents/test/pi.test.ts` "cancellation owed when ask starts stores pi abort so the next message does not resume the run"; `agents/test/pi.test.ts` "an owed cancellation taken by a ctx.db call before ask leaves pi un-aborted, so the next message finishes the run first" | `turns.ts` "cancelled while it waits 8 s for a retry: Restate acts on the cancellation once the retry is due, and that attempt starts with it owed: its first database call ends it cancelled, the model never asked" |  |  |
 | C-9 | `agents/test/pi.test.ts` "cancellation after ask returned is owed to the handler next ctx.db call" | `turns.ts` "cancelled once ask returned, no scope open: the cancellation is owed, the closure's next ctx.db call takes it, and the closure returns: the invocation answers" |  |  |

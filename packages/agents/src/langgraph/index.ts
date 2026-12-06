@@ -4,7 +4,7 @@ import { type AIMessage, type BaseMessage, HumanMessage, ToolMessage } from '@la
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { EmptyInputError, GraphRecursionError, InvalidUpdateError, type StateSnapshot } from '@langchain/langgraph';
 import * as restate from '@restatedev/sessions';
-import { CONTEXT, SqlCheckpointSaver, sessionContext } from './checkpointer.ts';
+import { CONTEXT, SIGNAL, SqlCheckpointSaver, guardContext, sessionContext } from './checkpointer.ts';
 
 export { SqlCheckpointSaver, sessionContext };
 
@@ -120,12 +120,17 @@ export function runConfig(
   ctx: restate.SessionContext,
   options?: { thread?: string; signal?: AbortSignal },
 ): RunnableConfig & { durability: 'sync'; callbacks: BaseCallbackHandler[] } {
-  const configurable = { thread_id: options?.thread ?? 'main', [CONTEXT]: ctx };
+  const signal = options?.signal;
+  const configurable = {
+    thread_id: options?.thread ?? 'main',
+    [CONTEXT]: signal ? guardContext(ctx, signal) : ctx,
+    ...(signal ? { [SIGNAL]: signal } : {}),
+  };
   return {
     configurable,
     durability: 'sync',
-    ...(options?.signal ? { signal: options.signal } : {}),
-    callbacks: [new SpanHandler(ctx, options?.signal)],
+    ...(signal ? { signal } : {}),
+    callbacks: [new SpanHandler(ctx, signal)],
   };
 }
 
