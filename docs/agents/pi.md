@@ -100,7 +100,8 @@ needs: a handler runs again from its first line after a crash, and its `ask`
 finds the submission of the attempt before by its id, instead of asking the
 model again. `ask(message, { requestId })` submits under `requestId`, given
 to pi as it is; without it, under the invocation id (`ctx.request.id`),
-which is the same on every attempt.
+which is the same on every attempt. pi refuses an id that is empty or holds
+a lone surrogate or NUL: that `ask` rejects with pi's `StorageRequestError`.
 
 - **In one attempt**, one id is one submission. A second `ask` under the
   same id, the default included, in the same closure or another, gets the
