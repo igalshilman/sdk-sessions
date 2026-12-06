@@ -101,8 +101,7 @@ async function expire(ctx: restate.SessionContext) {
 - [S-31](../semantics.md#calls-and-sends-across-attempts), [S-32](../semantics.md#calls-and-sends-across-attempts):
   a transaction's sends ride its commit.
 - [S-13](../semantics.md#keep-alive): after the attempt's end, `ctx.rpc` rejects and `ctx.send` is dropped.
-- [A-9](../semantics.md#restate): a workflow's `run` cannot be called again by key.
 - [A-9](../semantics.md#restate), [A-11](../semantics.md#restate),
-  [A-45](../semantics.md#further-framework-and-storage-assumptions): keys and their retention, commands stored in
-  order, one keyed client.
+  [A-45](../semantics.md#further-framework-and-storage-assumptions): keys and their retention (not for a workflow's
+  `run`), commands stored in order, one keyed client.
 - [Known limits](../semantics.md#7-known-limits-and-open-decisions): the S-31, S-32 row.

@@ -5,7 +5,7 @@
  * The resumed turn makes the same keyed call and gets the decision. Not `run`:
  * a workflow's `run` cannot be awaited again under its key. docs/agents/tools.md.
  *
- *   # Restate's UI shows each approval that waits as an invocation of approvals/<key>/decision, the request its input.
+ *   # Each approval that waits is an invocation of approvals/<key>/decision that has not completed.
  *   curl localhost:8080/approvals/<key>/decide --json '"approved"'
  */
 import * as restate from '@restatedev/sessions';

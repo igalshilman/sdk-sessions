@@ -156,8 +156,8 @@ export const requestApproval = (ctx: restate.SessionContext) =>
   });
 ```
 
-Restate's UI shows each approval that waits as an invocation of
-`approvals/<key>/decision`, with the request as its input; the person
+Each approval that waits is an invocation of `approvals/<key>/decision`
+that has not completed (Restate's invocations list shows it); the person
 answers with `decide` on that key. Do not await the workflow's `run`
 instead: `run` runs once per key, and the resumed turn's call of it fails
 with "the workflow method was already invoked", which the model then gets
