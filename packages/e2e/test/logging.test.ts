@@ -256,8 +256,6 @@ const logged = restate.sessionObject({
     chat: async (ctx: restate.SessionContext, message: string) => pi(ctx, ({ ask }) => ask(message)),
     /** A LangGraph turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
     graph: async (ctx: restate.SessionContext, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
-    /** An OpenCode turn whose tool awaits the call the test answers in `ctx.suspendable`: kept alive throughout. */
-    code: async (ctx: restate.SessionContext, message: string) => opencode(ctx, ({ ask }) => ask(message)),
   },
 });
 
@@ -271,6 +269,11 @@ const kept = restate.sessionObject({
       await ctx.working(() => sleep(inactivityMs() * 1.5));
       return `attempt ${ctx.request.attempt}`;
     },
+    /**
+     * An OpenCode turn whose tool awaits the call the test answers in `ctx.suspendable`: the turn's scope keeps the
+     * attempt alive throughout (U-6), with heartbeats that keep up with the inactivity timeout.
+     */
+    code: async (ctx: restate.SessionContext, message: string) => opencode(ctx, ({ ask }) => ask(message)),
   },
 });
 
@@ -428,7 +431,7 @@ describe.skipIf(skip)('what the package logs of an attempt, against a Restate se
   });
 
   it('[U-6][S-40] an OpenCode turn whose tool awaits its call in ctx.suspendable past the inactivity timeout: no suspension, one attempt kept alive, no line', async () => {
-    const id = await send('Logged/oc1/code', 'Wait for it');
+    const id = await send('LoggedKept/oc1/code', 'Wait for it');
     await until('the call to the held object', () => held.has('LoggedHeld/oc1'));
     await sleep(inactivityMs() * 1.5);
     await answerHeld('oc1', 'paid');
