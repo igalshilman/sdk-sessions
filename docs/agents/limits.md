@@ -19,12 +19,16 @@ waits.
 when the retry is due** (A-13, C-8). Today: keep Restate's retry delays
 short.
 
-**A failed model request ends the turn in pi, and is retried by Restate in
-LangGraph** (T-15, T-24). pi retries inside the attempt under
-`settings.retry`. Today, in LangGraph: to end the turn on a provider error
-you choose, catch it around `ask` and throw a `TerminalError`
-(`withLangGraph` passes it through unchanged). Otherwise Restate retries as
-its retry policy says; this package sets no limit.
+**A failed model request ends the turn in pi, and in LangGraph only when
+the provider refused it** (T-15, T-24). pi retries inside the attempt under
+`settings.retry`, then ends the turn on any model error; LangGraph ends it
+at once on a refusal a retry would meet again (a 4xx status but 408, 409,
+425 and 429, or a context window too small), naming the status only,
+and leaves every other failure (a 5xx, a 429, a network error) to Restate's
+retries. Today, in LangGraph: to end the turn on another provider error you
+choose, catch it around `ask` and throw a `TerminalError` (`withLangGraph`
+passes it through unchanged). Otherwise Restate retries as its retry policy
+says; this package sets no limit.
 
 **`messages()` can write** (T-6). On a key whose framework tables are
 missing, reading the history creates them: pi's tables, and LangGraph's

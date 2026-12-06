@@ -235,7 +235,8 @@ request with an unanswered call. `config` stores each step before the next,
 keeps each model request and each tool alive and shows each node, model
 request and tool call as a span (`KeepRunAlive` in its `callbacks`), and
 stops the run on a cancellation (its `signal`). An error a retry would meet
-again ends the invocation (`terminalOf`), and the scopes are released when
+again (LangGraph's own, or a model request the provider refused) ends the
+invocation (`terminalOf`), and the scopes are released when
 the closure ends. In a view the closure gets `messages()`, `app`, and a
 `config` with the thread only; `app` is given the view's context, and only
 reads. A graph that removes the message during the run is asked the message
@@ -270,8 +271,12 @@ The pieces, for a need the factory does not cover: `SqlCheckpointSaver`,
   Your own `invoke` with a new message after a cut-off turn has to answer
   the tool calls it left open itself (a `ToolMessage` for each, ahead of the
   message).
-- `terminalOf(error)`: LangGraph's own errors that a retry meets again (the
-  recursion limit, an invalid update, no input) as terminal errors.
+- `terminalOf(error)`: errors that a retry meets again as terminal errors:
+  LangGraph's own (the recursion limit, an invalid update, no input), and a
+  model request the provider refused, as `KeepRunAlive` in the run's
+  callbacks saw it fail (an HTTP status of 4xx but 408, 409, 425 and
+  429, or LangChain's `ContextOverflowError`), naming the status only; the
+  provider's message is on the model request's span.
 - A crash in a tool resumes the run without asking the model again.
 - History is read in a view (`getState` over the saver, given the view's
   `ctx.db`), and writes and runs nothing.

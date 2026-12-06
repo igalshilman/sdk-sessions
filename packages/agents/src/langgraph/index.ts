@@ -36,8 +36,10 @@
 // On a cancellation the run fails and the invocation ends as cancelled. At the
 // attempt's end nothing is stored, and the next attempt resumes the run.
 //
-// `terminalOf` (errors.ts) makes LangGraph errors that a retry would meet again
-// terminal, so Restate does not retry them and ask the model each time.
+// `terminalOf` (errors.ts) makes errors that a retry would meet again terminal:
+// LangGraph's own, and a model request the provider refused (a 4xx status but
+// those that say "try again later"), so Restate does not retry them and ask the
+// model each time.
 export { SqlCheckpointSaver } from './checkpointer.ts';
 export { KeepRunAlive } from './keepalive.ts';
 export { terminalOf } from './errors.ts';

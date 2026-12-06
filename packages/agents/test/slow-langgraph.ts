@@ -63,7 +63,7 @@ import {
 /**
  * A chat model `slow/slow` that answers each request after `seconds`: with the tool's
  * call, for a tool round (`naps` calls of it, in one reply), or fails if it
- * `fails`. Its records name `key`.
+ * `fails`, or `refuses` (the HTTP status its error carries). Its records name `key`.
  */
 class SlowModel extends BaseChatModel {
   readonly #seconds: number;
@@ -71,14 +71,23 @@ class SlowModel extends BaseChatModel {
   readonly #naps: number;
   readonly #key: string | undefined;
   readonly #fails: boolean;
+  readonly #refuses: number | undefined;
 
-  constructor(seconds: number, toolSeconds: number | undefined, naps = 1, key?: string, fails = false) {
+  constructor(
+    seconds: number,
+    toolSeconds: number | undefined,
+    naps = 1,
+    key?: string,
+    fails = false,
+    refuses?: number,
+  ) {
     super({});
     this.#seconds = seconds;
     this.#toolSeconds = toolSeconds;
     this.#naps = naps;
     this.#key = key;
     this.#fails = fails;
+    this.#refuses = refuses;
   }
 
   override _llmType() {
@@ -99,6 +108,7 @@ class SlowModel extends BaseChatModel {
     const users = messages.filter((m) => m.getType() === 'human').length;
     const last = messages.at(-1)!;
     const text = await slowAnswer({ text: last.text, users, key: this.#key }, this.#seconds, options.signal);
+    if (this.#refuses !== undefined) throw Object.assign(new Error(FAILS), { status: this.#refuses });
     if (this.#fails) throw new Error(FAILS);
     // A tool call id unique in the thread, as a provider's, and the same when the request is made again: of the
     // request. LangGraph's ToolNode runs no call whose id a tool message of the thread already answers.
@@ -166,6 +176,7 @@ export async function answer(
     naps = 1,
     heeds = true,
     fails = false,
+    refuses,
     suspends = slowToolSuspends(),
     aroundSeconds,
     holds = false,
@@ -179,13 +190,14 @@ export async function answer(
     naps?: number;
     heeds?: boolean;
     fails?: boolean;
+    refuses?: number;
     holds?: boolean;
     again?: string;
     requestId?: string;
     againId?: string;
   } & Napping = {},
 ) {
-  const model = new SlowModel(seconds, toolSeconds ?? workSeconds, naps, ctx.key, fails);
+  const model = new SlowModel(seconds, toolSeconds ?? workSeconds, naps, ctx.key, fails, refuses);
   const how = { suspends, aroundSeconds };
   // The model and the tool take this call's options (`seconds`, `naps`), so the factory is made here, not at module scope.
   const langgraph = withLangGraph({

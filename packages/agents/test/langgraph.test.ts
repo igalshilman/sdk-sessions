@@ -9,6 +9,7 @@
 // own repeatable errors terminal, and reads the thread without running it.
 import { describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
+import { ContextOverflowError } from '@langchain/core/errors';
 import { AIMessage, type BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import type { ChatResult } from '@langchain/core/outputs';
 import { tool } from '@langchain/core/tools';
@@ -22,6 +23,7 @@ import {
   terminalOf,
   withLangGraph,
 } from '@restatedev/agents/langgraph';
+import { markModelRequestError } from '../src/langgraph/errors.ts';
 import { Teller } from './fakes/langgraph.ts';
 import { bankDyingIn, objectOf, type Span } from './attempt.ts';
 
@@ -76,6 +78,19 @@ const unanswered = (request: Noted[]) => {
   const answered = new Set(request.flatMap((m) => (m.answers === undefined ? [] : [m.answers])));
   return request.flatMap((m) => m.calls).filter((id) => !answered.has(id));
 };
+
+/** An error of the shape a provider's SDK throws, as LangChain's `ChatOpenAI` passes it on: `message`, and `fields`. */
+const shaped = (message: string, fields: Record<string, unknown>) => Object.assign(new Error(message), fields);
+
+/** An AWS SDK v3 service error (`ServiceException` of `@smithy/smithy-client`): its status in `$metadata`. */
+const aws = (name: string, status: number) =>
+  Object.assign(new Error(`${name}: the request was not accepted`), {
+    name,
+    $fault: status < 500 ? 'client' : 'server',
+    $metadata: { httpStatusCode: status, requestId: 'r-1', attempts: 1, totalRetryDelay: 0 },
+  });
+/** The message of the TerminalError of a model request refused with `status`. */
+const refused = (status: number) => `the model request was refused (${status})`;
 
 /** The teller's tool: moves money through `books`, under the example's idempotency key. */
 const transfer = (ctx: Pick<restate.SessionContext, 'rpc' | 'request'>) =>
@@ -139,6 +154,15 @@ class WaitingTeller extends Teller {
     return new Promise((_resolve, reject) => {
       options?.signal?.addEventListener('abort', () => reject((this.aborted = options.signal!.reason)), { once: true });
     });
+  }
+}
+
+/** A teller whose request never settles: it ignores its signal. */
+class HangingTeller extends Teller {
+  readonly started = Promise.withResolvers<void>();
+  override async _generate(): Promise<ChatResult> {
+    this.started.resolve();
+    return new Promise(() => {});
   }
 }
 
@@ -467,6 +491,72 @@ describe('withLangGraph', () => {
       await expect(failed).rejects.not.toBeInstanceOf(restate.TerminalError);
     });
 
+    it.each([
+      ['a 401 (an expired token)', 401],
+      ['a 404 (a record not there yet)', 404],
+      ['a 499', 499],
+    ])(
+      '[T-24] not a node’s own HTTP error with %s, nor a tool’s called in a node: only a model request’s refusal is terminal',
+      async (_what, status) => {
+        const own = () => shaped(`${status} from the node's own client`, { status });
+        const lookup = tool(
+          async () => {
+            throw own();
+          },
+          { name: 'lookup', description: 'Looks up.', schema: z.object({}) },
+        );
+        for (const failed of [
+          ended(
+            stepping(async () => {
+              throw own();
+            }),
+          ),
+          ended(
+            stepping(async () => {
+              await lookup.invoke({});
+              return { messages: [] };
+            }),
+          ),
+        ]) {
+          await expect(failed).rejects.toThrow(`${status} from the node's own client`);
+          await expect(failed).rejects.not.toBeInstanceOf(restate.TerminalError);
+        }
+      },
+    );
+
+    it('[T-24] a TerminalError passes through unchanged, its code and metadata kept, whatever status it carries', async () => {
+      const terminal = Object.assign(
+        new restate.TerminalError('the order is gone', { errorCode: 410, metadata: { order: '7' } }),
+        { status: 400 },
+      );
+      const failed = ended(
+        stepping(async () => {
+          throw terminal;
+        }),
+      );
+      await expect(failed).rejects.toBe(terminal);
+    });
+
+    it('[T-24] a node that catches the model request’s refusal and throws an error of its own whose cause it is: terminal', async () => {
+      class Refusing extends Teller {
+        override async _generate(): Promise<ChatResult> {
+          throw shaped('401 Incorrect API key provided.', { status: 401 });
+        }
+      }
+      const model = new Refusing({});
+      const failed = ended(
+        stepping(async () => {
+          try {
+            return { messages: [await model.invoke('Hello')] };
+          } catch (error) {
+            throw new Error('the node could not ask the model', { cause: error });
+          }
+        }),
+      );
+      await expect(failed).rejects.toBeInstanceOf(restate.TerminalError);
+      await expect(failed).rejects.toThrow('the model request was refused (401)');
+    });
+
     it('[T-24] not an error a tool throws: it stays retryable', async () => {
       const failing = tool(
         async () => {
@@ -482,6 +572,138 @@ describe('withLangGraph', () => {
       );
       await expect(failed).rejects.toThrow('the tool failed');
       await expect(failed).rejects.not.toBeInstanceOf(restate.TerminalError);
+    });
+  });
+
+  describe('ends a turn whose model request the provider refused, as it would refuse it again, with a TerminalError; a refusal that says try again later stays retryable', () => {
+    /** A teller whose first request fails with `error`; the next ones answer. */
+    class Refused extends RecordingTeller {
+      readonly error: unknown;
+      constructor(error: unknown) {
+        super({});
+        this.error = error;
+      }
+      override async _generate(messages: BaseMessage[]): Promise<ChatResult> {
+        const first = this.requests.length === 0;
+        const message = this.reply(messages);
+        if (first) throw this.error;
+        return { generations: [{ text: message.text, message }] };
+      }
+    }
+    /** The first turn, failing with `refusal`: how it ended, the model's requests, the thread, and the next turn. */
+    const turns = async (refusal: unknown) => {
+      const model = new Refused(refusal);
+      const object = objectOf(bank, async () => 'moved 5');
+      const teller = tellerOf(model);
+      const spans: Span[] = [];
+      const failed = (await object
+        .run('inv1', (ctx) => teller(ctx, ({ ask }) => ask('Hello')), { spans })
+        .result.catch((e: unknown) => e)) as Error;
+      const thread = await object.read(historyOf(teller));
+      const requests = model.requests.length;
+      const next = await object.run('inv2', (ctx) => teller(ctx, ({ ask }) => ask('Hello again'))).result;
+      const humans = model.requests
+        .at(-1)!
+        .filter((m) => m.type === 'human')
+        .map((m) => m.text);
+      return { failed, requests, thread, next, humans, spans };
+    };
+
+    it.each([
+      ['400', shaped("400 Invalid value: 'foo'.", { status: 400, code: 'invalid_request_error' }), refused(400)],
+      [
+        '401, a wrong key',
+        shaped('401 Incorrect API key provided: sk-abc…xyz.', { status: 401, lc_error_code: 'MODEL_AUTHENTICATION' }),
+        refused(401),
+      ],
+      ['403', shaped('403 Country, region, or territory not supported', { status: 403 }), refused(403)],
+      [
+        '404, a model that does not exist',
+        shaped('404 The model `gpt-nope` does not exist.', { status: 404, lc_error_code: 'MODEL_NOT_FOUND' }),
+        refused(404),
+      ],
+      ['422', shaped('422 Unprocessable entity', { status: 422 }), refused(422)],
+      ['413, another 4xx', shaped('413 Request too large', { status: 413 }), refused(413)],
+      ['400 as `response.status`', shaped('Bad Request', { response: { status: 400 } }), refused(400)],
+      ['400 as `statusCode`', shaped('Bad Request', { statusCode: 400 }), refused(400)],
+      ['400 as AWS SDK v3 puts it (`$metadata.httpStatusCode`)', aws('ValidationException', 400), refused(400)],
+      ['403 as AWS SDK v3 puts it', aws('AccessDeniedException', 403), refused(403)],
+      [
+        '400 on the cause of the error the model throws',
+        new Error('the request failed', { cause: shaped('400 Bad Request', { status: 400 }) }),
+        refused(400),
+      ],
+      [
+        "400 for a context window too small (LangChain's ContextOverflowError, the status on its cause)",
+        ContextOverflowError.fromError(
+          shaped("400 This model's maximum context length is 8192 tokens.", { status: 400 }),
+        ),
+        "the model request does not fit the model's context window",
+      ],
+    ])(
+      '[T-24] %s: the turn ends with a TerminalError that says the model request was refused, and with which status, nothing of the provider’s message, which is on the model request’s span; after one request; the thread holds the message with no reply, and the next turn’s request holds both',
+      async (_what, error, message) => {
+        const { failed, requests, thread, next, humans, spans } = await turns(error);
+        expect(failed).toBeInstanceOf(restate.TerminalError);
+        expect(failed.message).toBe(message);
+        expect(spans.find((span) => span.name === 'model teller/teller')?.failure).toBe((error as Error).message);
+        expect(requests).toBe(1);
+        expect(thread).toEqual(['human: Hello']);
+        expect(next).toMatch(/^Ask me/);
+        expect(humans).toEqual(['Hello', 'Hello again']);
+      },
+    );
+
+    it('[T-24][T-40] the provider’s message is on the model request’s span, bounded to 1000 characters, and not in the TerminalError', async () => {
+      const long = `400 ${'x'.repeat(5000)}`;
+      const { failed, spans } = await turns(shaped(long, { status: 400 }));
+      expect(failed).toBeInstanceOf(restate.TerminalError);
+      expect(failed.message).toBe('the model request was refused (400)');
+      expect(spans.find((span) => span.name === 'model teller/teller')?.failure).toBe(`${long.slice(0, 1000)}…`);
+    });
+
+    it.each([
+      ['408', shaped('408 Request timed out', { status: 408 })],
+      ['409', shaped('409 Conflict', { status: 409 })],
+      ['425', shaped('425 Too early', { status: 425 })],
+      ['429', shaped('429 Rate limit reached for requests', { status: 429, lc_error_code: 'MODEL_RATE_LIMIT' })],
+      [
+        '429 for a quota used up',
+        shaped('429 You exceeded your current quota.', { status: 429, code: 'insufficient_quota' }),
+      ],
+      ['500', shaped('500 The server had an error', { status: 500 })],
+      ['503', shaped('503 The engine is currently overloaded.', { status: 503 })],
+      ['a connection error (no status)', shaped('Connection error.', {})],
+      ['a timeout (no status)', shaped('Request timed out.', { name: 'TimeoutError' })],
+      ['a status only in its message', new Error('the scripted model rejects this request (400 Bad Request)')],
+      ['429 as AWS SDK v3 puts it', aws('ThrottlingException', 429)],
+      ['500 as AWS SDK v3 puts it', aws('InternalServerException', 500)],
+    ])('[T-24] %s: stays retryable, and the retry asks again and answers', async (_what, error) => {
+      const model = new Refused(error);
+      const object = objectOf(bank, async () => 'moved 5');
+      const chat = (ctx: restate.SessionContext) => tellerOf(model)(ctx, ({ ask }) => ask('Hello'));
+      const failed = await object.run('inv1', chat).result.catch((e: unknown) => e);
+      expect(failed).toBe(error);
+      expect(failed).not.toBeInstanceOf(restate.TerminalError);
+      expect(await object.run('inv1', chat).result).toMatch(/^Ask me/);
+      expect(model.requests).toHaveLength(2);
+    });
+
+    // Tested directly on `errors.ts`: LangGraph adds a property to a thrown error, so a frozen one fails inside LangGraph.
+    it('[T-24] a frozen error carrying a 400: terminal when marked (also through a cause chain), retryable when unmarked', () => {
+      const unmarked = Object.freeze(shaped('400 Frozen unmarked', { status: 400 }));
+      expect(terminalOf(unmarked)).toBeUndefined();
+
+      const marked = Object.freeze(shaped('400 Frozen marked', { status: 400 }));
+      markModelRequestError(marked);
+      expect(terminalOf(marked)).toBeInstanceOf(restate.TerminalError);
+      expect(terminalOf(marked)?.message).toBe(refused(400));
+      expect(terminalOf(new Error('wrapped', { cause: marked }))?.message).toBe(refused(400));
+
+      expect(() => markModelRequestError('not an object')).not.toThrow();
+      expect(() => markModelRequestError(undefined)).not.toThrow();
+      expect(terminalOf('not an object')).toBeUndefined();
+      expect(terminalOf(undefined)).toBeUndefined();
     });
   });
 
@@ -877,6 +1099,108 @@ describe('withLangGraph: spans', () => {
     expect(spans.map((s) => s.name)).toEqual(['node model', 'model teller/teller']);
     expect(spans[1]!.failure).toBe(`${long.slice(0, 1000)}…`);
     expect(spans[0]!.failure).toBe(`${long.slice(0, 1000)}…`);
+  });
+
+  it.each([
+    ['rejects with the signal’s reason', () => new WaitingTeller({})],
+    ['ignores the signal and never settles', () => new HangingTeller({})],
+  ])(
+    "[T-40][C-2] a model request a cancellation stops, whose request %s: its span and its node's end as aborted",
+    async (_how, make) => {
+      const model = make();
+      const object = objectOf(bank, async () => 'moved 5');
+      const spans: Span[] = [];
+      const run = object.run('inv1', (ctx) => tellerOf(model)(ctx, ({ ask }) => ask('Hello')), { spans });
+      await model.started.promise;
+      run.cancel();
+      await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+      expect(spans).toEqual([
+        { name: 'node model', failure: 'aborted' },
+        { name: 'model teller/teller', failure: 'aborted' },
+      ]);
+    },
+  );
+
+  it.each([
+    ['rejects with the signal’s reason', true],
+    ['ignores the signal', false],
+  ])(
+    "[T-40][C-5] a tool call a cancellation stops, whose tool %s: its span and its node's end as aborted; the steps before end as they did",
+    async (_how, honours) => {
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const audit = tool(
+        async (_args, config) => {
+          started.resolve();
+          if (!honours) await finish.promise;
+          else {
+            await new Promise((_resolve, reject) =>
+              config.signal!.addEventListener('abort', () => reject(config.signal!.reason as Error), { once: true }),
+            );
+          }
+          return 'audited';
+        },
+        { name: 'audit', description: 'Audits.', schema: z.object({}) },
+      );
+      const teller = withLangGraph({ app: (_ctx, checkpointer) => toolGraph(new Teller({}), [audit])(checkpointer) });
+      const object = objectOf(bank, async () => 'moved 5');
+      const spans: Span[] = [];
+      const run = object.run('inv1', (ctx) => teller(ctx, ({ ask }) => ask('Please audit')), { spans });
+      await started.promise;
+      run.cancel();
+      await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+      finish.resolve();
+      expect(spans).toEqual([
+        { name: 'node model' },
+        { name: 'model teller/teller' },
+        { name: 'node tools', failure: 'aborted' },
+        { name: 'tool audit', failure: 'aborted' },
+      ]);
+    },
+  );
+
+  it('[T-40][C-11] a node a cancellation stops while no model request or tool call is open (its own database call takes the owed cancellation): its span ends as aborted', async () => {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const teller = withLangGraph({
+      app: (ctx, checkpointer) =>
+        new StateGraph(MessagesAnnotation)
+          .addNode('step', async () => {
+            started.resolve();
+            await gate.promise;
+            await ctx.db.values('SELECT 1');
+            return { messages: [] };
+          })
+          .addEdge(START, 'step')
+          .compile({ checkpointer }),
+    });
+    const object = objectOf(bank, async () => 'moved 5');
+    const spans: Span[] = [];
+    const run = object.run('inv1', (ctx) => teller(ctx, ({ ask }) => ask('Hello')), { spans });
+    await started.promise;
+    expect(object.open()).toBe(0);
+    run.cancel();
+    gate.resolve();
+    await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+    expect(spans).toEqual([{ name: 'node step', failure: 'aborted' }]);
+  });
+
+  it('[T-40] a model request that rejects with undefined: its span and its node’s end failed, not as succeeded', async () => {
+    class Undefined extends Teller {
+      override _generate(): Promise<ChatResult> {
+        // oxlint-disable-next-line prefer-promise-reject-errors
+        return Promise.reject(undefined);
+      }
+    }
+    const object = objectOf(bank, async () => 'moved 5');
+    const spans: Span[] = [];
+    await object
+      .run('inv1', (ctx) => tellerOf(new Undefined({}))(ctx, ({ ask }) => ask('Hello')), { spans })
+      .result.catch(() => undefined);
+    expect(spans).toEqual([
+      { name: 'node model', failure: 'undefined' },
+      { name: 'model teller/teller', failure: 'undefined' },
+    ]);
   });
 
   it('[T-40] names a model that gives no model name by its provider alone', async () => {

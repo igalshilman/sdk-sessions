@@ -260,6 +260,47 @@ const checkOf = (fw: Framework | undefined, label: string, body: () => Promise<v
 /** `fw`'s own of `of`: a label, or what a check expects. */
 const byName = <T>(fw: Framework, of: Record<Framework['name'], T>) => of[fw.name];
 
+/** A span of an invocation's record: its name, and its failure's message if it ended in one, or `open` without an end. */
+interface Span {
+  name: string;
+  failure?: string;
+  open?: true;
+}
+
+/** The spans of invocation `id`'s record, in the order they started. */
+async function spansOf(id: string): Promise<Span[]> {
+  const record = (
+    await query<{ event_json: string }>(`SELECT event_json FROM sys_journal_events WHERE id = '${id}' ORDER BY lsn`)
+  ).map(
+    (e) =>
+      JSON.parse(e.event_json) as {
+        ty: string;
+        attempt?: number;
+        span_id?: number;
+        name?: string;
+        result?: { variant?: string; message?: string };
+      },
+  );
+  return record
+    .filter((e) => e.ty === 'SpanStarted')
+    .map((start) => {
+      const end = record.find(
+        (e) => e.ty === 'SpanEnded' && e.attempt === start.attempt && e.span_id === start.span_id,
+      );
+      if (end === undefined) return { name: start.name!, open: true as const };
+      return end.result?.variant === 'failure'
+        ? { name: start.name!, failure: end.result.message }
+        : { name: start.name! };
+    });
+}
+
+/** The spans of invocation `id`'s record once `count` of them have ended. */
+const endedSpans = (id: string, count: number) =>
+  until(`${count} spans to end`, PROMPT, async () => {
+    const spans = await spansOf(id);
+    return spans.length >= count && spans.every((span) => span.open === undefined) ? spans : undefined;
+  });
+
 /**
  * The history after a cancelled turn (check 10): the cancelled message, no
  * answer to it, then the next message and its answer, last. LangGraph answers
@@ -434,7 +475,7 @@ async function cancelledInRequest(fw: Framework) {
   const label = byName(fw, {
     pi: '[C-1, S-22, C-10, A-7, A-41] cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both',
     LangGraph:
-      '[C-2, S-22, C-10, A-7, A-23] cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both',
+      "[C-2, S-22, C-10, A-7, A-23, T-40] cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both",
   });
   await checkOf(fw, label, async () => {
     const sent = await send(fw, 'c6', { text: 'First c6', seconds: CUT });
@@ -444,6 +485,17 @@ async function cancelledInRequest(fw: Framework) {
       requestsOf(await asked(fw, 'c6')).find((a) => a.text === 'First c6' && a.how !== undefined),
     );
     assert.equal(request.how, 'aborted', 'the request');
+    if (fw.name === 'LangGraph') {
+      const spans = await endedSpans(sent.id, 2);
+      assert.deepEqual(
+        spans,
+        [
+          { name: 'node model', failure: 'aborted' },
+          { name: 'model slow/slow', failure: 'aborted' },
+        ],
+        'the spans',
+      );
+    }
     await nextMessage(fw, 'c6', 'Second c6');
   });
   await cancelledHistory(fw, 'c6', 'First c6', 'Second c6', false);
@@ -481,7 +533,8 @@ async function cancelledInCall(fw: Framework) {
 async function cancelledInWork(fw: Framework) {
   const label = byName(fw, {
     pi: "[C-4, S-15, A-20] cancelled during a tool's own work: the work stopped, ends cancelled at once",
-    LangGraph: "[C-5, A-23] cancelled during a tool's own work: the work stopped, ends cancelled at once",
+    LangGraph:
+      "[C-5, A-23, T-40] cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span and its node's end as aborted",
   });
   await checkOf(fw, label, async () => {
     const sent = await send(fw, 'c8', { text: 'First c8', seconds: SHORT, workSeconds: CUT });
@@ -491,6 +544,19 @@ async function cancelledInWork(fw: Framework) {
       workOf(await asked(fw, 'c8')).find((w) => w.how !== undefined),
     );
     assert.equal(work.how, 'aborted', 'the work');
+    if (fw.name === 'LangGraph') {
+      const spans = await endedSpans(sent.id, 4);
+      assert.deepEqual(
+        spans,
+        [
+          { name: 'node model' },
+          { name: 'model slow/slow' },
+          { name: 'node tools', failure: 'aborted' },
+          { name: 'tool nap', failure: 'aborted' },
+        ],
+        'the spans',
+      );
+    }
     answerOf(await (await send(fw, 'c8', { text: 'Second c8', seconds: SHORT })).reply, 'the next message');
   });
   await cancelledHistory(fw, 'c8', 'First c8', 'Second c8', true);
@@ -746,6 +812,31 @@ async function modelFails(fw: Framework) {
           JSON.stringify(failed ?? {}).includes(FAILS),
           `the provider's message where the model request's span ends: ${JSON.stringify(failed)}`,
         );
+      },
+    );
+    await checkOf(
+      fw,
+      "[T-24, T-40] a model request the provider refuses (a 400): the turn ends with a TerminalError that says so and gives the status, nothing of the provider's message, which is where the node's and the model request's spans end; after one attempt and one request; the next message is one request holding both",
+      async () => {
+        const sent = await send(fw, 'c18r', { text: 'Hello c18r', seconds: SHORT, refuses: 400 });
+        const row = await ended(sent.id, 30_000, 'the refused turn to end');
+        assert.equal(row.completion_result, 'failure');
+        assert.match(row.completion_failure ?? '', /the model request was refused \(400\)/);
+        assert.ok(
+          !(row.completion_failure ?? '').includes(FAILS),
+          `no provider's message in the failure: ${row.completion_failure}`,
+        );
+        const r = await sent.reply;
+        assert.ok(!r.text.includes(FAILS), `no provider's message in the reply: ${r.status} ${r.text}`);
+        assert.equal(await attempts(fw, sent.id), 1, 'attempts');
+        const requests = requestsOf(await asked(fw, 'c18r'));
+        assert.equal(requests.length, 1, `model requests: ${brief(requests)}`);
+        const spans = await endedSpans(sent.id, 2);
+        assert.ok(
+          spans.length === 2 && spans.every((span) => span.failure === FAILS),
+          `the node's and the model request's spans end with the provider's message: ${JSON.stringify(spans)}`,
+        );
+        await nextMessage(fw, 'c18r', 'Second c18r');
       },
     );
     return;
