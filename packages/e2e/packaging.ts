@@ -5,7 +5,10 @@
 // licence. A database opens through the addon, a handler runs attempt by
 // attempt as docs/sessions/testing.md shows, `withPi` with a pi tool
 // (`defineTool`, its parameters from pi-schema) loads and type-checks in a
-// session object, and the install is weighed. Then the tutorial
+// session object, `@restatedev/agents/langgraph` fails naming the package it
+// lacks, and the install is weighed. LangGraph's packages, installed next as
+// docs/agents/langgraph.md names them, let `withLangGraph` with a tool load and
+// type-check in a session object too. Then the tutorial
 // (packages/template) as a reader copies it, installed with npm from the
 // same tarballs: its lessons type-check, and lesson 1 serves and answers
 // Restate's discovery request.
@@ -230,7 +233,17 @@ writeFileSync(
 run(bin('tsc'), ['-p', app]);
 console.log('@restatedev/agents/pi type-checks');
 
-// What the install weighs.
+// LangGraph's packages are not installed yet: its integration says what is missing.
+try {
+  output(process.execPath, ['--input-type=module', '-e', `await import('@restatedev/agents/langgraph')`], app);
+  throw new Error('@restatedev/agents/langgraph loaded without its framework');
+} catch (error) {
+  const missing = /Cannot find (?:package|module) '([^']+)'/.exec(String((error as { stderr?: string }).stderr));
+  if (!missing) throw error;
+  console.log(`@restatedev/agents/langgraph needs ${missing[1]}`);
+}
+
+// What the install weighs, with pi's packages.
 const size = (path: string): number =>
   readdirSync(path, { withFileTypes: true }).reduce((total, entry) => {
     const full = join(path, entry.name);
@@ -243,6 +256,85 @@ console.log(`installed: ${installed} packages, ${mb(size(join(app, 'node_modules
 for (const name of ['@restatedev/sessions', `@restatedev/sessions-${platform()}`, '@restatedev/agents']) {
   console.log(`  ${name}: ${mb(size(join(app, 'node_modules', name)))} (packed ${mb(statSync(tarball(name)).size)})`);
 }
+
+// LangGraph's packages, as docs/agents/langgraph.md installs them, at the versions this repository tests (and zod,
+// for a tool's schema): `withLangGraph` with a tool loads in a session object and type-checks.
+const langgraph = ['@langchain/langgraph', '@langchain/langgraph-checkpoint', '@langchain/core', 'zod'];
+run(
+  'npm',
+  [
+    'install',
+    '--no-audit',
+    '--no-fund',
+    '--loglevel=error',
+    ...langgraph.map((name) => `${name}@${agents.devDependencies[name]}`),
+  ],
+  { cwd: app },
+);
+writeFileSync(
+  join(app, 'langgraph.ts'),
+  `import * as restate from '@restatedev/sessions';
+import { tool } from '@langchain/core/tools';
+import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
+import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
+import { z } from 'zod';
+import { KeepRunAlive, SqlCheckpointSaver, terminalOf, withLangGraph } from '@restatedev/agents/langgraph';
+
+// A tool that reaches its invocation's ctx, built with the app for each invocation.
+const double = (ctx: restate.SessionContext) =>
+  tool(async ({ n }, { toolCall }) => \`\${2 * n} (\${ctx.request.id}:\${toolCall?.id})\`, {
+    name: 'double',
+    description: 'Doubles a number.',
+    schema: z.object({ n: z.number() }),
+  });
+const langgraph = withLangGraph({
+  app: (ctx, checkpointer) => {
+    const tools = [double(ctx)];
+    return new StateGraph(MessagesAnnotation)
+      .addNode('model', async () => ({ messages: [] }))
+      .addNode('tools', new ToolNode(tools))
+      .addEdge('__start__', 'model')
+      .addConditionalEdges('model', toolsCondition)
+      .addEdge('tools', 'model')
+      .compile({ checkpointer });
+  },
+});
+
+export const teller = restate.sessionObject({
+  name: 'teller',
+  handlers: {
+    chat: (ctx, message: string) => langgraph(ctx, ({ ask }) => ask(message, { requestId: ctx.request.id })),
+  },
+  views: {
+    history: (ctx) => langgraph(ctx, async ({ messages }) => (await messages()).map((m) => m.getType())),
+  },
+});
+const loaded = [KeepRunAlive, SqlCheckpointSaver, terminalOf, langgraph].every((f) => typeof f === 'function');
+console.log(loaded && Object.keys(teller).length > 0 ? '@restatedev/agents/langgraph runs' : 'no LangGraph integration');
+
+// Types, not run: a view's closure has no \`ask\`.
+// @ts-expect-error
+export const noAsk = (ctx: restate.ViewContext) => langgraph(ctx, ({ ask }) => ask('Hello'));
+`,
+);
+run(process.execPath, ['langgraph.ts'], { cwd: app });
+writeFileSync(
+  join(app, 'tsconfig.json'),
+  JSON.stringify({
+    compilerOptions: {
+      target: 'esnext',
+      module: 'nodenext',
+      strict: true,
+      noEmit: true,
+      allowImportingTsExtensions: true,
+      types: [],
+      skipLibCheck: true,
+    },
+    include: ['agent.ts', 'attempts.ts', 'langgraph.ts'],
+  }),
+);
+run(bin('tsc'), ['-p', app]);
+console.log('@restatedev/agents/langgraph type-checks');
 
 // The tutorial as a reader copies it (without what the workspace's install put in it), its two packages and the
 // addons pointed at their tarballs as the project above has them, and installed with npm.

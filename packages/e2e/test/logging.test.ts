@@ -2,7 +2,8 @@
 // server, through the endpoint's logger: a handler's retryable failure, with
 // the invocation it belongs to, and never the input; and nothing for an
 // attempt that suspends, whether the handler waits in `ctx.suspendable`
-// itself or a pi tool does, through `withPi`.
+// itself or a tool does, a pi tool through `withPi` or a LangGraph tool
+// through `withLangGraph`.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
@@ -12,6 +13,14 @@ import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { withPi } from '@restatedev/agents/pi';
+import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { AIMessage, type BaseMessage } from '@langchain/core/messages';
+import type { ChatResult } from '@langchain/core/outputs';
+import { tool } from '@langchain/core/tools';
+import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
+import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
+import { z } from 'zod';
+import { withLangGraph } from '@restatedev/agents/langgraph';
 import {
   attach,
   call,
@@ -75,6 +84,47 @@ const pi = withPi({
   ],
 });
 
+/** A scripted LangChain model: a tool round (`wait`) for the user's message, then the tool's result, said back. */
+class Scripted extends BaseChatModel {
+  override _llmType() {
+    return 'logged';
+  }
+
+  override bindTools(_tools: unknown[]) {
+    return this;
+  }
+
+  override async _generate(messages: BaseMessage[]): Promise<ChatResult> {
+    const last = messages.at(-1)!;
+    const reply =
+      last.getType() === 'tool'
+        ? new AIMessage(`Done: ${last.text}`)
+        : new AIMessage({ content: '', tool_calls: [{ id: 'call_wait', name: 'wait', args: {} }] });
+    return { generations: [{ text: reply.text, message: reply }] };
+  }
+}
+
+/** LangGraph with the tool `wait`, which awaits the call the test answers in `ctx.suspendable`. */
+const langgraph = withLangGraph({
+  app: (ctx, checkpointer) => {
+    const tools = [
+      tool(async (_args, { toolCall }) => ctx.suspendable(() => wait(ctx, `${ctx.request.id}:${toolCall!.id}`)), {
+        name: 'wait',
+        description: 'Waits for an answer.',
+        schema: z.object({}),
+      }),
+    ];
+    const model = new Scripted({});
+    return new StateGraph(MessagesAnnotation)
+      .addNode('model', async ({ messages }) => ({ messages: [await model.bindTools(tools).invoke(messages)] }))
+      .addNode('tools', new ToolNode(tools))
+      .addEdge('__start__', 'model')
+      .addConditionalEdges('model', toolsCondition)
+      .addEdge('tools', 'model')
+      .compile({ checkpointer });
+  },
+});
+
 const logged = restate.sessionObject({
   name: 'Logged',
   handlers: {
@@ -104,6 +154,8 @@ const logged = restate.sessionObject({
     },
     /** A pi turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
     chat: async (ctx: restate.SessionContext, message: string) => pi(ctx, ({ ask }) => ask(message)),
+    /** A LangGraph turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
+    graph: async (ctx: restate.SessionContext, message: string) => langgraph(ctx, ({ ask }) => ask(message)),
   },
 });
 
@@ -172,6 +224,15 @@ describe.skipIf(skip)('what the package logs of an attempt, against a Restate se
     const id = await send('Logged/p1/chat', 'Wait for it');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
     await resolveAwakeable(held.get('LoggedHeld/p1')!, 'paid');
+    expect(await attach(id)).toMatchObject({ status: 200, body: 'Done: paid' });
+    expect(await outcomes(id)).toEqual(['suspended', 'returned']);
+    expect(lines.filter((l) => l.invocationId === id)).toEqual([]);
+  });
+
+  it("[S-13] a LangGraph turn that suspends in its tool's ctx.suspendable: no line; the next attempt answers", async () => {
+    const id = await send('Logged/g1/graph', 'Wait for it');
+    await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
+    await resolveAwakeable(held.get('LoggedHeld/g1')!, 'paid');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'Done: paid' });
     expect(await outcomes(id)).toEqual(['suspended', 'returned']);
     expect(lines.filter((l) => l.invocationId === id)).toEqual([]);
