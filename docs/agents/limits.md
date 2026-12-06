@@ -23,7 +23,7 @@ short.
 the provider refused it** (T-15, T-24). pi retries inside the attempt under
 `settings.retry`, then ends the turn on any model error; LangGraph ends it
 at once on a refusal a retry would meet again (a 4xx status but 408, 409,
-425 and 429, or a context window too small), with the provider's message,
+425 and 429, or a context window too small), naming the status only,
 and leaves every other failure (a 5xx, a 429, a network error) to Restate's
 retries. Today, in LangGraph: to end the turn on another provider error you
 choose, catch it around `ask` and throw a `TerminalError` (`withLangGraph`

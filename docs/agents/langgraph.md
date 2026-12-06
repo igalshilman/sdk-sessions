@@ -44,8 +44,9 @@ OPENAI_API_KEY=… node docs/langgraph-teller.ts    # from packages/examples
 ```
 
 A wrong key fails the model request with the provider's refusal (a 401),
-which ends the invocation with a `TerminalError` that gives the provider's
-message; Restate does not retry it
+which ends the invocation with a `TerminalError` ("the model request was
+refused (401)"); Restate does not retry it. The provider's message is on the
+model request's span in Restate's UI
 ([when things go wrong](#when-things-go-wrong)).
 
 ## Configure once
@@ -291,12 +292,17 @@ const transfer = (ctx: restate.SessionContext) =>
   under the same tool call id, unless its result was stored, so the
   idempotency key reaches the same callee invocation.
 - **The provider refuses a model request.** A refusal that a retry would
-  meet again ends the invocation with a `TerminalError` whose message gives
-  the provider's (cut to 1000 characters): an error with an HTTP status of
-  4xx but 408, 409, 425 and 429, such as a bad request (400), a wrong key
-  (401) or a model that does not exist (404), or LangChain's
-  `ContextOverflowError`. Restate does not retry it. The thread holds the
-  message with no reply, and the next message's request holds both.
+  meet again ends the invocation with a `TerminalError` that says the model
+  request was refused and with which status, such as "the model request was
+  refused (401)": an error of the model request with an HTTP status of 4xx
+  but 408, 409, 425 and 429, such as a bad request (400), a wrong key (401)
+  or a model that does not exist (404), or LangChain's
+  `ContextOverflowError`. Restate does not retry it. The provider's message,
+  which can echo what the request carried, is not in it: it is on the model
+  request's span in Restate's UI (cut to 1000 characters). Only a model
+  request's error counts: a node's or a tool's own error stays retryable,
+  whatever its status. The thread holds the message with no reply, and the
+  next message's request holds both.
 - **A model request fails otherwise.** A 5xx, a 408, 409, 425 or 429, or an
   error with no status (a network error, a timeout) is retryable: the
   attempt fails, Restate retries the invocation as its retry policy says, and
