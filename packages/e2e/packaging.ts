@@ -282,7 +282,7 @@ import { KeepRunAlive, SqlCheckpointSaver, terminalOf, withLangGraph } from '@re
 
 // A tool that reaches its invocation's ctx, built with the app for each invocation.
 const double = (ctx: restate.SessionContext) =>
-  tool(async ({ n }, { toolCall }) => \`\${2 * n} (\${ctx.request.id}:\${toolCall?.id})\`, {
+  tool(async ({ n }, { toolCall }) => \`\${2 * n} (\${ctx.key}:\${toolCall?.id})\`, {
     name: 'double',
     description: 'Doubles a number.',
     schema: z.object({ n: z.number() }),

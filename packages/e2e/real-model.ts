@@ -139,7 +139,7 @@ const langgraph = withLangGraph({
     const nap = tool(
       async (_input, { toolCall }) => {
         if (!toolCall?.id) throw new Error('a tool call without an id');
-        const idempotencyKey = `${ctx.request.id}:${toolCall.id}`;
+        const idempotencyKey = `${ctx.key}:${toolCall.id}`;
         return ctx.suspendable(() => ctx.rpc(langGraphNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS));
       },
       { name: 'nap', description: NAP, schema: z.object({}) },

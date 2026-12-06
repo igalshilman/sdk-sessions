@@ -84,7 +84,7 @@ const toolsOf = (ctx: restate.SessionContext) => [
   tool(
     async ({ sku }, { toolCall }) => {
       await sleep(300);
-      return ctx.rpc(spanStock, 'main', { idempotencyKey: `${ctx.request.id}:${toolCall!.id}` }).count(sku);
+      return ctx.rpc(spanStock, 'main', { idempotencyKey: `${ctx.key}:${toolCall!.id}` }).count(sku);
     },
     { name: 'lookup', description: 'Looks up the stock of a product.', schema: bySku },
   ),
@@ -111,7 +111,7 @@ const toolsOf = (ctx: restate.SessionContext) => [
           key: ctx.key,
           handler: 'wait',
           input: null,
-          idempotencyKey: `${ctx.request.id}:${toolCall!.id}`,
+          idempotencyKey: `${ctx.key}:${toolCall!.id}`,
         }),
       ),
     { name: 'wait', description: 'Waits for an answer.', schema: bySku },

@@ -135,7 +135,7 @@ class Scripted extends BaseChatModel {
 const langgraph = withLangGraph({
   app: (ctx, checkpointer) => {
     const tools = [
-      tool(async (_args, { toolCall }) => ctx.suspendable(() => wait(ctx, `${ctx.request.id}:${toolCall!.id}`)), {
+      tool(async (_args, { toolCall }) => ctx.suspendable(() => wait(ctx, `${ctx.key}:${toolCall!.id}`)), {
         name: 'wait',
         description: 'Waits for an answer.',
         schema: z.object({}),
