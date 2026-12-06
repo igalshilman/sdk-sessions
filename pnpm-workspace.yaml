@@ -2,6 +2,9 @@ packages:
   - packages/*
   # @restatedev/sessions' addon, a package per platform.
   - packages/sessions/npm/*
+# The tutorial (packages/template) depends on the published packages by range, so that a copy installs with npm; here
+# each range the workspace's own version satisfies links that package instead, as `workspace:*` would.
+linkWorkspacePackages: true
 # Dependencies whose install scripts run (npm ran them all).
 allowBuilds:
   '@google/genai': true
