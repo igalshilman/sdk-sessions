@@ -36,8 +36,8 @@ export const requestApproval = (ctx: restate.SessionContext) =>
     parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
     replay: 'safe',
     execute: async (request, { callId }) => {
-      // One approval per tool call: the same key on every attempt, as the workflow's key and the call's.
-      const key = `${ctx.request.id}:${callId}`;
+      // One approval per tool call: the same key in every invocation that runs or resumes this call.
+      const key = `${ctx.key}:${callId}`;
       const decision = await ctx.suspendable(() => ctx.rpc(approvals, key, { idempotencyKey: key }).decision(request));
       return { output: [{ type: 'text', text: decision }] };
     },

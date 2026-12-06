@@ -3,7 +3,7 @@
 // JavaScript), checked (publint, and Are the Types Wrong?), then installed
 // with npm into a new project with pi's harness. Every tarball carries the
 // licence. A database opens through the addon, a handler runs attempt by
-// attempt as docs/sessions/testing.md shows, `withPi` with a pi tool
+// attempt as docs/sessions/testing.md shows, `@restatedev/agents/pi` with a pi tool
 // (`defineTool`, its parameters from pi-schema) loads and type-checks in a
 // session object, `@restatedev/agents/langgraph` fails naming the package it
 // lacks, and the install is weighed. LangGraph's packages, installed next as
@@ -103,15 +103,15 @@ writeFileSync(
 run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: app });
 
 // A database opens through the addon, and the pi integration loads in a
-// session object, from the package's JavaScript: `withPi` with a tool, as
-// docs/agents/pi.md configures it.
+// session object, from the package's JavaScript: `ask`, `messages`, `openStorage`
+// and `spans` with a tool, as docs/agents/pi.md configures it.
 writeFileSync(
   join(app, 'agent.ts'),
   `import * as restate from '@restatedev/sessions';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { keptModels, openSqlKvStorage, withPi } from '@restatedev/agents/pi';
+import { ask, messages, openStorage, spans, SqlDatabase } from '@restatedev/agents/pi';
 import { open } from '@restatedev/sessions/internal';
 
 const values = new Map<string, Uint8Array>();
@@ -126,38 +126,38 @@ await db.execute('INSERT INTO t VALUES (42)');
 console.log(\`the addon runs SQL: \${JSON.stringify(await db.values('SELECT n FROM t'))}\`);
 await db.save();
 
-// A tool that reaches its invocation's ctx, and the factory that hands it to each invocation.
+// A tool that reaches its invocation's ctx.
 const double = (ctx: restate.SessionContext) =>
   defineTool({
     name: 'double',
     description: 'Doubles a number.',
     parameters: obj({ n: int() }),
     replay: 'safe',
-    execute: async ({ n }, { callId }) => ({ output: [{ type: 'text', text: \`\${2 * n} (\${ctx.request.id}:\${callId})\` }] }),
+    execute: async ({ n }, { callId }) => ({ output: [{ type: 'text', text: \`\${2 * n} (\${ctx.key}:\${callId})\` }] }),
   });
-const pi = withPi({
+const pi = (ctx: restate.SessionContext) => ({
   models: createModels(),
   agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
-  tools: (ctx) => [double(ctx)],
+  tools: [double(ctx)],
 });
 
-// pi's storage in the key's database, as a handler opens it, and a turn and the history through the factory.
+// pi's storage in the key's database, and a turn and the history through ask/messages.
 export const agent = restate.sessionObject({
   name: 'agent',
   handlers: {
-    storage: async (ctx, message: string) => \`\${typeof (await openSqlKvStorage(ctx.db))}: \${message}\`,
-    chat: (ctx, message: string) => pi(ctx, ({ ask }) => ask(message)),
-    history: (ctx) => pi(ctx, async ({ messages }) => (await messages()).map((m) => m.role)),
+    storage: async (ctx, message: string) => \`\${typeof (await openStorage(ctx.db))}: \${message}\`,
+    chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
+    history: async (ctx) => (await messages(ctx, pi(ctx))).map((m) => m.role),
   },
 });
-const loaded = Object.keys(agent).length > 0 && typeof keptModels === 'function' && typeof pi === 'function';
-console.log(loaded ? '@restatedev/agents/pi runs' : 'no pi integration');
+const loaded = [ask, messages, openStorage, spans, SqlDatabase].every((f) => typeof f === 'function');
+console.log(loaded && Object.keys(agent).length > 0 ? '@restatedev/agents/pi runs' : 'no pi integration');
 
 // Types, not run: the storage takes a session's database, and \`tools\` gives pi tools.
 // @ts-expect-error
-export const wrong = () => openSqlKvStorage(42);
+export const wrong = () => openStorage(42);
 // @ts-expect-error
-export const notTools = () => withPi({ models: createModels(), tools: () => [42] });
+export const notTools = (ctx: restate.SessionContext) => ask(ctx, { models: createModels(), tools: [42] }, 'hi');
 `,
 );
 run(process.execPath, ['agent.ts'], { cwd: app });

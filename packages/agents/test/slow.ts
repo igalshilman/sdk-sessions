@@ -1,42 +1,16 @@
-// Test only: a plain session object running pi natively through the integration's
-// entry (@restatedev/agents/pi), whose model takes SLOW_SECONDS
-// (default 75) to answer: longer than Restate's inactivity timeout (a minute),
-// for the keep-alive check against a real Restate server. The turn is
-// `withPi`'s `ask`, as the example's (examples/basic/pi.ts) is: the attempt
-// stays alive while the model works, and the message is answered once; with
-// NO_KEEPALIVE=1 (the same wiring by hand, without `keptModels` and
-// `keptTools`) Restate shuts the attempt down mid-request and runs it again
-// from the start, asking the model again.
-//
-//   PORT=9181 SLOW_SECONDS=75 node test/slow.ts             # from packages/agents; register it with Restate
-//   curl localhost:8080/Slow/k1/chat --json '"Hello"'
-//   curl -X POST localhost:8080/Slow/other/asked            # another key: `asked` waits behind a turn of its own key
-//
-// Served on PORT when run as main (`serveIfMain`, whose default port is
-// 9080: give PORT). Each answer says which request of this process it was,
-// so a request made again shows; `asked` lists every request of the process
-// (fakes/slow.ts). The model honours the abort signal pi hands it, which the
-// keep-alive helper (`keptModels`) joins the attempt's stop signal to, and a
-// run another invocation left is aborted (`abortLeft`). With
-// SLOW_TOOL_SECONDS, "First" has a tool round (fakes/slow.ts): the tool `nap`
-// calls `SlowTool`, with the example's idempotency key, in `ctx.suspendable`
-// with SLOW_TOOL_SUSPENDS=1; with SLOW_WORK_SECONDS, `nap` works itself
-// instead, stopped by its context's signal. `chat` also takes a turn of its
-// own settings (`Turn`, fakes/slow.ts), `attempts` counts the attempts of each
-// invocation of `chat`, `held` and `release` show and end the wait of a turn
-// held after `ask` returned (`Turn.holds`), and `history` reads the
-// conversation through the factory's `messages()`, as `{ role, text }`
-// (`user`, `assistant`, `tool`).
+// Test only: a plain session object running pi natively through @restatedev/agents/pi
+// (`ask`, `messages`, `openStorage`), whose model takes SLOW_SECONDS (default 75) to answer.
+// With NO_KEEPALIVE=1 (opened by hand without `ctx.stoppable`), Restate shuts the attempt
+// down mid-request and runs it again from the start.
 import * as restate from '@restatedev/sessions';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { Models } from '@earendil-works/pi-ai';
+import { contentText, type Models } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux';
 import { createRegistry, defineExtension, defineTool, Harness } from '@earendil-works/pi-durable';
-import { contentText } from '@earendil-works/pi-ai';
 import { obj } from '@earendil-works/pi-schema';
 import { serveIfMain } from '@restatedev/sessions/test/faults';
-import { abortLeft, openSqlKvStorage, withPi } from '@restatedev/agents/pi';
+import { ask, messages, openStorage } from '@restatedev/agents/pi';
 import { callTools, say, textOf, unavailable } from './fakes/pi.ts';
 import {
   asked,
@@ -61,19 +35,12 @@ import {
   work,
 } from './fakes/slow.ts';
 
-/** Whether the model's requests and the tools keep the attempt alive. */
+/** Whether the turn runs inside `ask`'s `ctx.stoppable`. */
 const keepsAlive = () => process.env.NO_KEEPALIVE !== '1';
 
-/**
- * A model `slow/slow` (and `slow/brisk`, whose answers start `brisk: `) that answers each request after `seconds`: with the
- * tool's call, for a tool round (`naps` calls of it, in one reply), or with
- * an error a provider would not have retried, if it `fails`. Its records
- * name `key`.
- */
 function slowModels(seconds: number, toolSeconds: number | undefined, naps = 1, key?: string, fails = false): Models {
   const faux = fauxProvider({ provider: 'slow', models: [{ id: 'slow' }, { id: 'brisk' }] });
   const reply: Parameters<typeof faux.setResponses>[0][number] = async (context, options, _state, model) => {
-    // Each reply queues the next: every request is answered.
     faux.appendResponses([reply]);
     try {
       const text = textOf(context.messages.at(-1)!.content);
@@ -85,7 +52,6 @@ function slowModels(seconds: number, toolSeconds: number | undefined, naps = 1, 
         ? callTools(Array.from({ length: naps }, () => ['nap', {}]))
         : say(model.id === 'slow' ? said : `${model.id}: ${said}`);
     } catch {
-      // Aborted: the faux provider sees the signal aborted and ends the stream as aborted.
       return say('');
     }
   };
@@ -97,19 +63,14 @@ function slowModels(seconds: number, toolSeconds: number | undefined, naps = 1, 
 
 export const slowTool = napper('SlowTool');
 
-/**
- * The extension of the tool `nap`, which calls `SlowTool` for `toolSeconds`, as
- * the example's tool calls `books`, as `how` says; or, given `workSeconds`,
- * works that long itself, taking its context's signal unless `heeds` is false.
- */
-function napsOf(
+function napTool(
   ctx: restate.SessionContext,
   toolSeconds = 0,
   workSeconds: number | undefined,
   heeds: boolean,
   how: Napping,
 ) {
-  const nap = defineTool({
+  return defineTool({
     name: 'nap',
     description: NAP,
     parameters: obj({}),
@@ -119,16 +80,31 @@ function napsOf(
         const worked = await work(workSeconds, heeds ? context.abortSignal : undefined, ctx.key);
         return { output: [{ type: 'text', text: worked }] };
       }
-      const idempotencyKey = `${ctx.request.id}:${callId}`;
+      const idempotencyKey = `${ctx.key}:${callId}`;
       const call = () => ctx.rpc(slowTool, ctx.key, { idempotencyKey }).nap(toolSeconds);
       const napped = await napping(ctx, call, how, context.abortSignal);
       return { output: [{ type: 'text', text: napped }] };
     },
   });
-  return defineExtension({ name: 'slow', tools: [nap] });
 }
 
-/** Answer `message` (then `again`, if given) with pi on the key's database. A tool round's reply calls the tool `naps` times (one by default). */
+async function configureRoot(
+  ctx: restate.SessionContext,
+  models: Models,
+  agent: { model: { provider: string; modelId: string } },
+) {
+  const harness = await Harness.open(
+    await openStorage(ctx.db),
+    { models, registry: createRegistry() },
+    BACKGROUND_CONTEXT,
+  );
+  try {
+    await (await harness.root(BACKGROUND_CONTEXT)).configure(agent, BACKGROUND_CONTEXT);
+  } finally {
+    await harness.close(BACKGROUND_CONTEXT);
+  }
+}
+
 export async function answer(
   ctx: restate.SessionContext,
   message: string,
@@ -164,56 +140,42 @@ export async function answer(
     againId?: string;
   } & Napping = {},
 ) {
-  const context = BACKGROUND_CONTEXT;
   const models = slowModels(seconds, toolSeconds ?? workSeconds, naps, ctx.key, fails);
-  const extension = napsOf(ctx, toolSeconds, workSeconds, heeds, { suspends, aroundSeconds });
+  const tools = [napTool(ctx, toolSeconds, workSeconds, heeds, { suspends, aroundSeconds })];
   const agent = { model: { provider: 'slow', modelId: model } };
   if (keepAlive) {
-    // The models take this call's options (`seconds`, `naps`), so the factory is made here, not at module scope.
-    const answered = await withPi({ models, agent })(ctx, async ({ ask, harness, registry }) => {
-      registry.install(extension);
-      // pi's own way to change an existing conversation's agent.
-      if (configures) await (await (await harness()).root(context)).configure(agent, context);
-      const reply = await ask(message, { requestId });
-      // Outside any scope: a cancellation that comes now is owed to the closure's next database call.
-      if (holds) await holdAfterAsk(ctx);
-      return reply;
-    });
+    if (configures) await configureRoot(ctx, models, agent);
+    const options = { models, agent, tools };
+    const answered = await ask(ctx, options, message, { requestId });
+    if (holds) await holdAfterAsk(ctx);
     if (again === undefined) return answered;
-    // A second closure, of a second factory, in the same invocation.
-    return withPi({ models, agent })(ctx, ({ ask, registry }) => {
-      registry.install(extension);
-      return ask(again, { requestId: againId });
-    });
+    return ask(ctx, options, again, { requestId: againId });
   }
-  // Without keep-alive: `ask`'s turn, opened by hand without `keptModels` and `keptTools`.
+  // Without keep-alive: opened by hand outside `ctx.stoppable`.
   const registry = createRegistry();
-  registry.install(extension);
-  const turn = async (harness: Harness) => {
-    const root = await harness.root(context, { agent });
-    const submission = await root.submit({ type: 'input', content: message, requestId: ctx.request.id }, context);
-    const { status, reason } = await submission.wait(context);
-    if (status !== 'done') throw new restate.TerminalError(`unanswered: ${reason ?? status}`);
-    const { messages } = await root.context(context);
-    return textOf(messages.at(-1)!.content);
-  };
+  registry.install(defineExtension({ name: 'slow', tools }));
   const harness = await Harness.open(
-    await openSqlKvStorage(ctx.db),
+    await openStorage(ctx.db),
     { models, registry, settings: { restartLimit: Infinity } },
-    context,
+    BACKGROUND_CONTEXT,
   );
   try {
-    await abortLeft(ctx, harness, context);
-    return await turn(harness);
+    const root = await harness.root(BACKGROUND_CONTEXT, { agent });
+    const submission = await root.submit(
+      { type: 'input', content: message, requestId: ctx.request.id },
+      BACKGROUND_CONTEXT,
+    );
+    const { status, reason } = await submission.wait(BACKGROUND_CONTEXT);
+    if (status !== 'done') throw new restate.TerminalError(`unanswered: ${reason ?? status}`);
+    const { messages: said } = await root.context(BACKGROUND_CONTEXT);
+    return textOf(said.at(-1)!.content);
   } finally {
-    await harness.close(context);
+    await harness.close(BACKGROUND_CONTEXT);
   }
 }
 
-/** Reads only: the models are never asked. */
-const reader = withPi({ models: createModels() });
+const emptyModels = createModels();
 
-/** A turn: `input` answered once per invocation, each attempt counted. */
 export async function chat(ctx: restate.SessionContext, input: string | Turn) {
   const turn = turnOf(input);
   attempted(ctx.request.id, turn);
@@ -221,31 +183,22 @@ export async function chat(ctx: restate.SessionContext, input: string | Turn) {
   return answer(ctx, text, options);
 }
 
-/** The conversation, read through the factory's `messages()`. A handler, not a view: pi's storage migrates its tables as it opens. */
-export const history = (ctx: restate.SessionContext) =>
-  reader(ctx, async ({ messages }) =>
-    (await messages()).flatMap((m) =>
-      m.role === 'user' || m.role === 'assistant' || m.role === 'toolResult'
-        ? [{ role: m.role === 'toolResult' ? 'tool' : m.role, text: contentText(m.content, '') }]
-        : [],
-    ),
+export const history = async (ctx: restate.SessionContext) =>
+  (await messages(ctx, { models: emptyModels })).flatMap((m) =>
+    m.role === 'user' || m.role === 'assistant' || m.role === 'toolResult'
+      ? [{ role: m.role === 'toolResult' ? 'tool' : m.role, text: contentText(m.content, '') }]
+      : [],
   );
 
 export const slow = restate.sessionObject({
   name: 'Slow',
   handlers: {
     chat,
-    // A handler, as the turn is; it reads this process's record, not the key's database.
     asked: async () => asked,
     attempts: async () => attempts,
     held: async () => held,
-    /** Let the held turn of the key `key` go on (`Turn.holds`): called on another key, as `asked` is. */
     release: async (_ctx: restate.SessionContext, key: string) => release(key),
     history,
-    /**
-     * Two calls of the tool object's `nap` through one client with one idempotency key, the second with another
-     * input: both answers (packages/e2e/turns.ts, A-45).
-     */
     twice: async (ctx: restate.SessionContext) => {
       const tool = ctx.rpc(slowTool, ctx.key, { idempotencyKey: `${ctx.request.id}:twice` });
       return [await tool.nap(0.2), await tool.nap(0.4)];

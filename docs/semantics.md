@@ -625,86 +625,30 @@ Read: `restate-sdk-shared-core@bfa0347`
 
 ## 3. Turn
 
-### The factory
-
-**T-1.** A factory (`withPi`) is configured once and returns a function of
-`(ctx, closure)`. Each call of it hands the closure fresh objects that end with
-the closure. pi's `tools(ctx)` is called once per call, before the closure
-runs, also when the closure only reads. Source: `packages/agents/src/pi/factory.ts` `withPi`.
+### Turns
 
 **T-2.** A turn is one `ask`. It stores the message under its request id,
 `options.requestId` as it is, by default `ctx.request.id` (pi's `requestId`,
 LangGraph's `HumanMessage.id`), waits for the run of that message to end, and
 returns the answer's text. A retry finds the message by that id and waits for
-the same run instead of storing it again (T-11, T-12, T-21). pi refuses an id
-that is empty or holds a lone surrogate or NUL: `ask` rejects with pi's
-`StorageRequestError`, a plain `Error`, without storing its message, and a
-later `ask` in the closure is answered. Source:
-`packages/agents/src/pi/factory.ts` `withPi`; `packages/agents/src/langgraph/index.ts` `ask`. Read:
-`@earendil-works/pi-durable@1.8.0` `dist/session/session.js`
-`checkReadIdentity`; `@earendil-works/pi-durable@1.8.0` `dist/ids.js`
-`identityProblem`.
+the same run instead of storing it again (T-11, T-12, T-21). Source:
+`packages/agents/src/pi/index.ts` `ask`; `packages/agents/src/langgraph/index.ts` `ask`.
 
 **T-3.** `ask` checks nothing of its own, neither the id nor how often it is
 used; what one id is follows the framework. In pi, one request id is one
-submission, as pi keeps them (A-15). In one
-attempt, a second `ask` under an id the conversation holds (the default id
-twice, in one closure or in closures of any factories, or one explicit id
-twice) returns the first's answer, or rejects with the first's
-`unanswered: …` error when the first's run did not end `done`, and stores
-nothing: to ask again in one invocation, pass another `requestId`. Across
-attempts the same id is the retry (T-12). Across invocations, an id the
-conversation holds returns that submission's answer without a model request,
-whichever invocation made it; when that invocation ended while the id's run
-was in flight, `abortLeft` aborted the run (T-16), and `ask` under the id
-rejects with `unanswered: aborted`. An id that differs between attempts (a
-random one made in the handler) is not found by the retry: the retry keeps
-the earlier attempt's run (T-16) and submits the message again, queued
-behind it, so one message makes two turns, and a tool the run calls runs in
-each. Use an id that is the same on every attempt (the invocation id, or one
-made from it or from the handler's input).
-
-Asks under different ids in one closure are answered one after the other,
-also when made at once: pi queues an input while its conversation runs, and
-by default (`settings.followUpMode: 'one-at-a-time'`) places one queued
-input per run. With `followUpMode: 'all'`, the inputs queued while a run is
-in flight share the next run, and each of their `ask`s returns that run's
-answer (three made at once: the first runs alone, the other two together).
-When the run of the first of asks made at once ends unanswered, pi keeps
-the inputs queued behind it (its default `settings.afterFailedRun:
-'keep'`) and starts nothing: the second `ask` does not settle. A retry finds
-both ids as they were: the first rejects again, the second waits again.
-Under `Promise.all` the closure fails with the first's error; with
-`Promise.allSettled`, or the first's rejection caught while the second is
-awaited, the invocation waits for the second, and with no scope open each
-attempt is shut down at Restate's inactivity timeout and run again (not
-observed by a test), while the key's later invocations wait behind it, until
-it is cancelled or killed. Once it has ended, the next invocation on the key
-aborts the queued input as left by another (T-16): it settles unanswered,
-and its message is never stored. With
-`afterFailedRun: 'withdraw'` the queued asks reject with
-`unanswered: run_failed`. When an ask may fail, make the asks one after the
-other.
-
-Two closures at once on a key's storage (of one factory or of two) are not
-supported: pi has one Harness per storage, and each closure opens its own.
-When both Harnesses open before either writes, pi refuses the second's first
-commit with a plain `Error` (`ID <n> already belongs to …`), which Restate
-retries; a retry that starts after the first closure's ask has ended answers
-both. Not observed by a test, read in pi: a second closure that opens while
-the first's run is in flight puts that run's running tasks back to pending
-and can run them again in its own Harness (a second model request, or a tool
-call not declared replay-safe ending "interrupted", in one attempt), and its
-`abortLeft`, if it reads the writer row before the first closure's commit
-recorded it, aborts this invocation's own run. Await each closure before
-starting the next. Source: `packages/agents/src/pi/factory.ts` `withPi`. Read:
-`@earendil-works/pi-durable@1.8.0` `dist/harness/submissions.js`
-`admitSubmission`; `@earendil-works/pi-durable@1.8.0`
-`dist/storage/sqlite/commit.js` (the id check of a commit);
-`@earendil-works/pi-durable@1.8.0` `dist/harness/generation.js`
-`endFailedRun`; `@earendil-works/pi-durable@1.8.0` `dist/harness/inbox.js`
-`applyBoundary`; `@earendil-works/pi-durable@1.8.0`
-`dist/harness/scheduler.js` `open` (running tasks back to pending).
+submission, as pi keeps them (A-15). In one attempt, a second `ask` under an id
+the conversation holds (the default id twice, or one explicit id twice) returns
+the first's answer, or rejects with the first's `unanswered: …` error when the
+first's run did not end `done`, and stores nothing: to ask again in one
+invocation, pass another `requestId`. Across attempts the same id is the retry
+(T-12). Across invocations, an id the conversation holds returns that
+submission's answer without a model request, whichever invocation made it. An id
+that differs between attempts (a random one) is not found by the retry: pi
+resumes the earlier run and submits the message again, so one message makes two
+turns. Await each `ask` before the next: each `ask` opens its own Harness on
+`ctx.db`, and pi does not support two writing Harnesses on one storage at once.
+Source: `packages/agents/src/pi/index.ts` `ask`. Read:
+`@earendil-works/pi-durable@1.8.0` `dist/harness/submissions.js` `admitSubmission`.
 
 In LangGraph, `ask` finds an id the thread holds (T-21). In one attempt, a
 second `ask` under it returns the answer of that message's run and stores
@@ -728,233 +672,111 @@ and the thread keeps the run whose steps were stored last; the other's message
 and answer are not in its history. Source:
 `packages/agents/src/langgraph/index.ts` `ask`.
 
-**T-4.** After a `withPi` closure has settled, `ask`, `messages` and `harness`
-reject with a plain `Error`. pi's `registry` stays writable, with no effect.
-Source: `packages/agents/src/pi/factory.ts` `withPi`. Stated inexactly: see [section 7](#rules-this-document-states-inexactly).
-
-**T-5.** When a `withPi` closure settles, the writing Harness it opened is
-closed. If the closure threw, a failing close is ignored and the closure's
-error is rethrown. If it returned, a failing close rejects the invocation's
-function with the close's error. Source: `packages/agents/src/pi/factory.ts` `withPi`.
-
 **T-6.** `messages` returns the conversation's stored messages, and `[]` for
-a key never written. It submits, asks and resumes nothing. In pi, when the
-closure has already opened the framework for writing, it reads through that;
-opening pi's storage runs its migrations in a transaction, every time: on a key
-whose tables are missing, `messages()` commits them (tables `restate_pi_*`); on
-tables that are there it changes nothing and commits nothing, unless an earlier
-closure of the attempt opened pi for writing, its `abortLeft` found another
-writer or none, and nothing has written pi since: then that transaction records
-the writer row (T-16), a commit. In LangGraph, `messages(db, thread?)` reads
-through `SqlCheckpointSaver` and writes nothing in either a handler or a view,
-returning `[]` when the tables do not exist yet.
-Read, not tested (no database of an older pi version is at hand): on tables
-an older version left, the same opening migrates them. Source:
-`packages/agents/src/pi/factory.ts` `rootMessages`; `packages/agents/src/langgraph/index.ts` `messages`;
+a key never written. It submits, asks and resumes nothing. In pi,
+`messages(ctx, options)` opens a read-only Harness (`readOnly: true`) on
+`openStorage(ctx.db)`, reads the root conversation without creating it, and
+closes the Harness; opening pi's storage runs its migrations transaction every
+time, creating `restate_pi_*` tables on a key where they are missing. In
+LangGraph, `messages(db, thread?)` reads through `SqlCheckpointSaver` and writes
+nothing in either a handler or a view, returning `[]` when the tables do not
+exist yet. Source: `packages/agents/src/pi/index.ts` `messages`;
+`packages/agents/src/pi/storage.ts` `openStorage`;
+`packages/agents/src/langgraph/index.ts` `messages`;
 `packages/agents/src/langgraph/checkpointer.ts` `SqlCheckpointSaver`. Read:
 `@earendil-works/pi-durable@1.8.0` `dist/storage/sqlite/storage.js`
 `applySqliteMigrationsForSchema`; `@earendil-works/chord@1.8.0`
 `dist/sqlite/migrations.js` `applySqliteMigrations`.
 
-**T-7.** `withPi` takes a handler's context only; LangGraph's `ask` takes a
-handler's context only, while `messages` takes a handler's or a view's
-database (`ctx.db`). Source: `packages/agents/src/pi/factory.ts` `withPi`;
-`packages/agents/src/langgraph/index.ts` `ask`, `messages`.
+**T-7.** pi's `ask` and `messages` take a handler's context only; LangGraph's
+`ask` takes a handler's context only, while `messages` takes a handler's or a
+view's database (`ctx.db`). Source: `packages/agents/src/pi/index.ts` `ask`,
+`messages`; `packages/agents/src/langgraph/index.ts` `ask`, `messages`.
 
 **T-8.** Turns of different invocations on one key run one after another, in
 the order Restate runs the invocations (S-4, A-1). What a turn finds of an
-earlier one is the stored conversation, as the framework left it (T-16,
-T-26). Source: `packages/sessions/src/object.ts` `handlerOf`.
+earlier one is the stored conversation, as the framework left it (T-12, T-26).
+Source: `packages/sessions/src/object.ts` `handlerOf`.
 
 **T-9.** Each integration owns these names in the key's databases. pi: the
-root conversation; message id pi's `requestId` = `options.requestId`, by
-default `ctx.request.id`; stored in `ctx.db`, tables `restate_pi_*` (pi's)
-and `restate_withpi_writer` (one row: the invocation that last wrote pi's
-storage after `abortLeft`, T-16), and the tools of the option in the
-extension `withPi.tools`. LangGraph: the thread `thread`, default `main`;
-message id `HumanMessage.id` = `options.requestId`, by default
-`ctx.request.id`; stored in `ctx.db`, tables `langgraph_checkpoints` and
-`langgraph_writes`. Source: `packages/agents/src/pi/factory.ts` `TOOLS`;
-`packages/agents/src/pi/storage.ts` `PREFIX`, `WRITER`;
+root conversation; message id pi's `requestId` = `askOptions.requestId`, by
+default `ctx.request.id`; stored in `ctx.db`, tables `restate_pi_*` (pi's),
+and the tools of `options.tools` in the extension `tools`. LangGraph: the
+thread `thread`, default `main`; message id `HumanMessage.id` =
+`options.requestId`, by default `ctx.request.id`; stored in `ctx.db`, tables
+`langgraph_checkpoints` and `langgraph_writes`. Source:
+`packages/agents/src/pi/index.ts` `ask`;
+`packages/agents/src/pi/storage.ts` `openStorage`;
 `packages/agents/src/langgraph/checkpointer.ts` `CREATE_CHECKPOINTS`, `CREATE_WRITES`;
 `packages/agents/src/langgraph/index.ts` `ask`.
 
 ### pi
 
-**T-10.** `harness()` opens, once per closure, pi's Harness on
-`openSqlKvStorage(ctx.db)` with the options' models wrapped by `keptModels`,
-the closure's registry wrapped by `keptTools`, `restartLimit: Infinity` unless
-the options' `settings` give one, and the `context` option (default
-`BACKGROUND_CONTEXT`). Then it runs `abortLeft` (T-16); if that fails it closes
-the Harness and rejects. Source: `packages/agents/src/pi/factory.ts` `withPi`,
-`kept`.
-
-**T-11.** `ask` opens the root conversation with the `agent` option, submits
-`{ type: 'input', content: message, requestId }` (`options.requestId`, by
-default `ctx.request.id`), and waits for
-the submission. If it settles `done`, `ask` returns the text of the
-submission's answer (the assistant message of its `answer` entry, read through
-pi's storage), which is not the conversation's last message when a tool round
-ended the run (`terminate`). Otherwise it rejects with a `TerminalError` whose
-message is `unanswered: <reason>` (pi's status when it gives no reason), and
-nothing more: the caller and the invocation's failure get no provider text.
-Before that it opens a span `withPi.ask` around nothing but a throw: the span
-ends with the error `unanswered: <reason>: <detail>`, the detail (the
-provider's error message for `model_error`) cut to 1000 characters, or
-`unanswered: <reason>` when pi stored none. On a server the span is two
-actions of the attempt (its start and its end), no commit; an answered turn
-opens none (its model requests and tool calls are spans of their own, T-39). The `agent` option takes effect only when this `ask` creates the
-root conversation, on a key's first turn: pi keeps a conversation's agent,
-and a factory whose `agent` differs changes nothing on a key that has one
-(A-46). Source: `packages/agents/src/pi/factory.ts` `withPi`, `unanswered`.
+**T-11.** `ask(ctx, options, message, askOptions)` runs inside one
+`ctx.stoppable((signal) => …)` scope, installs `options.tools` in a fresh
+registry as `tools`, opens pi's Harness on `openStorage(ctx.db)` with
+`restartLimit: Infinity` unless `options.settings` sets one and
+`telemetry: open.telemetry ?? spans(ctx, signal)`, opens the root conversation
+with `options.agent`, submits `{ type: 'input', content: message, requestId }`
+(`askOptions.requestId`, by default `ctx.request.id`), waits for the submission,
+reads the answer entry, and closes the Harness. If it settles `done`, `ask`
+returns the text of the submission's answer entry. Otherwise it rejects with a
+`TerminalError` whose message is `unanswered: <reason>` (pi's status when it
+gives no reason), and nothing more: the caller and the invocation's failure get
+no provider text. The `agent` option takes effect only when this `ask` creates
+the root conversation, on a key's first turn: pi keeps a conversation's agent
+until `Conversation.configure` changes it (A-46). Source:
+`packages/agents/src/pi/index.ts` `ask`, `withRestartLimit`;
+`packages/agents/src/pi/storage.ts` `openStorage`, `SqlDatabase`.
 
 **T-12.** On a retry, the submit finds the earlier submission by its request id
 and writes nothing (A-15). A run that had ended is answered without a model
-request. A run cut off is resumed once pi's scheduler runs again, at the
-submit (A-17): the Harness counts its restart as it opens, but runs nothing
-before. pi resumes every cut-off run of the conversation in the Harness
-whose scheduler runs first, which need not be the closure that asks for it:
-with two closures one after the other, a crash in the second's turn, and a
-retry whose first closure stays open after its `ask` returned, the second's
-run resumes in the first closure's Harness. Its model request is made there
-and cut off again when that closure ends (the second closure requests it
-once more), and its tool call runs with that closure's registry, so a tool
-installed only in the second closure ends "interrupted". A first closure that
-returns right after its `ask` may also have started the cut-off work before
-its Harness closed: whether it did depends on when pi's scheduler runs.
-Give every closure the same tools (the `tools` option), or keep an
-invocation's turns in one closure. Source: `packages/agents/src/pi/factory.ts` `withPi`.
+request. A run cut off (by a crash, shutdown, a killed earlier invocation, or an
+earlier invocation whose owed cancellation was taken before `ask`, C-7, C-8) is
+resumed once pi's scheduler runs again, at the submit (A-17): the Harness counts
+its restart as it opens, but runs nothing before. Source:
+`packages/agents/src/pi/index.ts` `ask`.
 
 **T-13.** A model request cut off by the attempt's end (a crash or a
-shutdown) is not resent as it was: pi counts it as a failed attempt of its
-retry policy (`settings.retry`, by default 3 retries from a base delay of
-2 s), waits the policy's delay, and requests again. Model errors and cut-offs
-share that one count: the fourth failure of the request, of either kind, ends
-the run unanswered, `ask` rejects with a `TerminalError` (after four cut-offs,
-`unanswered: interrupted`), which Restate does not retry, and the attempt
-after that asks the model nothing (A-18). So a turn whose request is cut off
-four times is never answered. `restartLimit: Infinity` does not change this. A
-reply pi stored is not requested again. Source: `packages/agents/src/pi/factory.ts`
-`kept`.
+shutdown) is counted by pi as a failed attempt of its retry policy
+(`settings.retry`, by default 3 retries from a base delay of 2 s), waits the
+policy's delay, and requests again. Model errors and cut-offs share that one
+count: the fourth failure of either kind ends the run unanswered and `ask`
+rejects with a `TerminalError` (A-18), which Restate does not retry.
+`restartLimit: Infinity` does not change this. A reply pi stored is not
+requested again. Source: `packages/agents/src/pi/index.ts` `withRestartLimit`.
 
-**T-14.** A tool call cut off by the attempt's end runs again, under the same
-call id, when the tool was declared `replay: 'safe'` and still is (A-16, A-32).
-Otherwise pi answers the call with an error result ("interrupted and may have
-partially run") and the run goes on: the model is asked with that result.
-Source: `packages/agents/src/pi/tools.ts` `keptTools`. Read:
+**T-14.** A tool call cut off by the attempt's end (or left by a killed earlier
+invocation) runs again, under the same call id, when the tool was declared
+`replay: 'safe'` and still is (A-16, A-32). Otherwise pi answers the call with
+an error result ("interrupted and may have partially run") and the run goes on:
+the model is asked with that result. Source:
+`packages/agents/src/pi/index.ts` `ask`. Read:
 `@earendil-works/pi-durable@1.8.0` `dist/harness/tool.js` `ToolTask`.
 
 **T-15.** A model request that fails is retried by pi inside the attempt if pi
 deems the error retryable, under its retry policy; when the policy gives up,
 or the error is not retryable, the run ends unanswered and `ask` rejects with
 a `TerminalError`, which Restate does not retry (A-18). Source:
-`packages/agents/src/pi/factory.ts` `withPi`.
+`packages/agents/src/pi/index.ts` `ask`.
 
-**T-16.** `abortLeft(ctx, harness, context, db)` runs before the closure's
-work; `db` is the database pi's storage was opened on, by default (and for
-`withPi`) `ctx.db`. It reads `restate_withpi_writer` in `db`. When that names
-`ctx.request.id`, every live run is this invocation's own and is kept,
-whatever its request id, the retry resumes it, and nothing is recorded.
-Otherwise (another invocation, or no row) it aborts the run of every
-conversation that holds a live input submission with a request id, and then
-the first transaction of pi on this attempt's `db` that writes records
-`ctx.request.id` in the row, in that transaction. Why it holds: Restate runs
-one exclusive invocation per key at a time (A-1), so every other invocation
-that wrote pi on the key has ended; this invocation's own runs can only come
-from an earlier attempt that got past this check and then wrote, which
-recorded it; and an attempt that finds another writer has written nothing
-since its check, so no live run is its own. An input without a request id,
-and pi's internal writes, abort nothing. An aborted run's inputs settle
-unanswered and its tasks run their abort handlers. A tool call the left run
-had in flight is answered with pi's error result "Tool <name> was aborted",
-which the next turn's model sees, whatever the tool did before its attempt
-ended: a call it made to another service may have completed. With several such
-conversations, each `abort()` is called before any is awaited, so the marks of
-all of them are committed before pi's scheduler, which the first resumes,
-dispatches a task: none of the left runs asks the model or calls a tool again.
-Commits: pi writes only in
-transactions, its migrations included, which run in one transaction at every
-open of its storage and change nothing on tables that are there. So the row
-rides a commit pi makes anyway, and a retry whose earlier attempt recorded it
-makes the commits it would make without `abortLeft`. The one commit more: an
-attempt that has recorded nothing yet (the check found another writer or
-none), has written nothing since its check, and opens pi's storage again
-(another closure, a `messages()`) commits the row in that opening's
-migrations transaction. The row is armed by the `db` object `abortLeft` is
-given: a storage opened on another object (a wrapper of `ctx.db`, or a named
-database that `abortLeft` is not given) never records it, and a retry then
-aborts the invocation's own runs. A table of yours named
-`restate_withpi_writer` with another shape fails the check's read (no
-`invocation` column) or the first writing commit after it (no `singleton`
-key), and with it `harness()` and `ask`. Source:
-`packages/agents/src/pi/left.ts` `abortLeft`; `packages/agents/src/pi/storage.ts`
-`recordWriter`, `lastWriter`, `SqlKvDatabase.transaction`. Read:
-`@earendil-works/pi-durable@1.8.0` `dist/storage/sqlite/storage.js`
-`SqliteStorage.open` (migrations), `SqliteStorage.commit` (a transaction);
-`dist/harness/harness.js` `ConversationImpl.abort` (resumes the scheduler,
-then aborts); `dist/harness/scheduler.js` `abortConversation` (the marks'
-commit queued before its first await), `#kick` (dispatch in a microtask);
-`dist/session/session.js` `#enqueue` (commits in the order queued);
-`@earendil-works/chord@1.8.0` `dist/sqlite/migrations.js`
-`applySqliteMigrations`.
-
-**T-17.** The `tools` option's tools are installed in the closure's registry as
-one extension named `withPi.tools`. Tools installed in the closure are added; an
-extension of that name installed there replaces them. Tools installed after
-`harness()` opened, before `ask`, are offered to later model requests and are
-found by a cut-off call too: pi runs that call again only when its scheduler
-runs, at `ask`'s submit (A-17). A tool missing then ends the call with "Tool
-<name> was interrupted and may have partially run", and the run goes on.
-Source:
-`packages/agents/src/pi/factory.ts` `withPi`; `packages/agents/src/pi/tools.ts`
-`keptTools`. Read: `@earendil-works/pi-durable@1.8.0`
-`dist/harness/registry.js` `install` (an extension of a known name replaces
-it).
-
-**T-18.** Without a writing Harness, `messages()` opens a read-only Harness on
-`openSqlKvStorage(ctx.db)` with the options as given (models not wrapped),
-reads the root conversation without creating it, and closes it before
-returning. Opening the storage is the migrations' transaction of T-6, which
-can commit pi's tables or the writer row (T-16); the read-only Harness
-writes nothing. Source: `packages/agents/src/pi/factory.ts` `withPi`, `rootMessages`. Stated inexactly: see [section 7](#rules-this-document-states-inexactly).
-
-**T-39.** Each model request and each tool call of a turn is a span of the
-invocation (`ctx.span`), shown in Restate's UI; the spans observe only. A
-model request (a request through the models `keptModels` wraps) is a span
-`model <provider>/<model id>`, opened once the request is made, and also when
-its method throws as it is called: the span then ends with the throw, before
-the caller gets it as without the span (from a stream method a throw, the span
-ended first; from a request method a rejection, as `ctx.stoppable` makes it).
-It ends when its response ends (a stream's `result()`, a request's promise),
-with an error when the response ended in one (`stopReason` `error` or
-`aborted`: its `errorMessage`) or the request rejected (its message); either
-is cut to 1000 characters. A stream's span ends sooner when its keep-alive
-ends before its result settles: with the error `abandoned` when its consumer
-stops reading, `aborted` when the stop signal or the caller's signal aborts it
-(a signal already aborted when the stream is made included). A result that
-has settled when that happens, in the same turn or before, still ends the span
-with its own outcome. The caller gets the request's value or error one step
-after the span's function settles, so the span ends before a span of the
-caller that awaits the request or lets its throw through, and a rejection the
-caller leaves unhandled is reported as without the span (a stream's `result()`
-makes that promise when first asked). Nothing runs inside it, so pi's commits
-around the request are not under it. A tool call is a span `tool <name>`
-inside the tool's scope and around its `execute` alone: what `execute` does (a
-`ctx.rpc`, a `ctx.span`, the commit of a statement or a transaction on
-`ctx.db`, S-39) is nested under it, and it ends with the tool's error when
-`execute` throws. pi's own commits, which store each step, are made outside
-`execute`, so under no model or tool span. Two tool calls at work at once are
-two spans, each with what its own tool does under it. All of them are inside
-the span the closure runs in, if any. With them, pi makes the same requests in
-the same order, gets the same values and errors in the same places, and makes
-the same commits, calls and attempts; the scopes are the same. Each span is
-two actions the attempt writes (its start and its end; no commit), which count
-as output for the heartbeat as any output does (S-9). A span open when the
-attempt ends (a tool that suspends in `ctx.suspendable`, a crash) has no end in
-that attempt's record; the next attempt opens a new one when it runs the step
-again. Source: `packages/agents/src/pi/keepalive.ts` `keptModels`, `observed`,
-`keptStream`; `packages/agents/src/pi/tools.ts` `keptTools`;
-`packages/sessions/src/driver.ts` `AttemptDriver.inSpan`.
+**T-39.** Each model request and each tool call of a pi turn run with
+`spans(ctx, signal?)` as `HarnessOptions.telemetry` (the default in `ask`) is a
+span of the invocation (`ctx.span`), shown in Restate's UI; the adapter observes
+only, opens no scope, and keeps nothing alive. A model request (`pi.ai.request`
+or `pi.ai.poll`) is `model <provider>/<model id>`; a tool call
+(`pi.durable.phase` for `pi.tool` with `kind: 'run'`) is `tool <name>`. A
+failed model request ends its span with the provider's error (capped by pi-ai);
+a throwing tool ends its span with pi's failure status (`Tool <name> threw`); a
+step ended by cancellation ends as `aborted`. Nothing runs inside a span, so
+spans are side by side under any outer span, and tool actions and pi commits
+appear beside them. With the adapter, pi makes the same requests, calls, scopes
+and commits as without it. A span open when the attempt ends (a suspension or
+crash) has no end in that attempt's record. Source:
+`packages/agents/src/pi/index.ts` `spans`, `ABORTED`. Read:
+`@earendil-works/pi-ai@1.8.0` `dist/telemetry.js` `observeModelRequest`;
+`@earendil-works/pi-durable@1.8.0` `dist/harness/scheduler.js` `#phase`;
+`@earendil-works/pi-durable@1.8.0` `dist/harness/tool.js` `readCall`.
 
 ### LangGraph
 
@@ -1038,26 +860,24 @@ callee end, and what the history holds. The integrations' scopes are
 stoppable, so a cancellation that arrives while one is open is delivered to it
 (S-18) and fails no later `ctx.db` call.
 
-**C-1.** During a model request, pi: the request's scope delivers the
-cancellation and the stop signal aborts the request in the same tick. pi stores
-the aborted response as the run's failure, the submission settles unanswered,
-`ask` rejects, and the invocation ends with `CancelledError` (S-22). The history
-holds the message with no reply (A-19). Source: `packages/agents/src/pi/keepalive.ts`
-`keptModels`. Stated inexactly: see [section 7](#rules-this-document-states-inexactly).
+**C-1.** During a model request, pi: `ask`'s `ctx.stoppable` scope delivers the
+cancellation and calls `root.abort()`, which aborts the request in flight and
+stores pi's abort marks; the submission settles `unanswered: aborted`, `ask`
+rejects, and the invocation ends with `CancelledError` (S-22). The history
+holds the message with no reply (A-19). Source:
+`packages/agents/src/pi/index.ts` `ask`.
 
 **C-2.** During a model request, LangGraph: `ask`'s `ctx.stoppable` signal
 aborts in the same tick, the run rejects at once (A-23), and the invocation
 ends with `CancelledError`. The step is not stored, so the thread holds the
 message with no reply. Source: `packages/agents/src/langgraph/index.ts` `ask`.
 
-**C-4.** During a tool's own work, pi: the tool's scope delivers the
-cancellation and the tool gets the aborted signal as its context's
-`abortSignal`. pi waits for the tool's `execute` to settle, records the call,
-and asks the model; that request's scope opens with the signal aborted, so the
-request is aborted as it starts and the run fails. The invocation ends with
-`CancelledError`. A tool that ignores the signal runs to its end first, kept
-alive (A-20). Source: `packages/agents/src/pi/tools.ts` `keptTools`;
-`packages/sessions/src/stop.ts` `Scope.signal`.
+**C-4.** During a tool's own work, pi: `ask`'s `ctx.stoppable` scope delivers
+the cancellation and calls `root.abort()`; pi aborts the tool's
+`context.abortSignal`, waits for `execute` to settle, and settles the
+submission `unanswered: aborted`. The invocation ends with `CancelledError`. A
+tool that ignores the signal runs to its end first, kept alive (A-20). Source:
+`packages/agents/src/pi/index.ts` `ask`.
 
 **C-5.** During a tool's own work, LangGraph: the run rejects at once and the
 invocation ends with `CancelledError`, whether or not the tool honours its
@@ -1072,65 +892,54 @@ it end (A-8). Source: `packages/sessions/src/driver.ts`
 `AttemptDriver.cancelled`. Stated inexactly: see [section 7](#rules-this-document-states-inexactly).
 
 **C-7.** While the turn's invocation is suspended on a tool's call (U-1,
-U-4): the next attempt starts with the cancellation owed (S-24). The
-integration's first `ctx.db` call (pi's storage open, LangGraph's state
-read) rejects with it, `ask` rejects, and the invocation ends with
-`CancelledError`. The call it was suspended on is not cancelled and runs to
-its end. The turn is left in the history: pi's run is aborted by the next
-invocation's `abortLeft` (T-16); LangGraph's open tool call is answered by
-the next `ask` (T-26). Source: `packages/sessions/src/session.ts` `Attempt.asked`.
-
-**C-8.** Between two attempts (an attempt ended, the retry not started): as in
-C-7, the next attempt starts with the cancellation owed and the first `ctx.db`
-call of the integration rejects with it; the model is not asked. Restate
-starts that attempt when the retry is due, not at the cancellation (A-13).
-Calls the ended attempt made are not cancelled. Source:
+U-4): the next attempt starts with the cancellation owed (S-24). In pi, when
+`ask` is what takes the owed cancellation, its `ctx.stoppable` delivers it,
+opens pi, calls `abort()` on the root conversation so pi stores its abort and
+does not resume the run later, and rejects with `CancelledError`; if an earlier
+`ctx.db` or `ctx.rpc` call of the handler takes the owed cancellation first
+(S-19), `ask` does not run, pi stores no abort, and the next message's `ask`
+finishes that run before its own (T-12). In LangGraph, the state read rejects
+with it, `ask` rejects, and open tool calls are answered by the next `ask`
+(T-26). The call it was suspended on is not cancelled and runs to its end.
+Source: `packages/agents/src/pi/index.ts` `ask`;
 `packages/sessions/src/session.ts` `Attempt.asked`.
 
-**C-9.** After the answer was stored and no scope is open, the cancellation is
-owed. The invocation ends with `CancelledError` only if the function then makes
-a `ctx.db` call or a `ctx.rpc` (or opens a stoppable scope) and rejects;
-otherwise it returns and answers. pi's `ask` reads the answer through pi's
-storage after the run ended, which takes it (A-25): the invocation ends with
-`CancelledError`. LangGraph's `ask` makes no further statement (A-25): the
-invocation answers, unless the closure's own next call takes it. Source: `packages/sessions/src/object.ts` `withAttempt`.
+**C-8.** Between two attempts (an attempt ended, the retry not started): as in
+C-7, the next attempt starts with the cancellation owed and ends with
+`CancelledError`; the model is not asked in that attempt (and in pi, if an
+earlier call of the handler takes the cancellation before `ask`, the next
+message finishes the run first, T-12). Restate starts that attempt when the
+retry is due, not at the cancellation (A-13). Calls the ended attempt made are
+not cancelled. Source: `packages/agents/src/pi/index.ts` `ask`;
+`packages/sessions/src/session.ts` `Attempt.asked`.
+
+**C-9.** After `ask` returned and no scope is open, the cancellation is owed.
+The invocation ends with `CancelledError` only if the function then makes a
+`ctx.db` call or a `ctx.rpc` (or opens a stoppable scope) and rejects;
+otherwise it returns and answers. Source: `packages/sessions/src/object.ts` `withAttempt`.
 
 **C-10.** After any of C-1 to C-8, the next message's first model request holds
-the cancelled message as a user message before the new one (A-19, A-22): pi's
-`abortLeft` settles the left input unanswered but keeps its message, and
-LangGraph's `ask` appends to the thread. Source:
-`packages/agents/src/pi/left.ts` `abortLeft`; `packages/agents/src/langgraph/index.ts` `ask`.
-
-**C-11.** During a turn while no scope is open (pi or LangGraph between a
-model request and a tool, or while the framework stores a step), the
-cancellation is owed and goes to the first of (S-19): the next scope the
-integration opens, whose signal is aborted at once, so the turn stops as in
-C-1 to C-5; or the framework's next statement on `ctx.db`, which rejects
-with `CancelledError`. What the framework does with that rejection is A-38:
-pi and LangGraph fail the run. Tested: the framework's next statement taking it. Not tested here: the
-next scope of a turn taking it (S-19's scope branch is the sessions' test),
-and the turn that waits with no scope open until the shutdown. If the
-closure then rejects, the invocation ends with `CancelledError` (S-22). If
-the turn instead waits with no scope open, Restate shuts the attempt down after
-its inactivity timeout, the next attempt starts at once (S-11), and it fails on
-its first `ctx.db` call as in C-8. Source: `packages/sessions/src/session.ts`
-`Attempt.askedNow`; `packages/sessions/src/stop.ts` `Stop.cancel`.
+the cancelled message as a user message before the new one (A-19, A-22): pi
+stored its abort and keeps the cancelled user message, and LangGraph's `ask`
+appends to the thread. Source: `packages/agents/src/pi/index.ts` `ask`;
+`packages/agents/src/langgraph/index.ts` `ask`.
 
 ## 5. Suspension in a turn
 
-**U-1.** pi: a tool's `execute` runs inside `ctx.stoppable` in the async
-context, so a `ctx.suspendable` in it pauses the tool's scope (and any scope
-enclosing the turn). A model request's scope (`openScope`) is not paused by
-anything. Source: `packages/agents/src/pi/tools.ts` `keptTools`;
-`packages/agents/src/pi/keepalive.ts` `keptModels`. Stated inexactly: see [section 7](#rules-this-document-states-inexactly).
+**U-1.** pi: `ask` runs the whole turn inside one `ctx.stoppable` scope in the
+async context, so a `ctx.suspendable` in a tool pauses that scope (also after a
+retried model request from pi's backoff timer). While one tool waits in
+`ctx.suspendable`, another tool running concurrently is not kept alive by the
+paused turn scope; wrap its own long work in `ctx.working`. Source:
+`packages/agents/src/pi/index.ts` `ask`.
 
 **U-2.** For a turn to suspend on a tool's call, the tool awaits the call in
 `ctx.suspendable` and nothing else keeps the attempt alive meanwhile: no other
-tool at work, no model request open, no database call waiting (S-25). For the
-resumed turn to reach the same callee, the call carries an idempotency key
-built from the tool call's id and from what every run of the call shares:
-`ctx.request.id` in pi, the session's key in LangGraph (U-5; A-32). Source:
-`packages/sessions/src/stop.ts` `Stop.suspendable`.
+scope open, no database call waiting (S-25). For the resumed turn to reach the
+same callee across retries and across invocations, the call carries an
+idempotency key built from the session's key and the tool call's id
+(`${ctx.key}:${callId}` in pi, `${ctx.key}:${toolCall.id}` in LangGraph; A-32).
+Source: `packages/sessions/src/stop.ts` `Stop.suspendable`.
 
 **U-3.** pi, when the call answers: the next attempt's `ask` resumes pi's
 scheduler (A-17), which runs the tool call again; with `replay: 'safe'` it
@@ -1140,7 +949,7 @@ failure as the tool's result), and the model is not asked again
 for the reply that called the tool (A-16). What the tool did before its
 `ctx.suspendable` is done again. Each resumption counts as a restart of the
 tool's task, which `restartLimit: Infinity` does not limit (A-17). Source:
-`packages/agents/src/pi/factory.ts` `kept`.
+`packages/agents/src/pi/index.ts` `withRestartLimit`, `ask`.
 
 **U-4.** LangGraph: `ask` runs the graph inside one `ctx.stoppable` scope in
 the async context, so a `ctx.suspendable` in a tool pauses that scope (for
@@ -1162,18 +971,8 @@ gives each call an id of its own (A-49). Source: `packages/agents/src/langgraph/
 
 **U-7.** Waits that keep a turn's invocation running: every model request, a
 tool's own work, a tool's call awaited outside `ctx.suspendable`, and the
-database's calls. Source: `packages/agents/src/pi/keepalive.ts` `keptModels`;
-`packages/agents/src/pi/tools.ts` `keptTools`;
+database's calls. Source: `packages/agents/src/pi/index.ts` `ask`;
 `packages/agents/src/langgraph/index.ts` `ask`.
-
-**U-8.** pi: a tool whose `execute` returns a park closes its scope as it
-returns. pi commits the park after that, a database call that keeps the
-attempt alive until it is done (S-8); an attempt that ends before that commit
-lands leaves the task running, and the next attempt runs the tool again. While
-the run waits on a committed park nothing keeps the attempt alive, so Restate
-shuts it down after its inactivity timeout; with no call pending, the next
-attempt starts at once (S-11) and reopens pi (A-34). Source:
-`packages/agents/src/pi/tools.ts` `keptTools`.
 
 ## 6. Assumptions
 
@@ -1190,7 +989,6 @@ assumptions below were read against it.
 
 **A-1.** Restate runs at most one exclusive invocation per key at a time, and
 one attempt of it at a time; shared handlers run beside it. Breaks: S-4, T-8,
-T-16 (a run of a live invocation would be aborted as left),
 the database's one-writer rule (two writers corrupt it). Notice: the crash and
 concurrency suites, a database failing its checks.
 
@@ -1289,7 +1087,7 @@ observed. Not re-observed on the explicit recovery runtime.
 
 **A-14.** An attempt shut down with no result outstanding is restarted at
 once (outcome `restarted`, cause `restart`), and the restart is not counted
-against the retry policy. Breaks: S-11, U-8: an attempt with nothing pending,
+against the retry policy. Breaks: S-11: an attempt with nothing pending,
 shut down repeatedly, would back off or pause. Notice: `test/protocol.test.ts`
 "a restarted attempt runs the handler again…"; `explicit-recovery.ts` check 6
 timing; growing retry counts. Not observed by a check: that such a restart is
@@ -1325,36 +1123,28 @@ ended…", "each attempt that sends adds a signal…".
 
 **A-15.** A submission whose request id the conversation already holds returns
 the stored submission without writing. Breaks: T-12: a retry submits the
-message a second time; T-3: a second `ask` under one id stores its message. Notice: `pi.test.ts` "answers a retried attempt of the
-same request without submitting the message again". Read:
+message a second time; T-3: a second `ask` under one id stores its message. Notice: `pi.test.ts`. Read:
 `@earendil-works/pi-durable@1.8.0` `dist/harness/submissions.js`
 `admitSubmission`.
 
 **A-16.** A tool call cut off in its `execute` phase runs again under the same
 call id only if the stored and the current tool both say `replay: 'safe'`;
 otherwise it ends with an "interrupted" error result and the run continues.
-Breaks: T-14, U-3. Notice: `pi.test.ts` "runs again a tool call of the `tools`
-option a crash cut off, under the same call id". Read:
+Breaks: T-14, U-3. Notice: `pi.test.ts`. Read:
 `@earendil-works/pi-durable@1.8.0` `dist/harness/tool.js` `ToolTask`.
 
 **A-17.** `Harness.open` counts a restart of every task it finds running
 (`restartLimit`, default 5, ends a task cut off that often) but runs none: pi's
 scheduler opens paused, and runs them once something resumes it (a submit, a
-wait, an abort, a signal). A read-only Harness resumes nothing. A tool the
-registry lacks when a cut-off call runs again is not run: the call ends with
-"Tool <name> was interrupted and may have partially run". `Harness.open` does
-not reach a left run's next model request before `abortLeft`'s abort is
-committed. `abortLeft`'s abort resumes the scheduler too; it aborts only when
-no live run is this invocation's own (T-16), so no cut-off call of this
-invocation's runs inside `harness()`. Breaks: T-12, T-16, T-17,
-U-3. Notice: `pi-rules.test.ts` T-17 and A-17 tests. Read: `@earendil-works/pi-durable@1.8.0`
+wait, an abort, a signal). A read-only Harness resumes nothing. Breaks: T-12,
+U-3. Notice: `pi.test.ts`. Read: `@earendil-works/pi-durable@1.8.0`
 `dist/harness/scheduler.js` `restarts`; `@earendil-works/pi-durable@1.8.0`
 `dist/harness/agent.js` `DEFAULT_RESTART_LIMIT`.
 
 **A-18.** pi charges a model request cut off by a restart as a failed attempt of
 `settings.retry` (default 3 retries from a base delay of 2 s), as it does a
 retryable model error, and ends the run unanswered once the policy gives up.
-Breaks: T-13, T-15. Notice: `pi-rules.test.ts` T-13 tests. Read:
+Breaks: T-13, T-15. Notice: `pi.test.ts`. Read:
 `@earendil-works/pi-durable@1.8.0` `dist/harness/generation.js` `interrupted`;
 `@earendil-works/pi-durable@1.8.0` `dist/harness/agent.js`
 `DEFAULT_RETRY_POLICY`.
@@ -1369,43 +1159,12 @@ was stopped, and passes `context.abortSignal` to the tool. Breaks: C-4. Notice:
 `tools.test.ts` "pi: the tool runs to its end, and the turn then ends with the
 CancelledError".
 
-**A-47.** pi answers a tool call whose `execute` throws, with any error, a
-`TerminalError` included, with an error result (`isError: true`, the text
-`<harness>`, `[error] <the error's message>`, `</harness>` on three lines),
-ends the call's task `failed`, and goes on with the run: the next model
-request has that result. Read in pi, not tested: while pi aborts the call's
-task, a throw ends it as aborted instead. Breaks: what a tool's author can expect of a throw
-(a `TerminalError` would end the turn). Notice: `pi.test.ts` "answers a tool
-that throws". Read: `@earendil-works/pi-durable@1.8.0`
-`dist/harness/tool.js` `run`.
-
-**A-48.** pi starts a background compaction (a summarization request) in
-the commit before a model request once the context passes
-`contextWindow - reserveTokens - backgroundTokens`. Its task is a
-conversation's background task: `Harness.waitForIdle` does not wait for it,
-and closing the Harness aborts it. Under `withPi`, which closes the Harness
-when the closure ends (T-5), a compaction that has not finished by then is
-aborted, and the next turn runs it again; one that finishes before the turn
-ends completes. So with turns shorter than a summarization request, every
-turn past that threshold pays for a summarization request that is cut off,
-until the context passes `contextWindow - reserveTokens`: there pi compacts
-inside the turn and waits for it before the request. With
-`backgroundTokens: 0` pi starts no background compaction, and compacts only
-so, inside the turn. Breaks: what a turn costs (a cut-off summarization
-request per turn) and when the context shrinks. Notice: `pi.test.ts` A-48 tests. Read:
-`@earendil-works/pi-durable@1.8.0` `dist/harness/generation.js`
-`thresholdCompaction`; `@earendil-works/pi-durable@1.8.0`
-`dist/harness/compaction.js` `createCompaction`.
-
 **A-46.** `Harness.root(context, { agent })` applies `agent` only in the commit
 that creates the root conversation; on a root that exists it returns it
 unchanged. A conversation's agent changes only through pi's own `configure`
-on it (`Conversation.configure`). Breaks: T-11 (a deployment whose factory
-names another model would, or would not, change keys that chatted). Notice:
-`pi.test.ts` "keeps the agent a conversation was created with" and "pi's
-configure on the root". Read: `@earendil-works/pi-durable@1.8.0`
-`dist/harness/harness.js` `#create`; `@earendil-works/pi-durable@1.8.0`
-`dist/harness/agent.js` `configure`.
+on it (`Conversation.configure`). Breaks: T-11. Notice: `pi.test.ts`. Read:
+`@earendil-works/pi-durable@1.8.0` `dist/harness/harness.js` `#create`;
+`@earendil-works/pi-durable@1.8.0` `dist/harness/agent.js` `configure`.
 
 ### LangGraph (`@langchain/langgraph` read at 1.7.3, allowed `^1.7.3`; `@langchain/core` 1.4.0, allowed `^1.4.0`)
 
@@ -1441,12 +1200,6 @@ a second run of the message). Notice: the T-40 tests of `langgraph.test.ts` and
 
 ### Across frameworks, and model providers
 
-**A-25.** pi reads the answer through its storage after the run ends, through
-`ctx.db`, so a cancellation owed after the answer was stored is taken there
-(C-9). LangGraph's `ask` makes no `ctx.db` call after its run: a
-cancellation owed then is not taken. Breaks: C-9 per framework. Notice: the
-C-9 tests of `pi-rules.test.ts` and `langgraph-rules.test.ts`.
-
 **A-26.** A model provider rejects a request whose history holds a tool call
 with no answer before the next user message, and accepts pi's answer to a
 cut-off call ("interrupted") in its place (T-14), and LangGraph's answers
@@ -1456,19 +1209,22 @@ a cut-off or cancelled turn is rejected). Notice: a 400 from a provider on the m
 
 ### Authors and model providers
 
-**A-32.** The author builds a tool's idempotency key from the tool call's id
-and `ctx.request.id` (pi) or the session's key (LangGraph, U-5), declares pi tools `replay: 'safe'` where running again is
-safe, compiles the LangGraph app with `SqlCheckpointSaver(ctx.db)`, installs
-pi tools before the first `ask` or `harness()`, selects pi extensions by name
-only with `withPi.tools` among them, does not remove the request's message
-from a LangGraph state mid-run, and names its own tables other than
-`restate_pi_*` and `langgraph_*`. Breaks: T-9, T-14, T-17,
-T-21, U-2, U-3. Notice: a callee invoked twice; a tool call answered as
-interrupted; a message asked twice; a thread a retry does not find.
-
-**A-34.** A pi tool's park ends its `execute`; pi then commits the park, and
-the run waits for the park's wake in pi with no `ctx` call. Breaks: U-8.
-Notice: `pi-rules.test.ts` U-8 tests.
+**A-32.** The author builds a tool's idempotency key from the session's key and
+the tool call's id (`${ctx.key}:${callId}` in pi, `${ctx.key}:${toolCall.id}`
+in LangGraph, U-2, U-5), declares pi tools `replay: 'safe'` where running again
+is safe, compiles the LangGraph app with `SqlCheckpointSaver(ctx.db)`, selects
+pi extensions by name only with `tools` among them, does not remove the
+request's message from a LangGraph state mid-run, and names its own tables
+other than `restate_pi_*` and `langgraph_*`. `${ctx.key}:${callId}` assumes the
+model provider does not repeat a call id on the same key within Restate's
+idempotency retention (pi passes the provider's id through, and an
+OpenAI-compatible server may return an empty id or `call_0` per response,
+causing a later call to receive an earlier call's result); with such a provider,
+the author adds what makes the call unique, such as the request id and the
+fields of the effect. Breaks: T-9, T-14, T-21, U-2, U-3. Notice: a callee
+invoked twice; a later tool call returning an earlier call's result; a tool
+call answered as interrupted; a message asked twice; a thread a retry does not
+find.
 
 **A-35.** Twice `RESTATE_SESSIONS_HEARTBEAT` is below Restate's inactivity
 timeout (S-9 lets silence reach just under twice the interval). Breaks: S-9
@@ -1488,28 +1244,11 @@ turn's reply.
 
 ### Further framework and storage assumptions
 
-**A-38.** What a framework does when a storage statement rejects with
-`CancelledError` mid-turn, no scope open. pi: the scheduler's commit fails,
-`ask` rejects with pi's `SessionFailed` ("Session failed after a storage
-error; close and reopen it"), a plain `Error`, and no tool starts; the
-invocation ends with `CancelledError` only through S-22. LangGraph: the held
-`putWrites` rejects and the run rejects, no node having run (the step's `put`
-had committed); when it is the `put`'s transaction that takes the
-cancellation, the writes it held reject with the same `CancelledError`, and
-the saver writes nothing more (T-23). Breaks: C-11 (a turn would wait until a shutdown, or a scope
-kept open would hold the process). Notice: the A-38 tests of
-`pi-rules.test.ts` and `langgraph-rules.test.ts`.
-
 **A-39.** LangGraph's `recursionLimit` (25 unless the config sets one) ends a
 run that keeps stepping with `GraphRecursionError`, which T-24 makes terminal.
 Breaks: T-24 (a run that loops would be retried by Restate, asking the model
 each time). Notice: `langgraph.test.ts` "ends a run LangGraph's runtime fails
 as a retry would again"; the default is a test's constant.
-
-**A-41.** Every method of pi-ai's `Models` takes its options as the third
-argument, where `keptModels` puts the stop signal (`OPTIONS = 2`). Breaks: C-1,
-U-7 (a request not kept alive, or not stopped, or an argument overwritten).
-Notice: `stop.test.ts` pi rows; `slow.test.ts`.
 
 **A-42.** State a lazy read returns is durable (the sessions README lists it
 among the assumptions to confirm with the runtime). Breaks: S-2 (a retry could
@@ -1539,68 +1278,55 @@ call's id in the next turn"; a tool the model called that never ran. Read:
 
 `@restatedev/agents` integrates pi (`@restatedev/agents/pi`) and LangGraph (`@restatedev/agents/langgraph`).
 
-| Rule            | What happens today                                                                                                                                                                                                                                                                                                                          | Alternative                                                                                                                                                                                                                         |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| S-24, C-7       | A cancellation after a suspension ends the turn, but the call the invocation was suspended on is not cancelled and runs to its end.                                                                                                                                                                                                         | Record the calls in flight (their invocation ids) in the database, and cancel them in the next attempt.                                                                                                                             |
-| S-18            | A call the handler does not await takes the cancellation (its result rejects), so the next `ctx.db` call is not failed and a handler that returns answers.                                                                                                                                                                                  | Count only awaited results as delivery, or always owe the cancellation to the next call.                                                                                                                                            |
-| S-14            | A database call made once the attempt's end closed its session fails with a plain `Error`, not `AttemptShutDown`; a call already waiting on Restate as the attempt ends may get either, whichever reaches it first.                                                                                                                         | Map a call on a session closed by the attempt's end to `AttemptShutDown`.                                                                                                                                                           |
-| S-34            | `SqlError` is not exported, so `cause instanceof SqlError` is not possible.                                                                                                                                                                                                                                                                 | Export it.                                                                                                                                                                                                                          |
-| T-13            | A pi model request cut off four times (crashes or attempt ends), or failed and cut off four times in all, ends the turn with a `TerminalError`, though `restartLimit` is `Infinity`; the turn is never answered.                                                                                                                            | Raise `settings.retry.maxRetries` in `kept`, or count cut-offs apart from model errors.                                                                                                                                             |
-| T-6             | `messages()` writes the framework's tables on a key where they are missing or behind.                                                                                                                                                                                                                                                       | Read without migrating, returning `[]` when the tables are missing.                                                                                                                                                                 |
-| T-4             | Use after the closure ended is a plain `Error`, which Restate retries.                                                                                                                                                                                                                                                                      | A `TerminalError`.                                                                                                                                                                                                                  |
-| S-12            | After a handler's end is written, the stop signal and `attemptCompletedSignal` abort with `AttemptShutDown`, which names a shutdown.                                                                                                                                                                                                        | A reason that names the attempt's normal end.                                                                                                                                                                                       |
-| S-37            | A `ctx.db` call from work started before a transaction, which its body awaits, deadlocks instead of being refused.                                                                                                                                                                                                                          | Track the calls queued before the transaction, and refuse an await of one inside the body.                                                                                                                                          |
-| S-40            | An invocation cancelled while its handler waits with nothing keeping it alive is restarted at every inactivity timeout as well (each next attempt starts with the cancellation owed, which nothing takes while it waits), and logs no warning.                                                                                              | Log the warning for it too, naming the owed cancellation: the package's (`AttemptDriver.endedUnkept` drops the cancellation's guard). That such an invocation is restarted at all, and not ended as cancelled, is Restate's (A-14). |
-| A-48            | A background compaction pi starts is aborted when the closure ends unless it finished first: with short turns, each turn past the threshold pays for a cut-off summarization request until pi compacts inside a turn.                                                                                                                       | Wait for pi's background tasks before closing (pi 1.8.0's `waitForIdle` does not cover them); today, `settings.compaction.backgroundTokens: 0`.                                                                                     |
-| A-13, C-8       | A cancellation of an invocation that waits for its retry takes effect only when the retry is due.                                                                                                                                                                                                                                           | Restate's to change; keep retry delays short.                                                                                                                                                                                       |
-| T-3, T-16       | An explicit request id whose run its invocation left in flight (cancelled, killed) is aborted by the next invocation, so a later `ask` under that id rejects with `unanswered: aborted`; pi on another host would resume the run and answer it.                                                                                             | Keep the run of a live input whose id the new `ask` names: decided at `ask`, after `harness()` has aborted.                                                                                                                         |
-| T-3             | Two closures at once on a key's storage are not supported. When both open before either writes, pi refuses the second's first commit with a plain `Error`, and Restate retries the invocation; a closure opened while the other's run is in flight may run that run's tasks again, or abort it (read in pi, not observed).                  | Share one writing Harness per attempt across closures.                                                                                                                                                                              |
-| T-3             | When the first of asks made at once ends unanswered, the second never settles (pi's `afterFailedRun: 'keep'` keeps it queued), in every retry; unless the closure fails with the first's error, the invocation waits until it is cancelled or killed, the key's later invocations behind it, and the next one then aborts the queued input. | `afterFailedRun: 'withdraw'` as `withPi`'s default, so the queued asks reject; today an author's `settings` can set it.                                                                                                             |
-| T-3, T-12       | A request id that differs between attempts (a random one) is not found by the retry: the message makes two turns, and a tool the model calls runs in each.                                                                                                                                                                                  | None in `withPi`, which gives pi the id as it is: an id the same on every attempt.                                                                                                                                                  |
-| T-12            | A closure that stays open after its `ask` runs a later closure's cut-off run in its own Harness: the request is cut off again at its end, and a tool installed only in the later closure ends "interrupted".                                                                                                                                | Share one writing Harness per attempt across closures.                                                                                                                                                                              |
-| T-16, T-6, T-18 | An attempt whose check found another writer or none, that has written nothing since and opens pi's storage again (another closure, `messages()`), commits the writer row in the migrations' transaction: one commit more.                                                                                                                   | Record the row only in a transaction that changes pi's tables.                                                                                                                                                                      |
-| T-24, T-15      | LangGraph retries through Restate, without limit, a model request that failed with a 408, 409, 425, 429 or 5xx status or none (a network error); pi ends the turn with a `TerminalError` once its retry policy gives up.                                                                                                                    | Make LangGraph's retries bounded.                                                                                                                                                                                                   |
-| T-26            | LangGraph's `ask` answers open tool calls with a synthetic error message, appended out of position for calls before the last message; the answer says nothing of what a cut-off tool had done.                                                                                                                                              | Remove the unanswered calls, or insert each answer after its call.                                                                                                                                                                  |
-| T-21            | LangGraph finds its retry by the message's id in the thread; a graph that removes the message asks it again.                                                                                                                                                                                                                                | Record the request id outside the messages channel (checkpoint metadata or a table).                                                                                                                                                |
-| U-4             | LangGraph's `ask` runs the graph in one `ctx.stoppable` scope, so while one tool waits in `ctx.suspendable`, a concurrent tool's own work is not kept alive unless wrapped in `ctx.working`.                                                                                                                                                | Open a scope per tool, or wrap concurrent long work in `ctx.working`.                                                                                                                                                               |
-| T-3, T-21       | Two LangGraph asks made at once on one thread are two runs from one checkpoint: both answered, and the thread keeps only the run stored last.                                                                                                                                                                                               | Queue the asks on a thread, as pi does.                                                                                                                                                                                             |
-| T-21            | A LangGraph `ask` under the id of a message whose run never ended and that another message followed returns the last message before the next one: the message itself, or T-26's error answer, as if it were the answer.                                                                                                                     | Reject such an `ask`, or return what the run's last AI message said; either is a choice LangGraph does not make.                                                                                                                    |
-| T-21            | `ask` tells a LangGraph turn by its human message: a graph whose node adds a human message during the run, cut off after it, is not resumed by the retry, which returns the last message before the node's.                                                                                                                                 | Find the run by its input checkpoint (LangGraph's metadata `source: 'input'`) rather than by the human messages.                                                                                                                    |
-| S-41            | A write to `ctx.invocation.storage` and a database commit are two actions: an attempt that ends between them leaves the commit without the write, so the work before a stored position can run again.                                                                                                                                       | Let a commit's atomic group carry invocation-state writes (the binding's `VmCommit`); until then, keep a position the work depends on in the database, in the work's transaction.                                                   |
-| T-40            | What a LangGraph tool or node does (its calls, spans and commits) is beside its span, not under it: LangChain's callbacks open the spans, and nothing runs inside one.                                                                                                                                                                      | Run each tool's function inside its span (wrap the graph's tools), as `keptTools` does in pi.                                                                                                                                       |
+| Rule       | What happens today                                                                                                                                                                                                                             | Alternative                                                                                                                                                                                                                         |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S-24, C-7  | A cancellation after a suspension ends the turn, but the call the invocation was suspended on is not cancelled and runs to its end.                                                                                                            | Record the calls in flight (their invocation ids) in the database, and cancel them in the next attempt.                                                                                                                             |
+| S-18       | A call the handler does not await takes the cancellation (its result rejects), so the next `ctx.db` call is not failed and a handler that returns answers.                                                                                     | Count only awaited results as delivery, or always owe the cancellation to the next call.                                                                                                                                            |
+| S-14       | A database call made once the attempt's end closed its session fails with a plain `Error`, not `AttemptShutDown`; a call already waiting on Restate as the attempt ends may get either, whichever reaches it first.                            | Map a call on a session closed by the attempt's end to `AttemptShutDown`.                                                                                                                                                           |
+| S-34       | `SqlError` is not exported, so `cause instanceof SqlError` is not possible.                                                                                                                                                                    | Export it.                                                                                                                                                                                                                          |
+| T-13       | A pi model request cut off four times (crashes or attempt ends), or failed and cut off four times in all, ends the turn with a `TerminalError`, though `restartLimit` is `Infinity`; the turn is never answered.                               | Raise `settings.retry.maxRetries`, or count cut-offs apart from model errors.                                                                                                                                                       |
+| T-6        | pi's `messages` writes pi's tables on a key where they are missing or behind, so it cannot run in a view.                                                                                                                                      | Read without migrating, returning `[]` when the tables are missing.                                                                                                                                                                 |
+| S-12       | After a handler's end is written, the stop signal and `attemptCompletedSignal` abort with `AttemptShutDown`, which names a shutdown.                                                                                                           | A reason that names the attempt's normal end.                                                                                                                                                                                       |
+| S-37       | A `ctx.db` call from work started before a transaction, which its body awaits, deadlocks instead of being refused.                                                                                                                             | Track the calls queued before the transaction, and refuse an await of one inside the body.                                                                                                                                          |
+| S-40       | An invocation cancelled while its handler waits with nothing keeping it alive is restarted at every inactivity timeout as well (each next attempt starts with the cancellation owed, which nothing takes while it waits), and logs no warning. | Log the warning for it too, naming the owed cancellation: the package's (`AttemptDriver.endedUnkept` drops the cancellation's guard). That such an invocation is restarted at all, and not ended as cancelled, is Restate's (A-14). |
+| A-13, C-8  | A cancellation of an invocation that waits for its retry takes effect only when the retry is due.                                                                                                                                              | Restate's to change; keep retry delays short.                                                                                                                                                                                       |
+| T-3, T-12  | A request id that differs between attempts (a random one) is not found by the retry: the message makes two turns, and a tool the model calls runs in each.                                                                                     | Use an id that is the same on every attempt.                                                                                                                                                                                        |
+| T-12       | A pi run left unfinished by a killed invocation finishes when the next message is submitted, running its `replay: 'safe'` tools again under the same call id.                                                                                  | Build tool idempotency keys from `${ctx.key}:${callId}` so the callee runs once.                                                                                                                                                    |
+| T-24, T-15 | LangGraph retries through Restate, without limit, a model request that failed with a 408, 409, 425, 429 or 5xx status or none (a network error); pi ends the turn with a `TerminalError` once its retry policy gives up.                       | Make LangGraph's retries bounded.                                                                                                                                                                                                   |
+| T-26       | LangGraph's `ask` answers open tool calls with a synthetic error message, appended out of position for calls before the last message; the answer says nothing of what a cut-off tool had done.                                                 | Remove the unanswered calls, or insert each answer after its call.                                                                                                                                                                  |
+| T-21       | LangGraph finds its retry by the message's id in the thread; a graph that removes the message asks it again.                                                                                                                                   | Record the request id outside the messages channel (checkpoint metadata or a table).                                                                                                                                                |
+| U-1, U-4   | `ask` runs the turn in one `ctx.stoppable` scope, so while one tool waits in `ctx.suspendable`, a concurrent tool's own work is not kept alive unless wrapped in `ctx.working`.                                                                | Open a scope per tool, or wrap concurrent long work in `ctx.working`.                                                                                                                                                               |
+| T-3, T-21  | Two LangGraph asks made at once on one thread are two runs from one checkpoint: both answered, and the thread keeps only the run stored last.                                                                                                  | Queue the asks on a thread.                                                                                                                                                                                                         |
+| T-21       | A LangGraph `ask` under the id of a message whose run never ended and that another message followed returns the last message before the next one: the message itself, or T-26's error answer, as if it were the answer.                        | Reject such an `ask`, or return what the run's last AI message said; either is a choice LangGraph does not make.                                                                                                                    |
+| T-21       | `ask` tells a LangGraph turn by its human message: a graph whose node adds a human message during the run, cut off after it, is not resumed by the retry, which returns the last message before the node's.                                    | Find the run by its input checkpoint (LangGraph's metadata `source: 'input'`) rather than by the human messages.                                                                                                                    |
+| T-39, T-40 | What a tool or node does (its calls, spans and commits) is beside its span, not under it: telemetry and callbacks open the spans, and nothing runs inside one.                                                                                 | Wrap a tool's work in `ctx.span` inside the tool if nesting is wanted.                                                                                                                                                              |
+| S-41       | A write to `ctx.invocation.storage` and a database commit are two actions: an attempt that ends between them leaves the commit without the write, so the work before a stored position can run again.                                          | Let a commit's atomic group carry invocation-state writes (the binding's `VmCommit`); until then, keep a position the work depends on in the database, in the work's transaction.                                                   |
 
 ### Rules this document states inexactly
 
 These rules are stated more strongly than the code behaves, or their tests would not notice if they were false; each is listed with what holds.
 
-| Rule | What the rule says                                                                                | What holds instead                                                                                                                                                                                                                                                                                                          |
-| ---- | ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| T-18 | Without a writing Harness, `messages()` opens a read-only Harness.                                | A failed open of `harness()` is kept for the rest of the closure: a later `harness()`, `ask` or `messages()` rejects with the first error and opens nothing.                                                                                                                                                                |
-| U-1  | A model request's scope (`openScope`) is not paused by anything.                                  | Only the streaming requests (`stream`, `streamSimple`, `streamDeferred`) open an `openScope`. `complete`, `completeSimple`, `fetchDeferred`, `generateImages` and `classify` run in `ctx.stoppable` (`cancelDeferred` in `ctx.working`), a scope of the async context, so a `ctx.suspendable` inside the request pauses it. |
-| T-4  | After the closure has settled, `ask`, `messages` and `harness` reject with a plain `Error`.       | `ended` is set only when the factory resumes after the closure's promise, so a call made in a microtask as the closure returns is not refused. In pi such an `ask` opens the Harness after the closure settled and fails with pi's "Session is closed".                                                                     |
-| C-6  | The callee's invocation is cancelled before the function's end is written.                        | The driver issues the cancellations before it writes the end, but no test tells that order from the other (S-23).                                                                                                                                                                                                           |
-| C-1  | pi stores the aborted response as the run's failure.                                              | pi does so (A-19), but no test observes the stored failure: the tests see the request aborted, the invocation cancelled and the history without a reply.                                                                                                                                                                    |
-| S-5  | The addon opens a view's session as a reader, which refuses a write too; either alone refuses it. | Only `PRAGMA query_only = 1` refuses a writing statement: a session the addon opens as a reader, without the PRAGMA, takes the write and reads it back. What the reader changes is the view's store, which refuses to store a write (`refusedWrite`; on the VM, "a view writes no state").                                  |
-| T-26 | Each tool call of any AI message that no `ToolMessage` answers gets an error answer.              | A tool call without an `id` gets none: `answersToOpenCalls` skips it.                                                                                                                                                                                                                                                       |
+| Rule | What the rule says                                                                                | What holds instead                                                                                                                                                                                                                                                                         |
+| ---- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| C-6  | The callee's invocation is cancelled before the function's end is written.                        | The driver issues the cancellations before it writes the end, but no test tells that order from the other (S-23).                                                                                                                                                                          |
+| S-5  | The addon opens a view's session as a reader, which refuses a write too; either alone refuses it. | Only `PRAGMA query_only = 1` refuses a writing statement: a session the addon opens as a reader, without the PRAGMA, takes the write and reads it back. What the reader changes is the view's store, which refuses to store a write (`refusedWrite`; on the VM, "a view writes no state"). |
+| T-26 | Each tool call of any AI message that no `ToolMessage` answers gets an error answer.              | A tool call without an `id` gets none: `answersToOpenCalls` skips it.                                                                                                                                                                                                                      |
 
 **Rules whose tests are weaker than the rule.** Each line names a change of the source that makes the rule false and that the rule's tests do not notice.
 
-| Rule           | Change the tests do not notice                                                                                                                                           |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| C-1, C-6, C-11 | In pi, `openScope` opening a scope that is not stoppable, so a cancellation is owed instead of delivered to the request's scope.                                         |
-| C-6            | Removing `cancelPreviousCalls` from `AttemptDriver.cancelled`: the host of `packages/agents`' unit tests cancels no callee (the S-18 and S-23 tests notice it).          |
-| T-10           | Dropping `?? Infinity` for `settings` given as a function: no test reads that form's restart limit (nor do U-3's and T-13's).                                            |
-| U-7            | Removing `streamDeferred`, `fetchDeferred`, `generateImages` or `classify` from `keptModels`' sets: no test makes those requests (the A-41 test only lists the methods). |
-| S-26           | Dropping `scope.stop === this` from `Stop.#enclosing`, so a `ctx.suspendable` pauses an enclosing scope of another attempt.                                              |
-| S-40           | Logging the warning for a view's attempt too (dropping the `entry.view` check in `serveSession`): no test restarts a view.                                               |
+| Rule | Change the tests do not notice                                                                                                                                  |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| C-6  | Removing `cancelPreviousCalls` from `AttemptDriver.cancelled`: the host of `packages/agents`' unit tests cancels no callee (the S-18 and S-23 tests notice it). |
+| S-26 | Dropping `scope.stop === this` from `Stop.#enclosing`, so a `ctx.suspendable` pauses an enclosing scope of another attempt.                                     |
+| S-40 | Logging the warning for a view's attempt too (dropping the `entry.view` check in `serveSession`): no test restarts a view.                                      |
 
 ## 8. Where each rule is tested
 
 The table below is generated, not written: `packages/agents/test/semantics.test.ts`
 makes it from the ids this document defines and the tags of the tests. A tag
 is an id in square brackets at the start of a unit test's title in
-`packages/sessions/test` or `packages/agents/test` (several as `[S-3][T-1]`), or
-of a real-server check: a label in `packages/e2e/*.ts` (as `[S-3, T-1]`; `|`
+`packages/sessions/test` or `packages/agents/test` (several as `[S-3][T-2]`), or
+of a real-server check: a label in `packages/e2e/*.ts` (as `[S-3, T-2]`; `|`
 and `/` also separate ids), or a test title in `packages/e2e/test/*.test.ts`. The test fails when a tag names an id this document does not
 define; when an id has neither a unit test nor a `not unit-testable` reason
 below, or neither a real-server check nor a `no real-server check` reason
@@ -1628,11 +1354,6 @@ makes. After changing a tag or a reason, refresh the table with
   `restate-server` themselves. All run in CI; `real-model.ts` needs a model
   provider's key and is run by hand. A check's label prints when it runs;
   `crash.ts`'s are its assertions' messages.
-- `turns.ts` check 26 (a run left by an invocation cancelled while
-  suspended, under explicit ids) shows that a left run is not resumed: it
-  would pass as well if every live run were aborted, a retry's own included.
-  That a retry keeps its own run is checks 25 and 27; 27 also fails if an
-  invocation that aborted a left run does not record itself as the writer.
 
 Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 `- <ids>: no real-server check: <reason>`), which the table repeats:
@@ -1646,12 +1367,9 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 - A-26: not unit-testable: what a model provider accepts; only a real provider shows it (`real-model.ts`).
 - A-37: not unit-testable: Restate's per-key queue; the repository's side, registering handlers as exclusive, is S-4's.
 - S-35: no real-server check: what the session does after the function settles (the other databases end, then the object's is saved) is decided in the process, and Restate sees only the commits; the unit tests run it over a store of their own.
-- T-1, T-4, T-5, T-9, T-10, T-17, T-18: no real-server check: decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself.
-- A-25: no real-server check: pi's read inside `ask` follows the stored answer by a few microtasks, a window a real server cannot be made to hold open; the unit tests hold it. C-9's other clause, an owed cancellation that nothing of the closure takes, is `turns.ts` check 21.
-- C-11, A-38: no real-server check: the window with no scope open mid-turn lasts while the framework stores a step, milliseconds a real server cannot be made to hold on purpose, and neither pi nor LangGraph offers a hook to wait in between two steps; the unit tests hold it open with a held acknowledgement.
+- T-9: no real-server check: decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself.
 - A-44: no real-server check: needs a cancellation that arrives while a `ctx.db` call waits on Restate, a window a real-server check cannot hit on purpose; the unit tests play Restate's acks by hand.
-- U-8: no real-server check: what is pi's (the park closes the scope, the commit after it, the reopen) is in the process and unit-tested; what is Restate's (the shutdown after the inactivity timeout, the next attempt at once) is S-11's and A-14's, checked by `explicit-recovery.ts` check 6.
-- A-15, A-18, A-21, A-24, A-34, A-39, A-47, A-48, A-49: no real-server check: a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself.
+- A-15, A-18, A-21, A-24, A-39, A-49: no real-server check: a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself.
 - A-42: no real-server check: needs a machine failure (state Restate acked, lost with its machine); the crash suites kill processes, not machines.
 
 <!-- prettier-ignore -->
@@ -1671,14 +1389,14 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 | S-12 |  | `test/commits.test.ts` "an attempt that ends with its commit in flight, …: the function sees AttemptShutDown, the next attempt finds the commit once, and its send is made once"; `test/commits.test.ts` "a transaction that only sends, its attempt ended by …: the function sees AttemptShutDown, Restate runs the invocation again, and each attempt that committed made its send (… invocations)"; `test/protocol.test.ts` "a SIGTERM ends the attempt with an unasked shutdown, and Restate restarts it at once"; `test/semantics.test.ts` "at a shutdown the stop signal aborts before the request’s signal, with the one error; afterwards rpc rejects with it, a send is dropped, a new scope is aborted, and the database is closed"; `test/semantics.test.ts` "with a call pending at a shutdown, the handler sees the stop signal, then the request’s signal, then the call’s rejection, one error; a send and a cancel after it reach nothing; the next attempt runs while the first function still does"; `test/semantics.test.ts` "a handler that starts a call and returns answers; the call rejects at the end with the end's error, and its rejection, which the handler never handles, is not reported unhandled"; `test/semantics.test.ts` "after the value is written the stop signal and then the request’s signal abort with AttemptShutDown, after a retryable error with AttemptFailed" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without shared-core's VM (`driver.test.ts` drives the driver on a VM of its own, for which waits a cancellation takes), so these are checked against the runtime image (`test/*.test.ts`). |  |
 | S-13 | `sessions/test/attempt-end.test.ts` "a statement a transaction body makes once the attempt ended does not run, and the transaction does not commit: the next attempt finds nothing"; `sessions/test/attempt-end.test.ts` "a transaction body that returns once the attempt ended, its statements made before: the transaction does not commit"; `sessions/test/attempt-end.test.ts` "the handler’s session is not saved once the attempt ended, wherever the end falls as the handler returns"; `sessions/test/attempt-end.test.ts` "the attempt ending during schema application stops remaining steps and commits nothing (a view: %s)"; `sessions/test/attempt-end.test.ts` "a transaction queued behind a slow in-flight statement does not begin or run its body once the attempt ended"; `sessions/test/attempt-end.test.ts` "a commit that fails because the attempt ended does not call rollback on the addon"; `sessions/test/attempt-end.test.ts` "the end between Attempt.close reading closed and the queued save does not call save on the addon and still closes the session" | `test/logging.test.ts` "an attempt that suspends in ctx.suspendable: no line; the next attempt answers"; `test/logging.test.ts` "an attempt that suspends, and whose function then throws an error of its own: no line; the next attempt answers"; `test/logging.test.ts` "an attempt that suspends on a call awaited outside any scope: no line; the next attempt answers"; `test/logging.test.ts` "an attempt that suspends on a call whose callee sleeps durably, outside any scope and in ctx.suspendable: no line; the next attempt answers"; `test/logging.test.ts` "an attempt that suspends on a signal read outside any scope: no line; the signal starts the next attempt, which answers"; `test/logging.test.ts` "a pi turn that suspends in its tool's ctx.suspendable: no line; the next attempt answers"; `test/logging.test.ts` "a LangGraph turn that suspends in its tool's ctx.suspendable: no line; the next attempt answers"; `test/semantics.test.ts` "at a shutdown the stop signal aborts before the request’s signal, with the one error; afterwards rpc rejects with it, a send is dropped, a new scope is aborted, and the database is closed"; `test/semantics.test.ts` "a database call made after the attempt ended does not run: the first on an open session rejects with "the database is closed", the next with AttemptShutDown, in an abort listener of the stop signal or of the end, or later; in a transaction body, its statement does not run and it does not commit; the next attempt finds nothing written"; `test/semantics.test.ts` "with a call pending at a shutdown, the handler sees the stop signal, then the request’s signal, then the call’s rejection, one error; a send and a cancel after it reach nothing; the next attempt runs while the first function still does" |  |  |
 | S-14 | `sessions/test/attempt-end.test.ts` "a statement a transaction body makes once the attempt ended does not run, and the transaction does not commit: the next attempt finds nothing"; `sessions/test/attempt-end.test.ts` "a transaction body that returns once the attempt ended, its statements made before: the transaction does not commit"; `sessions/test/attempt-end.test.ts` "a call made in an abort listener of the stop signal at the end does not run: the stop signal aborts before the request’s signal"; `sessions/test/attempt-end.test.ts` "the session’s open, the attempt ending while it is in progress, makes no call once the attempt ended (a view: %s)"; `sessions/test/attempt-end.test.ts` "the handler’s session is not saved once the attempt ended, wherever the end falls as the handler returns"; `sessions/test/attempt-end.test.ts` "the attempt ending during schema application stops remaining steps and commits nothing (a view: %s)"; `sessions/test/attempt-end.test.ts` "a transaction queued behind a slow in-flight statement does not begin or run its body once the attempt ended"; `sessions/test/attempt-end.test.ts` "a commit that fails because the attempt ended does not call rollback on the addon"; `sessions/test/attempt-end.test.ts` "the end between Attempt.close reading closed and the queued save does not call save on the addon and still closes the session"; `agents/test/langgraph.test.ts` "%s in the middle of a step (including a tool that finishes afterwards) leaves no unhandled rejection" | `test/commits.test.ts` "a transaction that only sends, its attempt ended by …: the function sees AttemptShutDown, Restate runs the invocation again, and each attempt that committed made its send (… invocations)"; `test/semantics.test.ts` "at a shutdown the stop signal aborts before the request’s signal, with the one error; afterwards rpc rejects with it, a send is dropped, a new scope is aborted, and the database is closed"; `test/semantics.test.ts` "a database call made after the attempt ended does not run: the first on an open session rejects with "the database is closed", the next with AttemptShutDown, in an abort listener of the stop signal or of the end, or later; in a transaction body, its statement does not run and it does not commit; the next attempt finds nothing written" |  |  |
-| S-15 | `sessions/test/stop.test.ts` "opened after the attempt’s end, has its signal aborted already, with the end"; `sessions/test/stop.test.ts` "a stoppable one takes the cancellation, and its signal aborts only while it is open"; `sessions/test/stop.test.ts` "the stop signal aborts once: after a cancellation the attempt’s end leaves its reason; ctx.stoppable hands that signal, which aborts after its function settled, where a released scope’s signal does not" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once"; `test/semantics.test.ts` "at a shutdown the stop signal aborts before the request’s signal, with the one error; afterwards rpc rejects with it, a send is dropped, a new scope is aborted, and the database is closed"; `test/semantics.test.ts` "the stop signal aborts with the CancelledError; the stop is stored, and a handler that then fails ends as cancelled" |  |  |
+| S-15 | `sessions/test/stop.test.ts` "opened after the attempt’s end, has its signal aborted already, with the end"; `sessions/test/stop.test.ts` "a stoppable one takes the cancellation, and its signal aborts only while it is open"; `sessions/test/stop.test.ts` "the stop signal aborts once: after a cancellation the attempt’s end leaves its reason; ctx.stoppable hands that signal, which aborts after its function settled, where a released scope’s signal does not" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span ends as aborted"; `test/semantics.test.ts` "at a shutdown the stop signal aborts before the request’s signal, with the one error; afterwards rpc rejects with it, a send is dropped, a new scope is aborted, and the database is closed"; `test/semantics.test.ts` "the stop signal aborts with the CancelledError; the stop is stored, and a handler that then fails ends as cancelled" |  |  |
 | S-16 |  | `concurrency.ts` "a cancellation reaches every pending operation"; `test/protocol.test.ts` "a suspended invocation wakes on its cancellation, and the next attempt knows it from the start"; `test/semantics.test.ts` "an invocation suspended by an attempt that knew of the cancellation stays suspended until a result its attempt waited for arrives; the call made after the cancellation is neither failed nor cancelled" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without shared-core's VM (`driver.test.ts` drives the driver on a VM of its own, for which waits a cancellation takes), so these are checked against the runtime image (`test/*.test.ts`). |  |
 | S-17 |  | `test/options.test.ts` "with the object's explicitCancellation a call held through a cancellation answers the handler"; `test/semantics.test.ts` "with explicitCancellation the signal aborts and nothing else: the write and the call after it land, and the handler answers"; `test/semantics.test.ts` "with explicitCancellation a call in flight through the cancellation is not rejected or cancelled: it answers the handler" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without shared-core's VM (`driver.test.ts` drives the driver on a VM of its own, for which waits a cancellation takes), so these are checked against the runtime image (`test/*.test.ts`). |  |
 | S-18 | `sessions/test/driver.test.ts` "a cancellation rejects a signal read that waits, and leaves an invocation-state read, a key listing and a signal send waiting"; `sessions/test/stop.test.ts` "a stoppable one takes the cancellation, and its signal aborts only while it is open"; `sessions/test/stop.test.ts` "a stoppable one a suspendable paused still takes the cancellation: delivered, not owed" | `concurrency.ts` "a cancellation reaches every pending operation"; `turns.ts` "cancelled during a tool's call: ends cancelled at once, the callee cancelled, no request answered after; the next message is one request"; `test/protocol.test.ts` "a cancellation cancels the call under way and fails its await"; `test/saga.test.ts` "b: cancelled while reserve is pending: reserve is cancelled, released, and the invocation ends cancelled"; `test/semantics.test.ts` "the stop signal aborts with the CancelledError; the stop is stored, and a handler that then fails ends as cancelled"; `test/semantics.test.ts` "a handler that answers once its stoppable work stopped answers: the cancellation was delivered"; `test/semantics.test.ts` "a call the handler does not await takes the cancellation, and is cancelled: the next database call is not failed" |  |  |
 | S-19 | `sessions/test/cancellation.test.ts` "an owed one fails the next call of a database from database() before it asks the store anything; the call after works"; `sessions/test/cancellation.test.ts` "an owed one fails a schema ensure before it asks the store anything; the ensure after applies it"; `sessions/test/driver.test.ts` "an owed cancellation refuses a signal read before it is made, and not an invocation-state read or a signal send, which leave it owed" | `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it"; `turns.ts` "cancelled while it waits 8 s for a retry: Restate acts on the cancellation once the retry is due, and that attempt starts with it owed: its first database call ends it cancelled, the model never asked"; `test/saga.test.ts` "e: cancelled while working outside Restate: the next ctx.db call is refused, and it compensates from `started`"; `test/semantics.test.ts` "work in ctx.working runs to its end; the next database call fails with the CancelledError, the one after works, and the handler answers"; `test/semantics.test.ts` "a handler that fails after the cancellation reached it ends as cancelled, whatever it threw"; `test/semantics.test.ts` "an owed cancellation refuses the next ctx.rpc before it is made: no callee; the database calls after it work"; `test/transaction-cancel.test.ts` "3: a carried cancellation refuses the transaction before it begins; the next one commits"; `test/transaction-cancel.test.ts` "5b: a body that throws, with the signal carried into it: refused before it begins, and nothing else fails" |  |  |
 | S-20 | `sessions/test/driver.test.ts` "a cancellation rejects a signal read that waits, and leaves an invocation-state read, a key listing and a signal send waiting"; `sessions/test/driver.test.ts` "an owed cancellation refuses a signal read before it is made, and not an invocation-state read or a signal send, which leave it owed" | `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it"; `test/invocation.test.ts` "a cancellation of the sender neither refuses nor fails its send"; `test/semantics.test.ts` "a send and a cancel do not take an owed cancellation: the database call after them does"; `test/transaction-cancel.test.ts` "2: the body awaits a call when the signal comes: the call is cancelled, and the transaction rolls back"; `test/transaction-cancel.test.ts` "2b: the body catches the cancellation and goes on: the transaction commits, with its send" |  |  |
 | S-21 |  | `turns.ts` "cancelled while suspended on a tool's call: ends cancelled; the callee runs on to its end (a known limit)"; `turns.ts` "cancelled while it waits 8 s for a retry: Restate acts on the cancellation once the retry is due, and that attempt starts with it owed: its first database call ends it cancelled, the model never asked"; `test/protocol.test.ts` "a suspended invocation wakes on its cancellation, and the next attempt knows it from the start"; `test/saga.test.ts` "f: suspended in the middle of compensating: the next attempt, cancelled from its start, finishes it with the same keys"; `test/transaction-cancel.test.ts` "3: a carried cancellation refuses the transaction before it begins; the next one commits" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without shared-core's VM (`driver.test.ts` drives the driver on a VM of its own, for which waits a cancellation takes), so these are checked against the runtime image (`test/*.test.ts`). |  |
-| S-22 | `sessions/test/semantics.test.ts` "once a cancellation was delivered, a handler that fails ends with a CancelledError, whatever it threw; one that returns answers" | `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both"; `test/semantics.test.ts` "the stop signal aborts with the CancelledError; the stop is stored, and a handler that then fails ends as cancelled"; `test/semantics.test.ts` "a handler that answers once its stoppable work stopped answers: the cancellation was delivered"; `test/semantics.test.ts` "work in ctx.working runs to its end; the next database call fails with the CancelledError, the one after works, and the handler answers"; `test/semantics.test.ts` "a handler that fails after the cancellation reached it ends as cancelled, whatever it threw" |  |  |
+| S-22 | `sessions/test/semantics.test.ts` "once a cancellation was delivered, a handler that fails ends with a CancelledError, whatever it threw; one that returns answers" | `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span ends as aborted; the next message is one request holding both"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both"; `test/semantics.test.ts` "the stop signal aborts with the CancelledError; the stop is stored, and a handler that then fails ends as cancelled"; `test/semantics.test.ts` "a handler that answers once its stoppable work stopped answers: the cancellation was delivered"; `test/semantics.test.ts` "work in ctx.working runs to its end; the next database call fails with the CancelledError, the one after works, and the handler answers"; `test/semantics.test.ts` "a handler that fails after the cancellation reached it ends as cancelled, whatever it threw" |  |  |
 | S-23 |  | `turns.ts` "cancelled during a tool's call: ends cancelled at once, the callee cancelled, no request answered after; the next message is one request"; `test/protocol.test.ts` "a cancellation cancels the call under way and fails its await"; `test/saga.test.ts` "b: cancelled while reserve is pending: reserve is cancelled, released, and the invocation ends cancelled"; `test/semantics.test.ts` "a call the handler does not await takes the cancellation, and is cancelled: the next database call is not failed"; `test/transaction-cancel.test.ts` "2: the body awaits a call when the signal comes: the call is cancelled, and the transaction rolls back" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without shared-core's VM (`driver.test.ts` drives the driver on a VM of its own, for which waits a cancellation takes), so these are checked against the runtime image (`test/*.test.ts`). |  |
 | S-24 |  | `turns.ts` "cancelled while suspended on a tool's call: ends cancelled; the callee runs on to its end (a known limit)"; `test/protocol.test.ts` "a suspended invocation wakes on its cancellation, and the next attempt knows it from the start"; `test/saga.test.ts` "f: suspended in the middle of compensating: the next attempt, cancelled from its start, finishes it with the same keys"; `test/semantics.test.ts` "an invocation suspended by an attempt that knew of the cancellation stays suspended until a result its attempt waited for arrives; the call made after the cancellation is neither failed nor cancelled" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without shared-core's VM (`driver.test.ts` drives the driver on a VM of its own, for which waits a cancellation takes), so these are checked against the runtime image (`test/*.test.ts`). |  |
 | S-25 | `sessions/test/stop.test.ts` "a pinned one counts on through a suspendable inside it, where a plain one stops counting"; `sessions/test/stop.test.ts` "a suspendable leaves the count above 0 while another scope works beside it, which does not enclose the call" | `concurrency.ts` "a suspension resumes on the first of two pending operations"; `explicit-recovery.ts` "a wait on a call outside working suspends, and the next attempt starts when the call answers"; `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, woken by its result, one call, the model not asked again"; `test/semantics.test.ts` "ctx.suspendable pauses an openScope scope only when a locator finds it, and never a pinned one"; `test/semantics.test.ts` "ctx.suspendable beside a ctx.working leaves the attempt alive; outside any scope it just runs, and the silent attempt is restarted"; `test/semantics.test.ts` "the same call inside ctx.suspendable suspends; the answer starts the next attempt, which reaches it by its key"; `test/semantics.test.ts` "silent with a call it does not await still outstanding, the attempt is shut down and suspends; the result wakes the invocation" |  |  |
@@ -1700,56 +1418,47 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 | S-41 | `sessions/test/driver.test.ts` "a handler's ctx.invocation over the driver: storage and signals in JSON whatever the handler's serde, a key never set read as null, a signal read anew at every call, one with nothing as undefined, a failure as its TerminalError; a send resolves once applied, a string rejection a TerminalError of code 500"; `sessions/test/session-object.test.ts` "on an attempt not served by Restate, ctx.invocation's storage, signals and sends throw a TerminalError" | `test/invocation.test.ts` "storage survives a retry and a suspension, and another invocation of the key does not see it"; `test/invocation.test.ts` "a cleared key reads null and is gone from keys(), which lists what was set, in the attempt and the next"; `test/invocation.test.ts` "a loop that keeps its position in storage acts again only on the signal whose position its ended attempt had not stored"; `test/invocation.test.ts` "the docs' poll counts one vote per voter, sent by the voters, across a suspension" |  |  |
 | S-42 | `sessions/test/driver.test.ts` "a handler's ctx.invocation over the driver: storage and signals in JSON whatever the handler's serde, a key never set read as null, a signal read anew at every call, one with nothing as undefined, a failure as its TerminalError; a send resolves once applied, a string rejection a TerminalError of code 500"; `sessions/test/session-object.test.ts` "on an attempt not served by Restate, ctx.invocation's storage, signals and sends throw a TerminalError" | `test/invocation.test.ts` "a signal sent before the handler reads it and one sent while it waits are read at their indexes"; `test/invocation.test.ts` "a retried attempt reads the same signals at the same indexes"; `test/invocation.test.ts` "a loop that keeps its position in storage acts again only on the signal whose position its ended attempt had not stored"; `test/invocation.test.ts` "the docs' poll counts one vote per voter, sent by the voters, across a suspension"; `test/protocol.test.ts` "a signal read suspends the invocation, the signal wakes it, and a signal sent by another invocation does too"; `test/protocol.test.ts` "a signal that carries a failure fails the read, and the invocation with it"; `test/protocol.test.ts` "a suspended invocation wakes on its cancellation, and the next attempt knows it from the start" |  |  |
 | S-43 | `sessions/test/driver.test.ts` "a handler's ctx.invocation over the driver: storage and signals in JSON whatever the handler's serde, a key never set read as null, a signal read anew at every call, one with nothing as undefined, a failure as its TerminalError; a send resolves once applied, a string rejection a TerminalError of code 500"; `sessions/test/session-object.test.ts` "on an attempt not served by Restate, ctx.invocation's storage, signals and sends throw a TerminalError" | `test/invocation.test.ts` "the docs' poll counts one vote per voter, sent by the voters, across a suspension"; `test/invocation.test.ts` "a send resolves once Restate applied it: on record before the sender goes on, and read by its target"; `test/invocation.test.ts` "a send to an invocation that already ended resolves, and changes nothing there"; `test/invocation.test.ts` "a send from a transaction is not part of its commit: the transaction rolls back, and the signal arrives"; `test/invocation.test.ts` "each attempt that sends adds a signal: a retried sender sends twice"; `test/invocation.test.ts` "a cancellation of the sender neither refuses nor fails its send" |  |  |
-| T-1 | `agents/test/pi-rules.test.ts` "calls the `tools` option once per call, before the closure runs, also when the closure only reads"; `agents/test/pi.test.ts` "hands each invocation its own registry: a tool installed in one is not in the next"; `agents/test/pi.test.ts` "calls the `tools` option once per invocation, with its ctx: each turn's tool is bound to its own" |  |  | decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself. |
-| T-2 | `agents/test/langgraph.test.ts` "answers a new message, stores the thread, and counts the teller turn commits"; `agents/test/langgraph.test.ts` "retries after a kill in the model request and answers once"; `agents/test/langgraph.test.ts` "retries after the run ended: returns the stored answer without a model request"; `agents/test/langgraph.test.ts` "two different request ids in one invocation both run and survive a crash in the second"; `agents/test/pi-rules.test.ts` "answers two asks under different ids in one invocation, one after the other: two model requests, the history in order"; `agents/test/pi-rules.test.ts` "a requestId of null, or options of null, is the invocation id"; `agents/test/pi-rules.test.ts` "a requestId %s is refused by pi: ask rejects with pi's StorageRequestError, a plain Error, its message not stored; the next ask in the closure is answered"; `agents/test/pi.test.ts` "answers a retried attempt of the same request without submitting the message again" | `real-model.ts` "a turn that uses the tool is answered; the callee ran once"; `turns.ts` "Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once"; `turns.ts` "the service killed during a model request and started again: the request is made again once, the turn answered, its message stored once"; `turns.ts` "two asks under different request ids in one invocation: both answered, one model request each, the history in order" |  |  |
-| T-3 | `agents/test/langgraph.test.ts` "asking the same request id twice in one attempt or across invocations returns the first answer without a second turn"; `agents/test/langgraph.test.ts` "two different request ids in one invocation both run and survive a crash in the second"; `agents/test/pi-rules.test.ts` "two asks made at once, the first fails: the second stays queued and does not settle, also in a retry; the next invocation aborts it"; `agents/test/pi-rules.test.ts` "two asks made at once under `Promise.all`, the first fails: the invocation fails with its error, and the next one aborts the second"; `agents/test/pi-rules.test.ts` "with pi’s `afterFailedRun: "withdraw"`, two asks made at once, the first fails: the second rejects"; `agents/test/pi-rules.test.ts` "with pi’s `followUpMode: "all"`, three asks made at once: the first runs alone, the other two share the next run and its answer"; `agents/test/pi-rules.test.ts` "answers two asks under different ids in one invocation, one after the other: two model requests, the history in order"; `agents/test/pi-rules.test.ts` "answers two asks under different ids made at once: pi runs one turn after the other"; `agents/test/pi-rules.test.ts` "answers a second ask under %s in one attempt with the first's answer: one model request, the second message not stored"; `agents/test/pi-rules.test.ts` "an id that differs between attempts (a random one): the retry keeps the earlier run and submits the message again, two turns, and the tool moves twice"; `agents/test/pi-rules.test.ts` "the same explicit id from another invocation gets the stored submission's answer, without a model request"; `agents/test/pi-rules.test.ts` "the same explicit id from another invocation, its run left in flight: the run is aborted, and the ask rejects unanswered"; `agents/test/pi.test.ts` "answers a second ask under the same request id with the first's answer, and asks nothing"; `agents/test/pi.test.ts` "answers a second ask under the invocation id across %s with the first's answer, and asks nothing"; `agents/test/pi.test.ts` "rejects a second ask under the id of a failed first ask with the first's error, and asks nothing"; `agents/test/pi.test.ts` "two asks made at once in two closures, under %s: each closure's Harness writes pi's storage, and pi refuses the second's commit with a plain Error; the retry answers both"; `agents/test/pi.test.ts` "lets one closure ask and another read the messages in the same invocation" | `turns.ts` "a second ask under the invocation id, from a second factory: the first's answer, the model asked once, the second message not stored"; `turns.ts` "two asks under different request ids in one invocation: both answered, one model request each, the history in order" |  |  |
-| T-4 | `agents/test/pi.test.ts` "refuses to be used after its closure ended" |  |  | decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself. |
-| T-5 | `agents/test/pi.test.ts` "closes the Harness when the work throws"; `agents/test/pi.test.ts` "keeps the work's error when closing the Harness fails too"; `agents/test/pi.test.ts` "fails the invocation when closing the Harness fails after the work succeeded" |  |  | decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself. |
-| T-6 | `agents/test/langgraph.test.ts` "messages() in a handler on a thread never written creates nothing and returns []"; `agents/test/pi-rules.test.ts` "messages() on a key never written writes pi’s storage tables, where a plain read writes nothing"; `agents/test/pi-rules.test.ts` "an attempt that opened pi for writing and has written nothing records the writer at its next open of pi’s storage: messages() in another closure makes a commit"; `agents/test/pi.test.ts` "opens nothing until used, then one Harness for writing, read through after an ask, and closes it"; `agents/test/pi.test.ts` "reads no messages on a key never written"; `agents/test/pi.test.ts` "reads the turn's messages, and writes, asks and calls nothing, a run another invocation left included"; `agents/test/storage/langgraph.test.ts` "creates nothing and reads as empty on a thread never written" | `real-model.ts` "a follow-up is answered and refers to the first; the history reads both"; `turns.ts` "a history read while a turn runs answers after the turn (a handler), with its answer" |  |  |
-| T-7 | `agents/test/pi-rules.test.ts` "takes a handler’s context only: messages() in a view fails, as pi’s storage cannot open there"; `agents/test/pi.test.ts` "cannot open pi-durable storage on a view: its open writes" | `turns.ts` "a history read while a turn runs answers after the turn (a handler), with its answer"; `turns.ts` "a history read while a turn runs answers at once (a view), without the running turn's answer" |  |  |
-| T-8 | `agents/test/pi.test.ts` "finishes a turn its attempt died in, without asking the model again, and continues it" | `real-model.ts` "a follow-up is answered and refers to the first; the history reads both"; `turns.ts` "a second message sent while a turn runs is answered after it; the history holds both turns in order" |  |  |
-| T-9 | `agents/test/langgraph.test.ts` "keeps threads apart when `thread` is given"; `agents/test/pi-rules.test.ts` "owns tables prefixed `restate_pi_` and `restate_withpi_writer`, which names the invocation; the message’s request id is the invocation id by default"; `agents/test/pi-rules.test.ts` "a table of the key named `restate_withpi_writer` with another shape fails the turn, before a model request: %s"; `agents/test/pi.test.ts` "installs the `tools` option's tools as the extension `withPi.tools`: a selection by name that %s" |  |  | decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself. |
-| T-10 | `agents/test/pi-rules.test.ts` "opens one Harness per closure, on the `context` option, with the author's models and registry wrapped"; `agents/test/pi-rules.test.ts` "closes the Harness and rejects when aborting a left run fails"; `agents/test/pi.test.ts` "keeps harness()'s model requests and tool calls alive, with models and settings given %s"; `agents/test/pi.test.ts` "sets no restart limit: a tool call cut off 5 times, pi's own limit, runs again"; `agents/test/pi.test.ts` "takes the author's restart limit: a tool call cut off once does not run again under a limit of 1"; `agents/test/pi.test.ts` "opens nothing until used, then one Harness for writing, read through after an ask, and closes it" |  |  | decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself. |
-| T-11 | `agents/test/pi.test.ts` "ends a run pi does not end done with a TerminalError"; `agents/test/pi.test.ts` "gives pi the root conversation's agent: its model answers"; `agents/test/pi.test.ts` "says the run's reason, and not the provider's message, in the TerminalError of a failed turn; the message is on the span `withPi.ask`"; `agents/test/pi.test.ts` "bounds the provider's message on the span to 1000 characters"; `agents/test/pi.test.ts` "opens no span `withPi.ask` for a turn that is answered"; `agents/test/pi.test.ts` "returns the text of the submission's answer: a round whose tool ends the run answers with that reply's text"; `agents/test/pi.test.ts` "keeps the agent a conversation was created with: a factory with another model or instructions on a key that chatted changes nothing" | `real-model.ts` "a turn that uses the tool is answered; the callee ran once"; `turns.ts` "a model request that fails: the turn ends with a terminal error that names pi's reason only, not retried; the provider's message is on the turn's span"; `turns.ts` "a turn whose factory names another model, on a key that chatted: answered by the conversation's model; after pi's configure on the root, by the new one" |  |  |
-| T-12 | `agents/test/pi-rules.test.ts` "a retry after the run ended answers from storage, without a model request"; `agents/test/pi-rules.test.ts` "a crash during the second closure’s model request; in the retry the first closure stays open after its ask: the second’s run resumes in its Harness, whose end cuts the request off again"; `agents/test/pi-rules.test.ts` "a crash during the second closure’s tool call, its tool installed in that closure only; in the retry the first closure stays open after its ask: the cut-off call runs again in its Harness, which lacks the tool"; `agents/test/pi-rules.test.ts` "a crash during the second of two asks: the retry gets the first's stored answer without a model request, and the second completes once"; `agents/test/pi-rules.test.ts` "a crash during the second of two asks made in two closures: the retry gets the first's stored answer, and the second completes once"; `agents/test/pi-rules.test.ts` "an id that differs between attempts (a random one): the retry keeps the earlier run and submits the message again, two turns, and the tool moves twice"; `agents/test/pi-rules.test.ts` "a retry that makes the same asks in the other order: each finds its own submission"; `agents/test/pi-rules.test.ts` "a crash during the first of two asks, the retry asking the other first: the cut-off turn is resumed, not aborted"; `agents/test/pi.test.ts` "finishes a turn its attempt died in, without asking the model again, and continues it"; `agents/test/pi.test.ts` "answers a retried attempt of the same request without submitting the message again" | `real-model.ts` "the service killed while the tool's call is in flight, started again: the turn is answered"; `turns.ts` "Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once"; `turns.ts` "the service killed during a model request and started again: the request is made again once, the turn answered, its message stored once"; `turns.ts` "the service killed during the second of two asks (explicit ids), in its tool's call: the retry gets the first's stored answer without a model request, the second completes once" |  |  |
-| T-13 | `agents/test/pi-rules.test.ts` "cut off four times, ends the turn with a TerminalError, and the attempt after asks nothing"; `agents/test/pi-rules.test.ts` "cut off three times, is requested again, and the fourth request answers"; `agents/test/pi-rules.test.ts` "shares the count with model errors: an error and three cut-offs end the turn"; `agents/test/pi-rules.test.ts` "a crash during the second closure’s model request; in the retry the first closure stays open after its ask: the second’s run resumes in its Harness, whose end cuts the request off again" | `turns.ts` "without the keep-alive (NO_KEEPALIVE), the same request is cut off and made again"; `turns.ts` "Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once"; `turns.ts` "the service killed during a model request and started again: the request is made again once, the turn answered, its message stored once" |  |  |
-| T-14 | `agents/test/pi-rules.test.ts` "runs a tool not declared replay-safe, cut off, no more: the model gets an "interrupted" error result"; `agents/test/pi-rules.test.ts` "runs a cut-off call declared replay-safe no more once the current tool is not"; `agents/test/pi-rules.test.ts` "a crash during the second closure’s tool call, its tool installed in that closure only; in the retry the first closure stays open after its ask: the cut-off call runs again in its Harness, which lacks the tool"; `agents/test/pi.test.ts` "runs again a tool call of the `tools` option a crash cut off, under the same call id" | `real-model.ts` "the service killed while the tool's call is in flight, started again: the turn is answered"; `turns.ts` "the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)"; `turns.ts` "the service killed during a tool's own work and started again: the work runs again, the turn answered"; `turns.ts` "the service killed during the second of two asks (explicit ids), in its tool's call: the retry gets the first's stored answer without a model request, the second completes once"; `turns.ts` "a turn left by an invocation killed mid-call, then a new turn whose service is killed in its own tool's call: the left run aborted, the retry keeps the new turn's run, the turn answered, the callee invoked once for it" |  |  |
-| T-15 | `agents/test/pi-rules.test.ts` "retries a retryable model error in the attempt, and once the policy gives up, ends with a TerminalError"; `agents/test/pi-rules.test.ts` "retries a retryable model error in the attempt, and answers once a request does"; `agents/test/pi-rules.test.ts` "ends a model error pi does not deem retryable with a TerminalError, at its first request"; `agents/test/pi-rules.test.ts` "shares the count with model errors: an error and three cut-offs end the turn" | `turns.ts` "a model request that fails: the turn ends with a terminal error that names pi's reason only, not retried; the provider's message is on the turn's span" |  |  |
-| T-16 | `agents/test/pi-commits.test.ts` "are all in transactions, its migrations at open included: no statement runs outside one, on a fresh key or after"; `agents/test/pi-rules.test.ts` "records the writer in pi’s own commits: a turn makes as many commits as pi opened without `abortLeft`"; `agents/test/pi-rules.test.ts` "aborts the run of an input another invocation left, whatever its request id (%s): its tool call is not run again"; `agents/test/pi-rules.test.ts` "aborts the runs of two conversations another invocation left in their model requests: neither asks the model again"; `agents/test/pi-rules.test.ts` "aborts the runs of two conversations another invocation left in their tool calls: neither calls its tool again"; `agents/test/pi-rules.test.ts` "keeps the run of an input without a request id: pi resumes it"; `agents/test/pi-rules.test.ts` "keeps the run of an earlier attempt of the same invocation, whatever its request id: pi resumes it"; `agents/test/pi-rules.test.ts` "aborts a run left by pi opened without `abortLeft`, whose writer is not recorded, even under this invocation’s id"; `agents/test/pi-rules.test.ts` "aborts in a retry a run another invocation left, when no earlier attempt wrote pi"; `agents/test/pi-rules.test.ts` "an invocation that aborted a run another left, then wrote and crashed: its retry keeps its own run, and answers"; `agents/test/pi-rules.test.ts` "a Harness wired by hand on a named database, given to `abortLeft` too: a retry keeps its own run, and answers"; `agents/test/pi-rules.test.ts` "a retry whose earlier attempt recorded the writer makes as many commits as the same retry without `abortLeft`: a crash %s"; `agents/test/pi-rules.test.ts` "an attempt that opened pi for writing and has written nothing records the writer at its next open of pi’s storage: messages() in another closure makes a commit"; `agents/test/pi-rules.test.ts` "a table of the key named `restate_withpi_writer` with another shape fails the turn, before a model request: %s"; `agents/test/pi-rules.test.ts` "a retry that makes the same asks in the other order: each finds its own submission"; `agents/test/pi-rules.test.ts` "a crash during the first of two asks, the retry asking the other first: the cut-off turn is resumed, not aborted"; `agents/test/pi-rules.test.ts` "the same explicit id from another invocation, its run left in flight: the run is aborted, and the ask rejects unanswered"; `agents/test/pi-rules.test.ts` "a run left by an invocation cancelled while suspended, then a new message, under %s: the left run is not resumed"; `agents/test/pi-rules.test.ts` "while suspended on a tool’s call: the retry starts cancelled, fails at pi’s storage open, writes nothing, and the next message aborts the left run"; `agents/test/pi.test.ts` "aborts a run another invocation left before the work, and a read leaves it"; `agents/test/pi.test.ts` "a tool call in flight when its invocation ended, never retried, reads as aborted to the next turn, though its call to another object completed"; `agents/test/stop.test.ts` "aborts that run before the next message: the next message is one request" | `turns.ts` "a turn left by an invocation killed mid-call, then a new message: the left run is aborted, the new message answered in one request"; `turns.ts` "the service killed during the second of two asks (explicit ids), in its tool's call: the retry gets the first's stored answer without a model request, the second completes once"; `turns.ts` "a turn left by an invocation killed mid-call, then a new turn whose service is killed in its own tool's call: the left run aborted, the retry keeps the new turn's run, the turn answered, the callee invoked once for it"; `turns.ts` "a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request" |  |  |
-| T-17 | `agents/test/pi-rules.test.ts` "an extension named `withPi.tools` installed in the closure replaces the `tools` option’s tools"; `agents/test/pi-rules.test.ts` "a tool installed after harness() opened is offered to the model requests after it"; `agents/test/pi-rules.test.ts` "a cut-off call runs again only once pi’s scheduler is resumed: a tool installed after harness(), before ask, is found"; `agents/test/pi-rules.test.ts` "a cut-off call that runs again while the registry lacks its tool is not run: it ends as interrupted"; `agents/test/pi.test.ts` "answers a tool turn, its tool installed in the closure, kept alive"; `agents/test/pi.test.ts` "answers a tool turn, its tool given by the `tools` option, kept alive"; `agents/test/pi.test.ts` "installs the `tools` option's tools as the extension `withPi.tools`: a selection by name that %s"; `agents/test/pi.test.ts` "takes tools from the `tools` option and the closure together" |  |  | decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself. |
-| T-18 | `agents/test/pi.test.ts` "aborts a run another invocation left before the work, and a read leaves it"; `agents/test/pi.test.ts` "reads no messages on a key never written"; `agents/test/pi.test.ts` "reads the turn's messages, and writes, asks and calls nothing, a run another invocation left included" |  |  | decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself. |
-| T-21 | `agents/test/langgraph.test.ts` "answers a new message, stores the thread, and counts the teller turn commits"; `agents/test/langgraph.test.ts` "retries after a kill in the model request and answers once"; `agents/test/langgraph.test.ts` "retries after a kill in a tool call: reruns under the same call id without re-asking the model"; `agents/test/langgraph.test.ts` "retries after the run ended: returns the stored answer without a model request"; `agents/test/langgraph.test.ts` "asking the same request id twice in one attempt or across invocations returns the first answer without a second turn"; `agents/test/langgraph.test.ts` "two different request ids in one invocation both run and survive a crash in the second" | `real-model.ts` "a turn that uses the tool is answered; the callee ran once"; `turns.ts` "Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once"; `turns.ts` "the service killed during a model request and started again: the request is made again once, the turn answered, its message stored once"; `turns.ts` "a second ask under the invocation id, from a second factory: the first's answer, the model asked once, the second message not stored"; `turns.ts` "two asks under different request ids in one invocation: both answered, one model request each, the history in order"; `turns.ts` "the service killed during the second of two asks (explicit ids), in its tool's call: the retry gets the first's stored answer without a model request, the second completes once"; `turns.ts` "a turn left by an invocation killed mid-call, then a new turn whose service is killed in its own tool's call: the left call answered as cut off, the retry resumes the new turn's run, the turn answered, the callee invoked once for it" |  |  |
+| T-2 | `agents/test/langgraph.test.ts` "answers a new message, stores the thread, and counts the teller turn commits"; `agents/test/langgraph.test.ts` "retries after a kill in the model request and answers once"; `agents/test/langgraph.test.ts` "retries after the run ended: returns the stored answer without a model request"; `agents/test/langgraph.test.ts` "two different request ids in one invocation both run and survive a crash in the second"; `agents/test/pi.test.ts` "answers a new message, stores the conversation, and reads it with messages()"; `agents/test/pi.test.ts` "retries after a kill in the model request and answers once"; `agents/test/pi.test.ts` "retries after the run ended: returns the stored answer without a model request"; `agents/test/pi.test.ts` "two different request ids in one invocation both run and survive a crash in the second" | `real-model.ts` "a turn that uses the tool is answered; the callee ran once"; `turns.ts` "Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once"; `turns.ts` "the service killed during a model request and started again: the request is made again once, the turn answered, its message stored once"; `turns.ts` "two asks under different request ids in one invocation: both answered, one model request each, the history in order" |  |  |
+| T-3 | `agents/test/langgraph.test.ts` "asking the same request id twice in one attempt or across invocations returns the first answer without a second turn"; `agents/test/langgraph.test.ts` "two different request ids in one invocation both run and survive a crash in the second"; `agents/test/pi.test.ts` "asking the same request id twice in one attempt or across invocations returns the first answer"; `agents/test/pi.test.ts` "two different request ids in one invocation both run and survive a crash in the second" | `turns.ts` "a second ask under the invocation id in the same invocation: the first's answer, the model asked once, the second message not stored"; `turns.ts` "two asks under different request ids in one invocation: both answered, one model request each, the history in order" |  |  |
+| T-6 | `agents/test/langgraph.test.ts` "messages() in a handler on a thread never written creates nothing and returns []"; `agents/test/pi.test.ts` "answers a new message, stores the conversation, and reads it with messages()"; `agents/test/storage/langgraph.test.ts` "creates nothing and reads as empty on a thread never written" | `real-model.ts` "a follow-up is answered and refers to the first; the history reads both"; `turns.ts` "a history read while a turn runs answers after the turn (a handler), with its answer" |  |  |
+| T-7 | `agents/test/pi.test.ts` "answers a new message, stores the conversation, and reads it with messages()" | `turns.ts` "a history read while a turn runs answers after the turn (a handler), with its answer"; `turns.ts` "a history read while a turn runs answers at once (a view), without the running turn's answer" |  |  |
+| T-8 | `agents/test/pi.test.ts` "answers a new message, stores the conversation, and reads it with messages()" | `real-model.ts` "a follow-up is answered and refers to the first; the history reads both"; `turns.ts` "a second message sent while a turn runs is answered after it; the history holds both turns in order" |  |  |
+| T-9 | `agents/test/langgraph.test.ts` "keeps threads apart when `thread` is given"; `agents/test/pi.test.ts` "answers a new message, stores the conversation, and reads it with messages()" |  |  | decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself. |
+| T-11 | `agents/test/pi.test.ts` "answers a new message, stores the conversation, and reads it with messages()"; `agents/test/pi.test.ts` "an unanswered turn rejects with a TerminalError naming pi reason only, not provider detail"; `agents/test/pi.test.ts` "sets restartLimit to Infinity by default, and honours a caller restartLimit"; `agents/test/pi.test.ts` "keeps the agent a conversation was created with until Harness.root().configure changes it" | `real-model.ts` "a turn that uses the tool is answered; the callee ran once"; `turns.ts` "a model request that fails: the turn ends with a terminal error that names pi's reason only, not retried; the provider's message is on the model request's span"; `turns.ts` "a turn whose options name another model, on a key that chatted: answered by the conversation's model; after pi's configure on the root, by the new one" |  |  |
+| T-12 | `agents/test/pi.test.ts` "retries after a kill in the model request and answers once"; `agents/test/pi.test.ts` "retries after a kill in a replay-safe tool call under the same call id without re-asking the model"; `agents/test/pi.test.ts` "retries after the run ended: returns the stored answer without a model request"; `agents/test/pi.test.ts` "two different request ids in one invocation both run and survive a crash in the second"; `agents/test/pi.test.ts` "a run left by a killed invocation finishes when the next message arrives, reusing …:…"; `agents/test/pi.test.ts` "an owed cancellation taken by a ctx.db call before ask leaves pi un-aborted, so the next message finishes the run first"; `agents/test/stop.test.ts` "finishes the left run before answering the next message" | `real-model.ts` "the service killed while the tool's call is in flight, started again: the turn is answered"; `turns.ts` "Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once"; `turns.ts` "the service killed during a model request and started again: the request is made again once, the turn answered, its message stored once"; `turns.ts` "a turn left by an invocation killed mid-call, then a new message: pi finishes the left run under the same idempotency key (one callee invocation), then answers the new message"; `turns.ts` "the service killed during the second of two asks (explicit ids), in its tool's call: the retry gets the first's stored answer without a model request, the second completes once"; `turns.ts` "a turn left by an invocation killed mid-call, then a new turn whose service is killed in its own tool's call: the left run finishes under the same key, the retry keeps the new turn's run, the turn answered, the callee invoked once per turn" |  |  |
+| T-13 | `agents/test/pi.test.ts` "retries after a kill in the model request and answers once" | `turns.ts` "without the keep-alive (NO_KEEPALIVE), the same request is cut off and made again"; `turns.ts` "Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once"; `turns.ts` "the service killed during a model request and started again: the request is made again once, the turn answered, its message stored once" |  |  |
+| T-14 | `agents/test/pi.test.ts` "retries after a kill in a replay-safe tool call under the same call id without re-asking the model"; `agents/test/pi.test.ts` "answers an unsafe tool call cut off by a kill as interrupted without running it again"; `agents/test/pi.test.ts` "a run left by a killed invocation finishes when the next message arrives, reusing …:…" | `real-model.ts` "the service killed while the tool's call is in flight, started again: the turn is answered"; `turns.ts` "the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)"; `turns.ts` "the service killed during a tool's own work and started again: the work runs again, the turn answered"; `turns.ts` "a turn left by an invocation killed mid-call, then a new message: pi finishes the left run under the same idempotency key (one callee invocation), then answers the new message"; `turns.ts` "the service killed during the second of two asks (explicit ids), in its tool's call: the retry gets the first's stored answer without a model request, the second completes once"; `turns.ts` "a turn left by an invocation killed mid-call, then a new turn whose service is killed in its own tool's call: the left run finishes under the same key, the retry keeps the new turn's run, the turn answered, the callee invoked once per turn" |  |  |
+| T-15 | `agents/test/pi.test.ts` "an unanswered turn rejects with a TerminalError naming pi reason only, not provider detail" | `turns.ts` "a model request that fails: the turn ends with a terminal error that names pi's reason only, not retried; the provider's message is on the model request's span" |  |  |
+| T-21 | `agents/test/langgraph.test.ts` "answers a new message, stores the thread, and counts the teller turn commits"; `agents/test/langgraph.test.ts` "retries after a kill in the model request and answers once"; `agents/test/langgraph.test.ts` "retries after a kill in a tool call: reruns under the same call id without re-asking the model"; `agents/test/langgraph.test.ts` "retries after the run ended: returns the stored answer without a model request"; `agents/test/langgraph.test.ts` "asking the same request id twice in one attempt or across invocations returns the first answer without a second turn"; `agents/test/langgraph.test.ts` "two different request ids in one invocation both run and survive a crash in the second" | `real-model.ts` "a turn that uses the tool is answered; the callee ran once"; `turns.ts` "Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once"; `turns.ts` "the service killed during a model request and started again: the request is made again once, the turn answered, its message stored once"; `turns.ts` "a second ask under the invocation id in the same invocation: the first's answer, the model asked once, the second message not stored"; `turns.ts` "two asks under different request ids in one invocation: both answered, one model request each, the history in order"; `turns.ts` "the service killed during the second of two asks (explicit ids), in its tool's call: the retry gets the first's stored answer without a model request, the second completes once"; `turns.ts` "a turn left by an invocation killed mid-call, then a new turn whose service is killed in its own tool's call: the left call answered as cut off, the retry resumes the new turn's run, the turn answered, the callee invoked once for it" |  |  |
 | T-22 | `agents/test/langgraph.test.ts` "retries after a kill in the model request and answers once"; `agents/test/langgraph.test.ts` "retries after a kill in a tool call: reruns under the same call id without re-asking the model" | `turns.ts` "Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once"; `turns.ts` "the service killed during a model request and started again: the request is made again once, the turn answered, its message stored once" |  |  |
 | T-23 | `agents/test/langgraph.test.ts` "retries after a kill in a tool call: reruns under the same call id without re-asking the model"; `agents/test/suspendable.test.ts` "cut off mid-call and retried: the tool runs again with the same call id, reaches the same invocation, and answers" | `real-model.ts` "the service killed while the tool's call is in flight, started again: the turn is answered"; `turns.ts` "the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)"; `turns.ts` "the service killed during a tool's own work and started again: the work runs again, the turn answered"; `turns.ts` "the service killed during the second of two asks (explicit ids), in its tool's call: the retry gets the first's stored answer without a model request, the second completes once"; `turns.ts` "a turn left by an invocation killed mid-call, then a new turn whose service is killed in its own tool's call: the left call answered as cut off, the retry resumes the new turn's run, the turn answered, the callee invoked once for it" |  |  |
 | T-24 | `agents/test/langgraph.test.ts` "turns GraphRecursionError, InvalidUpdateError, EmptyInputError, and ContextOverflowError into TerminalError"; `agents/test/langgraph.test.ts` "turns non-retryable 4xx (%s) into a TerminalError with the status and no provider text"; `agents/test/langgraph.test.ts` "leaves %s retryable (not a TerminalError)"; `agents/test/langgraph.test.ts` "passes an existing TerminalError through unchanged"; `agents/test/langgraph.test.ts` "leaves a tool error carrying 404 retryable and reruns the tool on retry"; `agents/test/langgraph.test.ts` "leaves a node error carrying 401 retryable and reruns the node on retry" | `turns.ts` "a model request that fails: the invocation is retried by Restate (then cancelled, to end clean); the model request's span ends with the provider's message"; `turns.ts` "a model request the provider refuses (a 400): the turn ends with a TerminalError that says so and gives the status, nothing of the provider's message, which is where the node's and the model request's spans end; after one attempt and one request; the next message is one request holding both" |  |  |
 | T-25 | `agents/test/langgraph.test.ts` "answers a new message, stores the thread, and counts the teller turn commits"; `agents/test/langgraph.test.ts` "messages() in a handler on a thread never written creates nothing and returns []"; `agents/test/storage/langgraph.test.ts` "creates nothing and reads as empty on a thread never written" | `turns.ts` "a history read while a turn runs answers at once (a view), without the running turn's answer" |  |  |
 | T-26 | `agents/test/langgraph.test.ts` "a second message after a turn cut off in a tool call answers the open call first so the provider request is valid" | `real-model.ts` "cancelled while the tool's call is in flight: ends cancelled, the callee cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "a turn left by an invocation killed mid-call, then a new message: the open tool call answered ahead of it, the new message answered in one request"; `turns.ts` "a turn left by an invocation killed mid-call, then a new turn whose service is killed in its own tool's call: the left call answered as cut off, the retry resumes the new turn's run, the turn answered, the callee invoked once for it"; `turns.ts` "a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request" |  |  |
-| T-39 | `agents/test/model-spans.test.ts` "a request inside a span of the caller that returns its promise: the request’s span ends before the caller’s"; `agents/test/model-spans.test.ts` "a stream inside a span of the caller that returns its result: the request’s span ends before the caller’s"; `agents/test/model-spans.test.ts` "a request that rejects, its promise neither awaited nor caught: the rejection is unhandled, as without the span"; `agents/test/model-spans.test.ts` "a request that rejects: its span ends with the error, bounded to 1000 characters"; `agents/test/model-spans.test.ts` "a stream whose result rejects: its span ends with the error, bounded to 1000 characters"; `agents/test/model-spans.test.ts` "%s that throws as it is called: the caller gets the throw as without the span, and a span ends with the error"; `agents/test/model-spans.test.ts` "a stream its consumer stops reading, whose result never settles: its span ends when the consumer stops"; `agents/test/model-spans.test.ts` "%s that throws as it is called, inside a span of the caller that lets the throw through: the request’s span ends before the caller’s"; `agents/test/model-spans.test.ts` "a stream made with a signal already aborted, whose provider has already ended it: its span ends with %s"; `agents/test/model-spans.test.ts` "a stream whose result has settled, its consumer stopping at once: its span ends with the response, not as abandoned"; `agents/test/model-spans.test.ts` "a stream whose result settles, the caller’s signal aborting in the same turn: its span ends with the response, not as aborted"; `agents/test/pi.test.ts` "makes each model request a span `model <provider>/<model id>` and each tool call a span `tool <name>`, in the order pi makes them; the turn is the same"; `agents/test/pi.test.ts` "nests the spans a tool opens under its call's span, and a turn's spans under the span the closure runs in"; `agents/test/pi.test.ts` "two tool calls of one reply, at work at once: a span each, and what each opens is under its own"; `agents/test/pi.test.ts` "a tool that throws: its span ends with the tool's error, and the model gets the error result as without spans"; `agents/test/pi.test.ts` "a model request that fails: its span ends with the provider's error, bounded to 1000 characters" | `test/pi-spans.test.ts` "a turn of two tool rounds: a span per model request and per tool call, in order, the tool's call to another object and its statement's commit nested under its tool span, pi's commits under none"; `test/pi-spans.test.ts` "two tool calls of one reply: a span each, both under no span, each with what its tool does under it, the model request before and after"; `test/pi-spans.test.ts` "a tool that throws: its span ends with the tool's error; a model request that fails: its span ends with the provider's error"; `test/pi-spans.test.ts` "a turn that suspends in a tool: the tool span is left open, with no end in the record; the next attempt opens it again, then the model request" |  |  |
+| T-39 | `agents/test/pi.test.ts` "records model and tool spans in order, records errors and aborted, and produces the same turn with and without spans" | `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span ends as aborted; the next message is one request holding both"; `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span ends as aborted"; `turns.ts` "a model request that fails: the turn ends with a terminal error that names pi's reason only, not retried; the provider's message is on the model request's span"; `test/pi-spans.test.ts` "a turn of two tool rounds: a span per model request and per tool call, in order, side by side; tool actions and pi commits under no span"; `test/pi-spans.test.ts` "two tool calls of one reply: a span each, side by side, the model request before and after"; `test/pi-spans.test.ts` "a tool that throws: its span ends failed; a model request that fails: its span ends with the provider's error"; `test/pi-spans.test.ts` "a turn that suspends in a tool: the tool span is left open, with no end in the record; the next attempt opens it again, then the model request" |  |  |
 | T-40 | `agents/test/langgraph.test.ts` "cancellation during a model request ends cancelled and ends open spans as aborted"; `agents/test/langgraph.test.ts` "cancellation during a tool call ends cancelled and ends the tool and node spans as aborted"; `agents/test/langgraph.test.ts` "cancellation during a tool own work ends cancelled and ends the tool and node spans as aborted"; `agents/test/langgraph.test.ts` "records node, model and tool spans in order, nested under an outer span"; `agents/test/langgraph.test.ts` "ends a failed step span with the error message bounded to 1000 characters"; `agents/test/langgraph.test.ts` "runs the same turn with and without spans(ctx): same requests, calls, scopes, commits, and answer" | `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both"; `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span and its node's end as aborted"; `turns.ts` "a model request that fails: the invocation is retried by Restate (then cancelled, to end clean); the model request's span ends with the provider's message"; `turns.ts` "a model request the provider refuses (a 400): the turn ends with a TerminalError that says so and gives the status, nothing of the provider's message, which is where the node's and the model request's spans end; after one attempt and one request; the next message is one request holding both"; `test/langgraph-spans.test.ts` "a turn of two tool rounds: a span per node's run, model request and tool call, in order, side by side; the tool's call to another object and its statement's commit under no span"; `test/langgraph-spans.test.ts` "two tool calls of one reply: a span each, inside the node `tools`, the model request before and after"; `test/langgraph-spans.test.ts` "a tool that throws: its span ends with the tool's error; a model request that fails: its span and its node's end with the error, and Restate retries the attempt"; `test/langgraph-spans.test.ts` "a turn that suspends in a tool: its spans are left open, with no end in the record; the next attempt opens them again, then the model request" |  |  |
-| C-1 | `agents/test/pi-rules.test.ts` "during a model request: the request is aborted and not retried, the turn ends with the CancelledError, and the next message holds the cancelled one"; `agents/test/stop.test.ts` "holds the cancelled message with no reply, read through messages()" | `real-model.ts` "cancelled while the model writes a long answer: ends cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both" |  |  |
+| C-1 | `agents/test/pi.test.ts` "a rejection from pi abort during cancellation still closes the Harness and ends with CancelledError"; `agents/test/pi.test.ts` "%s during %s leaves no unhandled rejection and no pi timer running"; `agents/test/stop.test.ts` "holds the cancelled message with no reply, read through messages()" | `real-model.ts` "cancelled while the model writes a long answer: ends cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span ends as aborted; the next message is one request holding both" |  |  |
 | C-2 | `agents/test/langgraph.test.ts` "cancellation during a model request ends cancelled and ends open spans as aborted" | `real-model.ts` "cancelled while the model writes a long answer: ends cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both" |  |  |
-| C-4 | `agents/test/pi-rules.test.ts` "during a tool's own work: the tool gets the aborted signal, pi waits for it, and the turn ends with the CancelledError without another request"; `agents/test/tools.test.ts` "pi: the tool runs to its end, and the turn then ends with the CancelledError" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once" |  |  |
+| C-4 | `agents/test/pi.test.ts` "%s during %s leaves no unhandled rejection and no pi timer running"; `agents/test/tools.test.ts` "pi: the tool runs to its end, and the turn then ends with the CancelledError" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span ends as aborted" |  |  |
 | C-5 | `agents/test/langgraph.test.ts` "cancellation during a tool own work ends cancelled and ends the tool and node spans as aborted"; `agents/test/tools.test.ts` "LangGraph: the run ends with the CancelledError at once, and the tool’s function runs on to its end" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span and its node's end as aborted" |  |  |
-| C-6 | `agents/test/langgraph.test.ts` "cancellation during a tool call ends cancelled and ends the tool and node spans as aborted"; `agents/test/pi-rules.test.ts` "during a tool's call to another object: the call's await fails with the CancelledError, and the turn ends with it, without another request answered" | `real-model.ts` "cancelled while the tool's call is in flight: ends cancelled, the callee cancelled; a follow-up is answered"; `turns.ts` "cancelled during a tool's call: ends cancelled at once, the callee cancelled, no request answered after; the next message is one request" |  |  |
-| C-7 | `agents/test/pi-rules.test.ts` "a run left by an invocation cancelled while suspended, then a new message, under %s: the left run is not resumed"; `agents/test/pi-rules.test.ts` "while suspended on a tool’s call: the retry starts cancelled, fails at pi’s storage open, writes nothing, and the next message aborts the left run" | `turns.ts` "cancelled while suspended on a tool's call: ends cancelled; the callee runs on to its end (a known limit)"; `turns.ts` "a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request" |  |  |
-| C-8 | `agents/test/pi-rules.test.ts` "between two attempts: the retry starts cancelled, fails at pi’s storage open without a model request, and the next message holds the cancelled one" | `turns.ts` "cancelled while it waits 8 s for a retry: Restate acts on the cancellation once the retry is due, and that attempt starts with it owed: its first database call ends it cancelled, the model never asked" |  |  |
-| C-9 | `agents/test/pi-rules.test.ts` "after the run ended, no scope open: ask reads the answer through pi’s storage, which takes the owed cancellation" | `turns.ts` "cancelled once ask returned, no scope open: the cancellation is owed, the closure's next ctx.db call takes it, and the closure returns: the invocation answers" |  |  |
-| C-10 | `agents/test/langgraph.test.ts` "a second message after a turn cut off in a tool call answers the open call first so the provider request is valid"; `agents/test/pi-rules.test.ts` "a run left by an invocation cancelled while suspended, then a new message, under %s: the left run is not resumed"; `agents/test/pi-rules.test.ts` "during a model request: the request is aborted and not retried, the turn ends with the CancelledError, and the next message holds the cancelled one"; `agents/test/pi-rules.test.ts` "while suspended on a tool’s call: the retry starts cancelled, fails at pi’s storage open, writes nothing, and the next message aborts the left run"; `agents/test/pi-rules.test.ts` "between two attempts: the retry starts cancelled, fails at pi’s storage open without a model request, and the next message holds the cancelled one"; `agents/test/stop.test.ts` "aborts that run before the next message: the next message is one request" | `real-model.ts` "cancelled while the model writes a long answer: ends cancelled; a follow-up is answered"; `real-model.ts` "cancelled while the tool's call is in flight: ends cancelled, the callee cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both"; `turns.ts` "a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request" |  |  |
-| C-11 | `agents/test/pi-rules.test.ts` "while pi stores a step, no scope open: its next commit fails with the CancelledError, pi fails the run at once, and the turn ends with the CancelledError" |  |  | the window with no scope open mid-turn lasts while the framework stores a step, milliseconds a real server cannot be made to hold on purpose, and neither pi nor LangGraph offers a hook to wait in between two steps; the unit tests hold it open with a held acknowledgement. |
-| U-1 | `agents/test/pi-rules.test.ts` "a model request's scope is not paused by a ctx.suspendable: it keeps the attempt alive"; `agents/test/suspendable.test.ts` "keeps nothing alive while the call is pending, and answers with the call’s result: the model is asked twice" | `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, woken by its result, one call, the model not asked again" |  |  |
-| U-2 | `agents/test/langgraph.test.ts` "pauses the run scope during ctx.suspendable in ask, wrapped invoke, and wrapped stream"; `agents/test/suspendable.test.ts` "keeps nothing alive while the call is pending, and answers with the call’s result: the model is asked twice"; `agents/test/suspendable.test.ts` "keeps its own work alive before the call and after it"; `agents/test/suspendable.test.ts` "cut off mid-call and retried: the tool runs again with the same call id, reaches the same invocation, and answers"; `agents/test/suspendable.test.ts` "the attempt is kept alive by the other tool" | `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, woken by its result, one call, the model not asked again" |  |  |
-| U-3 | `agents/test/pi-rules.test.ts` "a tool resumed after its ctx.suspendable runs again from its start, under the same call id, and the model is not asked again for its call"; `agents/test/pi.test.ts` "sets no restart limit: a tool call cut off 5 times, pi's own limit, runs again"; `agents/test/suspendable.test.ts` "cut off mid-call and retried: the tool runs again with the same call id, reaches the same invocation, and answers" | `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, woken by its result, one call, the model not asked again"; `turns.ts` "the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)"; `test/approval.test.ts` "the example's tool awaits the workflow's shared handler: the turn suspends, a person decides, and the resumed turn gets the decision"; `test/approval.test.ts` "the same tool awaiting the workflow's run: the resumed turn's keyed call of run is refused, and the model gets the refusal as the tool's result" |  |  |
+| C-6 | `agents/test/langgraph.test.ts` "cancellation during a tool call ends cancelled and ends the tool and node spans as aborted" | `real-model.ts` "cancelled while the tool's call is in flight: ends cancelled, the callee cancelled; a follow-up is answered"; `turns.ts` "cancelled during a tool's call: ends cancelled at once, the callee cancelled, no request answered after; the next message is one request" |  |  |
+| C-7 | `agents/test/pi.test.ts` "cancellation owed when ask starts stores pi abort so the next message does not resume the run"; `agents/test/pi.test.ts` "an owed cancellation taken by a ctx.db call before ask leaves pi un-aborted, so the next message finishes the run first" | `turns.ts` "cancelled while suspended on a tool's call: ends cancelled; the callee runs on to its end (a known limit)"; `turns.ts` "a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request" |  |  |
+| C-8 | `agents/test/pi.test.ts` "cancellation owed when ask starts stores pi abort so the next message does not resume the run"; `agents/test/pi.test.ts` "an owed cancellation taken by a ctx.db call before ask leaves pi un-aborted, so the next message finishes the run first" | `turns.ts` "cancelled while it waits 8 s for a retry: Restate acts on the cancellation once the retry is due, and that attempt starts with it owed: its first database call ends it cancelled, the model never asked" |  |  |
+| C-9 | `agents/test/pi.test.ts` "cancellation after ask returned is owed to the handler next ctx.db call" | `turns.ts` "cancelled once ask returned, no scope open: the cancellation is owed, the closure's next ctx.db call takes it, and the closure returns: the invocation answers" |  |  |
+| C-10 | `agents/test/langgraph.test.ts` "a second message after a turn cut off in a tool call answers the open call first so the provider request is valid"; `agents/test/pi.test.ts` "cancellation owed when ask starts stores pi abort so the next message does not resume the run" | `real-model.ts` "cancelled while the model writes a long answer: ends cancelled; a follow-up is answered"; `real-model.ts` "cancelled while the tool's call is in flight: ends cancelled, the callee cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span ends as aborted; the next message is one request holding both"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both"; `turns.ts` "a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request" |  |  |
+| U-1 | `agents/test/pi.test.ts` "ctx.suspendable pauses the turn scope (flaky model retry = %s)"; `agents/test/pi.test.ts` "a concurrent tool is not kept alive while a sibling waits in ctx.suspendable, unless it wraps its work in ctx.working"; `agents/test/suspendable.test.ts` "keeps nothing alive while the call is pending, and answers with the call’s result: the model is asked twice" | `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, woken by its result, one call, the model not asked again" |  |  |
+| U-2 | `agents/test/langgraph.test.ts` "pauses the run scope during ctx.suspendable in ask, wrapped invoke, and wrapped stream"; `agents/test/pi.test.ts` "ctx.suspendable pauses the turn scope (flaky model retry = %s)"; `agents/test/suspendable.test.ts` "keeps nothing alive while the call is pending, and answers with the call’s result: the model is asked twice"; `agents/test/suspendable.test.ts` "keeps its own work alive before the call and after it"; `agents/test/suspendable.test.ts` "cut off mid-call and retried: the tool runs again with the same call id, reaches the same invocation, and answers" | `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, woken by its result, one call, the model not asked again" |  |  |
+| U-3 | `agents/test/pi.test.ts` "retries after a kill in a replay-safe tool call under the same call id without re-asking the model"; `agents/test/suspendable.test.ts` "cut off mid-call and retried: the tool runs again with the same call id, reaches the same invocation, and answers" | `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, woken by its result, one call, the model not asked again"; `turns.ts` "the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)"; `test/approval.test.ts` "the example's tool awaits the workflow's shared handler: the turn suspends, a person decides, and the resumed turn gets the decision"; `test/approval.test.ts` "the same tool awaiting the workflow's run: the resumed turn's keyed call of run is refused, and the model gets the refusal as the tool's result" |  |  |
 | U-4 | `agents/test/langgraph.test.ts` "pauses the run scope during ctx.suspendable in ask, wrapped invoke, and wrapped stream"; `agents/test/langgraph.test.ts` "a concurrent tool is not kept alive while a sibling waits in ctx.suspendable, unless it wraps its own work in ctx.working"; `agents/test/suspendable.test.ts` "keeps nothing alive while the call is pending, and answers with the call’s result: the model is asked twice" | `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, woken by its result, one call, the model not asked again" |  |  |
 | U-5 | `agents/test/langgraph.test.ts` "retries after a kill in a tool call: reruns under the same call id without re-asking the model"; `agents/test/suspendable.test.ts` "cut off mid-call and retried: the tool runs again with the same call id, reaches the same invocation, and answers" | `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, woken by its result, one call, the model not asked again" |  |  |
-| U-7 | `agents/test/pi.test.ts` "finishes a turn its attempt died in, without asking the model again, and continues it"; `agents/test/pi.test.ts` "keeps harness()'s model requests and tool calls alive, with models and settings given %s"; `agents/test/pi.test.ts` "answers a tool turn, its tool installed in the closure, kept alive"; `agents/test/pi.test.ts` "answers a tool turn, its tool given by the `tools` option, kept alive"; `agents/test/suspendable.test.ts` "keeps its own work alive before the call and after it"; `agents/test/tools.test.ts` "share the run scope while they work, and a cancellation stops both" | `turns.ts` "a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.request.id), asked once"; `turns.ts` "a tool's own work longer than the inactivity timeout runs once, in one attempt"; `turns.ts` "a tool's call outlasting the inactivity timeout, not in ctx.suspendable: running meanwhile, one call, one attempt" |  |  |
-| U-8 | `agents/test/pi-rules.test.ts` "a tool that parks closes its scope as it returns: while the run waits on the park nothing keeps the attempt alive, and no ctx call is made"; `agents/test/pi-rules.test.ts` "an attempt that ends as its tool returns the park, before pi commits it, leaves the task running: the next attempt runs the tool again"; `agents/test/pi-rules.test.ts` "a run that waits on a park is reopened by the next attempt, and goes on there once woken" |  |  | what is pi's (the park closes the scope, the commit after it, the reopen) is in the process and unit-tested; what is Restate's (the shutdown after the inactivity timeout, the next attempt at once) is S-11's and A-14's, checked by `explicit-recovery.ts` check 6. |
+| U-7 | `agents/test/pi.test.ts` "a concurrent tool is not kept alive while a sibling waits in ctx.suspendable, unless it wraps its work in ctx.working"; `agents/test/suspendable.test.ts` "keeps its own work alive before the call and after it"; `agents/test/tools.test.ts` "share the run scope while they work, and a cancellation stops both" | `turns.ts` "a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.request.id), asked once"; `turns.ts` "a tool's own work longer than the inactivity timeout runs once, in one attempt"; `turns.ts` "a tool's call outlasting the inactivity timeout, not in ctx.suspendable: running meanwhile, one call, one attempt" |  |  |
 | A-1 | `sessions/test/semantics.test.ts` "a handler is registered as an exclusive handler of a virtual object, a view as a shared one, both on the explicit recovery protocol" | `crash.ts` ": available …, sold …"; `turns.ts` "a second message sent while a turn runs is answered after it; the history holds both turns in order" |  |  |
 | A-2 |  | `turns.ts` "Restate killed during a model request and started again: the retry asks once more, and answers; its message stored once" | what Restate does with an attempt's messages; no unit test has Restate. |  |
 | A-3 |  | `concurrency.ts` "a retried attempt starts over, and reads what the one before committed"; `turns.ts` "a model request that fails: the invocation is retried by Restate (then cancelled, to end clean); the model request's span ends with the provider's message" | what Restate does with an attempt's messages; no unit test has Restate. |  |
 | A-4 | `sessions/test/semantics.test.ts` "is a third of the handler’s inactivity timeout, else its object’s, else of a minute" | `explicit-recovery.ts` "work in working past the inactivity timeout answers in one attempt: the heartbeat kept it alive"; `explicit-recovery.ts` "work in working beside an outstanding call answers in one attempt"; `explicit-recovery.ts` "work outside working past the inactivity timeout is cut off, and the next attempt starts at once"; `explicit-recovery.ts` "a wait on a call outside working suspends, and the next attempt starts when the call answers"; `turns.ts` "a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.request.id), asked once"; `turns.ts` "without the keep-alive (NO_KEEPALIVE), the same request is cut off and made again"; `test/protocol.test.ts` "a restarted attempt runs the handler again from what is stored" |  |  |
 | A-5 |  | `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, woken by its result, one call, the model not asked again" | what Restate does with an attempt's messages; no unit test has Restate. |  |
 | A-6 |  | `concurrency.ts` "a suspension resumes on the first of two pending operations"; `concurrency.ts` "no invocation of a session object is left suspended or unfinished: every one Restate suspended was woken again"; `explicit-recovery.ts` "a wait on a call outside working suspends, and the next attempt starts when the call answers"; `turns.ts` "a tool's call in ctx.suspendable: suspended meanwhile, woken by its result, one call, the model not asked again"; `turns.ts` "cancelled while suspended on a tool's call: ends cancelled; the callee runs on to its end (a known limit)"; `turns.ts` "no invocation of a session object is left suspended or unfinished: every one Restate suspended was woken again"; `test/protocol.test.ts` "a call that outlives its attempt is answered to the next one, by its idempotency key"; `test/protocol.test.ts` "a signal read suspends the invocation, the signal wakes it, and a signal sent by another invocation does too"; `test/protocol.test.ts` "a suspended invocation wakes on its cancellation, and the next attempt knows it from the start"; `test/semantics.test.ts` "an invocation suspended by an attempt that knew of the cancellation stays suspended until a result its attempt waited for arrives; the call made after the cancellation is neither failed nor cancelled" | what Restate does with an attempt's messages; no unit test has Restate. |  |
-| A-7 |  | `concurrency.ts` "a cancellation reaches every pending operation"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both"; `test/protocol.test.ts` "a cancellation cancels the call under way and fails its await"; `test/protocol.test.ts` "a suspended invocation wakes on its cancellation, and the next attempt knows it from the start" | what Restate does with an attempt's messages; no unit test has Restate. |  |
+| A-7 |  | `concurrency.ts` "a cancellation reaches every pending operation"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span ends as aborted; the next message is one request holding both"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both"; `test/protocol.test.ts` "a cancellation cancels the call under way and fails its await"; `test/protocol.test.ts` "a suspended invocation wakes on its cancellation, and the next attempt knows it from the start" | what Restate does with an attempt's messages; no unit test has Restate. |  |
 | A-8 |  | `turns.ts` "cancelled during a tool's call: ends cancelled at once, the callee cancelled, no request answered after; the next message is one request"; `test/protocol.test.ts` "a cancellation cancels the call under way and fails its await" | what Restate does with an attempt's messages; no unit test has Restate. |  |
 | A-9 |  | `crash.ts` "the ledger has each transfer once"; `crash.ts` "each transfer on both keys or neither"; `crash.ts` "reserve invocations"; `crash.ts` "transfer invocations"; `turns.ts` "the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)"; `turns.ts` "two calls through one client with one idempotency key, the second's input another: one invocation of the callee, and the second gets the first's answer"; `test/approval.test.ts` "the same tool awaiting the workflow's run: the resumed turn's keyed call of run is refused, and the model gets the refusal as the tool's result"; `test/protocol.test.ts` "a call that outlives its attempt is answered to the next one, by its idempotency key" | what Restate does with an attempt's messages; no unit test has Restate. |  |
 | A-10 |  | `crash.ts` "the bank neither made nor lost money"; `crash.ts` "each transfer on both keys or neither"; `explicit-recovery.ts` "a handler runs on the VM and its commit’s atomic group is applied"; `test/protocol.test.ts` "runs a handler, commits its database and its send as one atomic group, and answers" | what Restate does with an attempt's messages; no unit test has Restate. |  |
@@ -1757,32 +1466,26 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 | A-12 | `sessions/test/semantics.test.ts` "the object preloads the database head alone, and reads every other key lazily" | `concurrency.ts` "a view reads the database as of its start: a commit made before its first read is not in it" |  |  |
 | A-13 |  | `turns.ts` "cancelled while it waits 8 s for a retry: Restate acts on the cancellation once the retry is due, and that attempt starts with it owed: its first database call ends it cancelled, the model never asked" | when Restate starts the next attempt after a cancellation is Restate's, and no unit test has Restate; the repository's side, a retry that starts with the cancellation owed, is S-21's. |  |
 | A-14 |  | `explicit-recovery.ts` "work outside working past the inactivity timeout is cut off, and the next attempt starts at once"; `test/protocol.test.ts` "a restarted attempt runs the handler again from what is stored" | what Restate does with an attempt's messages; no unit test has Restate. |  |
-| A-15 | `agents/test/pi-rules.test.ts` "a retry after the run ended answers from storage, without a model request"; `agents/test/pi-rules.test.ts` "a submission under a request id the conversation holds returns the stored one, and writes nothing"; `agents/test/pi-rules.test.ts` "the same explicit id from another invocation gets the stored submission's answer, without a model request"; `agents/test/pi.test.ts` "answers a retried attempt of the same request without submitting the message again" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
-| A-16 | `agents/test/pi-rules.test.ts` "runs a tool not declared replay-safe, cut off, no more: the model gets an "interrupted" error result"; `agents/test/pi-rules.test.ts` "runs a cut-off call declared replay-safe no more once the current tool is not"; `agents/test/pi-rules.test.ts` "a tool resumed after its ctx.suspendable runs again from its start, under the same call id, and the model is not asked again for its call"; `agents/test/pi.test.ts` "finishes a turn its attempt died in, without asking the model again, and continues it"; `agents/test/pi.test.ts` "runs again a tool call of the `tools` option a crash cut off, under the same call id"; `agents/test/suspendable.test.ts` "cut off mid-call and retried: the tool runs again with the same call id, reaches the same invocation, and answers" | `turns.ts` "the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)" |  |  |
-| A-17 | `agents/test/pi-rules.test.ts` "a cut-off call runs again only once pi’s scheduler is resumed: a tool installed after harness(), before ask, is found"; `agents/test/pi-rules.test.ts` "a cut-off call that runs again while the registry lacks its tool is not run: it ends as interrupted"; `agents/test/pi-rules.test.ts` "pi’s default restart limit is 5: with it, a tool call cut off 5 times does not run again"; `agents/test/pi.test.ts` "sets no restart limit: a tool call cut off 5 times, pi's own limit, runs again"; `agents/test/pi.test.ts` "takes the author's restart limit: a tool call cut off once does not run again under a limit of 1"; `agents/test/pi.test.ts` "aborts a run another invocation left before the work, and a read leaves it" | `turns.ts` "a turn left by an invocation killed mid-call, then a new message: the left run is aborted, the new message answered in one request" |  |  |
-| A-18 | `agents/test/pi-rules.test.ts` "retries a retryable model error in the attempt, and once the policy gives up, ends with a TerminalError"; `agents/test/pi-rules.test.ts` "pi’s default retry policy: 3 retries from a base delay of 2 s"; `agents/test/pi-rules.test.ts` "cut off four times, ends the turn with a TerminalError, and the attempt after asks nothing"; `agents/test/pi-rules.test.ts` "cut off three times, is requested again, and the fourth request answers"; `agents/test/pi-rules.test.ts` "shares the count with model errors: an error and three cut-offs end the turn" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
-| A-19 | `agents/test/pi-rules.test.ts` "stores the input, and has its commit acked, before the run's first model request"; `agents/test/pi-rules.test.ts` "during a model request: the request is aborted and not retried, the turn ends with the CancelledError, and the next message holds the cancelled one"; `agents/test/stop.test.ts` "holds the cancelled message with no reply, read through messages()" | `turns.ts` "the history holds the cancelled message with no answer, then the next turn's" |  |  |
-| A-20 | `agents/test/pi-rules.test.ts` "during a tool's own work: the tool gets the aborted signal, pi waits for it, and the turn ends with the CancelledError without another request"; `agents/test/tools.test.ts` "pi: the tool runs to its end, and the turn then ends with the CancelledError" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once" |  |  |
+| A-15 | `agents/test/pi.test.ts` "retries after the run ended: returns the stored answer without a model request"; `agents/test/pi.test.ts` "asking the same request id twice in one attempt or across invocations returns the first answer" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
+| A-16 | `agents/test/pi.test.ts` "retries after a kill in a replay-safe tool call under the same call id without re-asking the model"; `agents/test/pi.test.ts` "answers an unsafe tool call cut off by a kill as interrupted without running it again"; `agents/test/suspendable.test.ts` "cut off mid-call and retried: the tool runs again with the same call id, reaches the same invocation, and answers" | `turns.ts` "the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)" |  |  |
+| A-17 | `agents/test/pi.test.ts` "sets restartLimit to Infinity by default, and honours a caller restartLimit"; `agents/test/pi.test.ts` "a run left by a killed invocation finishes when the next message arrives, reusing …:…"; `agents/test/stop.test.ts` "finishes the left run before answering the next message" | `turns.ts` "a turn left by an invocation killed mid-call, then a new message: pi finishes the left run under the same idempotency key (one callee invocation), then answers the new message" |  |  |
+| A-18 | `agents/test/pi.test.ts` "retries after a kill in the model request and answers once" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
+| A-19 | `agents/test/stop.test.ts` "holds the cancelled message with no reply, read through messages()" | `turns.ts` "the history holds the cancelled message with no answer, then the next turn's" |  |  |
+| A-20 | `agents/test/tools.test.ts` "pi: the tool runs to its end, and the turn then ends with the CancelledError" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span ends as aborted" |  |  |
 | A-21 | `agents/test/langgraph.test.ts` "answers a new message, stores the thread, and counts the teller turn commits" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
 | A-22 | `agents/test/langgraph.test.ts` "retries after a kill in a tool call: reruns under the same call id without re-asking the model"; `agents/test/suspendable.test.ts` "cut off mid-call and retried: the tool runs again with the same call id, reaches the same invocation, and answers" | `turns.ts` "the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)"; `turns.ts` "a turn left by an invocation killed mid-call, then a new message: the open tool call answered ahead of it, the new message answered in one request" |  |  |
 | A-23 | `agents/test/tools.test.ts` "LangGraph: the run ends with the CancelledError at once, and the tool’s function runs on to its end" | `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both"; `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span and its node's end as aborted" |  |  |
 | A-24 | `agents/test/langgraph.test.ts` "records node, model and tool spans in order, nested under an outer span" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
-| A-25 | `agents/test/pi-rules.test.ts` "after the run ended, no scope open: ask reads the answer through pi’s storage, which takes the owed cancellation" |  |  | pi's read inside `ask` follows the stored answer by a few microtasks, a window a real server cannot be made to hold open; the unit tests hold it. C-9's other clause, an owed cancellation that nothing of the closure takes, is `turns.ts` check 21. |
 | A-26 |  | `real-model.ts` "a follow-up is answered and refers to the first; the history reads both"; `real-model.ts` "cancelled while the tool's call is in flight: ends cancelled, the callee cancelled; a follow-up is answered" | what a model provider accepts; only a real provider shows it (`real-model.ts`). |  |
-| A-32 | `agents/test/pi-rules.test.ts` "a tool installed after harness() opened is offered to the model requests after it"; `agents/test/pi-rules.test.ts` "a cut-off call that runs again while the registry lacks its tool is not run: it ends as interrupted"; `agents/test/pi.test.ts` "installs the `tools` option's tools as the extension `withPi.tools`: a selection by name that %s" | `turns.ts` "the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)" |  |  |
-| A-34 | `agents/test/pi-rules.test.ts` "a tool that parks closes its scope as it returns: while the run waits on the park nothing keeps the attempt alive, and no ctx call is made"; `agents/test/pi-rules.test.ts` "an attempt that ends as its tool returns the park, before pi commits it, leaves the task running: the next attempt runs the tool again"; `agents/test/pi-rules.test.ts` "a run that waits on a park is reopened by the next attempt, and goes on there once woken" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
+| A-32 | `agents/test/pi.test.ts` "retries after a kill in a replay-safe tool call under the same call id without re-asking the model"; `agents/test/pi.test.ts` "a run left by a killed invocation finishes when the next message arrives, reusing …:…" | `turns.ts` "the service killed during a tool's call and started again: the turn answered; the callee invoked once (the same idempotency key)" |  |  |
 | A-35 |  | `explicit-recovery.ts` "work in working past the inactivity timeout answers in one attempt: the heartbeat kept it alive"; `turns.ts` "a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.request.id), asked once" | a deployment's heartbeat setting against Restate's inactivity timeout; the interval this package works out is S-9's, unit-tested. |  |
 | A-36 | `sessions/test/semantics.test.ts` "@restatedev/restate-sdk is pinned and installed at 1.18.2, with the seams endpoint.ts patches and reads" | `explicit-recovery.ts` "a handler runs on the VM and its commit’s atomic group is applied" |  |  |
 | A-37 |  | `turns.ts` "a second message sent while a turn runs is answered after it; the history holds both turns in order" | Restate's per-key queue; the repository's side, registering handlers as exclusive, is S-4's. |  |
-| A-38 | `agents/test/pi-rules.test.ts` "while pi stores a step, no scope open: its next commit fails with the CancelledError, pi fails the run at once, and the turn ends with the CancelledError" |  |  | the window with no scope open mid-turn lasts while the framework stores a step, milliseconds a real server cannot be made to hold on purpose, and neither pi nor LangGraph offers a hook to wait in between two steps; the unit tests hold it open with a held acknowledgement. |
 | A-39 | `agents/test/langgraph.test.ts` "turns GraphRecursionError, InvalidUpdateError, EmptyInputError, and ContextOverflowError into TerminalError" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
-| A-41 | `agents/test/pi-rules.test.ts` "has no method beside those read: a new one may be a request keptModels does not know"; `agents/test/pi-rules.test.ts` "passes %s its options third: the provider gets the stop signal there" | `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted; the next message is one request holding both" |  |  |
 | A-42 |  |  | the durability of what Restate stores; no unit test has Restate. | needs a machine failure (state Restate acked, lost with its machine); the crash suites kill processes, not machines. |
 | A-44 |  |  | how promptly Restate answers the database's reads and commits; no unit test has Restate. | needs a cancellation that arrives while a `ctx.db` call waits on Restate, a window a real-server check cannot hit on purpose; the unit tests play Restate's acks by hand. |
 | A-45 |  | `turns.ts` "two calls through one client with one idempotency key, the second's input another: one invocation of the callee, and the second gets the first's answer" | what Restate does with an attempt's messages; no unit test has Restate. |  |
-| A-46 | `agents/test/pi.test.ts` "keeps the agent a conversation was created with: a factory with another model or instructions on a key that chatted changes nothing"; `agents/test/pi.test.ts` "pi's configure on the root, through harness(), changes a conversation's agent, on %s: the next turn uses the new model, with the factory's instructions" | `turns.ts` "a turn whose factory names another model, on a key that chatted: answered by the conversation's model; after pi's configure on the root, by the new one" |  |  |
-| A-47 | `agents/test/pi.test.ts` "answers a tool that throws, a TerminalError included, with an error result the model sees, and the turn goes on" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
-| A-48 | `agents/test/pi.test.ts` "a background compaction still running when the closure ends is aborted, and run again by the next turn; past `contextWindow - reserveTokens` pi compacts inside the turn"; `agents/test/pi.test.ts` "a background compaction that finishes before the turn ends completes"; `agents/test/pi.test.ts` "pi's Harness.waitForIdle in the closure does not wait for a background compaction: it is aborted all the same"; `agents/test/pi.test.ts` "with `backgroundTokens: 0`, pi compacts inside the turn that passes `contextWindow - reserveTokens`: the summary is answered" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
+| A-46 | `agents/test/pi.test.ts` "keeps the agent a conversation was created with until Harness.root().configure changes it" | `turns.ts` "a turn whose options name another model, on a key that chatted: answered by the conversation's model; after pi's configure on the root, by the new one" |  |  |
 | A-49 | `agents/test/langgraph.test.ts` "a second message after a turn cut off in a tool call answers the open call first so the provider request is valid" |  |  | a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself. |
 | A-50 |  | `test/invocation.test.ts` "storage survives a retry and a suspension, and another invocation of the key does not see it"; `test/invocation.test.ts` "a cleared key reads null and is gone from keys(), which lists what was set, in the attempt and the next" | what Restate does with an attempt's messages; no unit test has Restate. |  |
 | A-51 |  | `test/invocation.test.ts` "a signal sent before the handler reads it and one sent while it waits are read at their indexes"; `test/invocation.test.ts` "a retried attempt reads the same signals at the same indexes"; `test/protocol.test.ts` "a signal read suspends the invocation, the signal wakes it, and a signal sent by another invocation does too" | what Restate does with an attempt's messages; no unit test has Restate. |  |
