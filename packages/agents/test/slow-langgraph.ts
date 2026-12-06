@@ -102,8 +102,8 @@ class SlowModel extends BaseChatModel {
     if (this.#fails) throw new Error(FAILS);
     // A tool call id unique in the thread, as a provider's, and the same when the request is made again: of the
     // request. LangGraph's ToolNode runs no call whose id a tool message of the thread already answers.
-    const asked = JSON.stringify(messages.map((m) => [m.getType(), m.text]));
-    const id = `call_nap_${createHash('sha256').update(asked).digest('hex').slice(0, 12)}`;
+    const request = JSON.stringify(messages.map((m) => [m.getType(), m.text]));
+    const id = `call_nap_${createHash('sha256').update(request).digest('hex').slice(0, 12)}`;
     const message =
       last.getType() === 'human' && callsTool(last.text, this.#toolSeconds)
         ? new AIMessage({
