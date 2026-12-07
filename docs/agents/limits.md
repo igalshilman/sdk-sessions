@@ -165,21 +165,31 @@ T-44, A-53). Booting OpenCode runs its SQLite migrations on the `opencode`
 database, so `messages(ctx, options)` cannot run in a view. Today: read
 OpenCode history from a handler.
 
-**A cut-off tool call gets a new id on resume** (T-41, A-56). After a crash or
+**A cut-off tool call is not re-run directly; the model chooses whether to call
+it again** (T-41, U-9, U-10, A-56). After a crash or a `ctx.suspendable`
 suspension, OpenCode's `SessionRestart` marks the cut-off call as interrupted,
-appends a synthetic restart notice, and asks the model again, which emits a new
-call id. A tool cannot build an idempotency key from OpenCode's call id. Today:
-key calls by `ctx.request.id`, the tool name, and the explicit fields that
-identify the effect, and put callee-side idempotency on any effect that must
-run once regardless of what the model sends ([OpenCode](opencode.md#tools)).
-
-**`ctx.suspendable` costs one extra model request and a restart notice per
-suspension** (U-9, U-10). `ask` runs the turn in one plain `ctx.stoppable`
-scope; pausing it in `ctx.suspendable` lets Restate suspend the invocation,
-which looks like an interrupted attempt to OpenCode on resumption. While the
-scope is paused, concurrent sibling tools' own work is also not kept alive
+appends a synthetic restart notice, and makes one model request after the resume
+(`Tool.durable` and `Tool.idempotent` do not apply to direct calls). Whether the
+model then makes the call again is the model's choice: when it does, it emits a
+new call id, so tools cannot key on OpenCode's call id and must key by
+`ctx.request.id`, the tool name, and the explicit fields that identify the
+effect (with callee-side idempotency where needed); when it does not (observed
+with `gpt-6-sol` after both a kill and a suspension), that one request is the
+final answer and does not know the tool's result, although the callee's effect
+already happened. While a tool pauses `ask`'s `ctx.stoppable` scope in
+`ctx.suspendable`, concurrent sibling tools' own work is also not kept alive
 unless wrapped in `ctx.working`. Today: await `ctx.rpc` directly to hold the
-process without the extra request, or suspend at that cost.
+process rather than in `ctx.suspendable`, unless an answer that may not know the
+tool's result is acceptable ([OpenCode](opencode.md#tools)).
+
+**A refused turn's user message stays in the session unanswered** (T-42, A-55).
+When a model request is refused (such as a 400) and `ask` rejects with
+`TerminalError("unanswered: failed")`, the turn's user message remains in
+`ses_main`. If the caller sends the same message again, the model sees both user
+messages (observed with `gpt-6-sol`: the model called `transfer` twice under the
+same idempotency key — one callee effect — and answered as if it had moved the
+amount twice). Today: account for the prior unanswered message when resending,
+or enforce callee-side idempotency and verify the result.
 
 **Model spans cover the whole step** (T-47). Because `session.step.streamed`
 carries no status and fires before mid-stream failures, each
@@ -206,11 +216,12 @@ earlier `ctx.db` or `ctx.rpc` call in the handler takes the owed cancellation
 before `ask` runs — the turn stays claimed in the `opencode` database. The next
 invocation's `SessionRestart.sweep()` resumes that left turn before answering
 the new message, marking any cut-off tool call interrupted and asking the model
-again inside the new invocation. Because the tool then runs under a new call id
-and the **new** invocation's `ctx.request.id`, a key built from `ctx.request.id`
-(as in the examples) does not match the earlier invocation's callee call and
-invokes the callee a second time. A cancelled OpenCode turn is not resumed when
-`ask` is what takes the cancellation (in flight, or as the first stoppable call
+again inside the new invocation. If the model calls the tool again, it runs
+under a new call id and the **new** invocation's `ctx.request.id`, so a key
+built from `ctx.request.id` (as in the examples) does not match the earlier
+invocation's callee call and invokes the callee a second time. A cancelled
+OpenCode turn is not resumed when `ask` is what takes the cancellation (in
+flight, or as the first stoppable call
 of the cancelled attempt). Today: keep `ask` first in the handler if a turn
 cancelled while suspended must not resume on the next message, and for an effect
 that must happen at most once even if its invocation is killed, key it by a

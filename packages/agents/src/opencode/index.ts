@@ -26,7 +26,10 @@ export interface OpenCodeOptions {
   agent?: string;
   /** OpenCode plugins (models, tools, agents). A function receives the invocation's `ctx`. */
   plugins?: Plugin.Plugin[] | ((ctx: restate.SessionContext) => Plugin.Plugin[]);
-  /** Fetch for OpenCode's HTTP requests, model requests included (default `globalThis.fetch`). */
+  /**
+   * Fetch for OpenCode's HTTP requests (default `globalThis.fetch`). A provider on a WebSocket transport, which
+   * OpenCode's OpenAI provider uses by default, does not go through it.
+   */
   fetch?: typeof globalThis.fetch;
 }
 

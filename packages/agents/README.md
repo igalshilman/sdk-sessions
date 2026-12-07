@@ -41,7 +41,7 @@ against what the database holds. What every integration settles is the same:
   calls another object passes an idempotency key: made of the session's key and
   the tool call's id (`${ctx.key}:${callId}` in pi, `${ctx.key}:${toolCall.id}`
   in LangGraph), or `ctx.request.id`, the tool name and explicit effect fields
-  in OpenCode (which issues a new call id after a restart).
+  in OpenCode (which asks the model again after a restart and issues a new call id if the model calls the tool again).
 - **A cancelled turn stops.** A cancellation (a Stop button: a view that
   calls `ctx.cancel`, see
   [cancelling an invocation](../sessions/README.md#cancelling-an-invocation))
@@ -137,7 +137,7 @@ handlers: {
 - `ask(ctx, options, message, { requestId? }?)`: runs one retry-safe OpenCode turn inside one `ctx.stoppable` scope, booting a fresh embedded OpenCode host over the key's `opencode` database (`ses_main`), sweeping interrupted turns with `SessionRestart` (`maxAttempts: Infinity`), recording model steps and tool calls as `ctx.span`s, and tearing down the host before returning. `requestId` defaults to `ctx.request.id` (stored as `msg_${requestId}`). On a cancellation `ask` interrupts the session (or, when the attempt starts cancelled, marks any claimed turn interrupted and releases its claim without asking the model); at an attempt's end it closes the host without interrupting so the next attempt resumes the turn. Failed turns reject with `TerminalError("unanswered: <outcome>")`, with provider details on the step's span.
 - `messages(ctx, options)`: returns the session's stored `OpenCodeMessage[]` (`SessionMessage.Info[]`) in ascending order (`[]` before the first turn), without running `SessionRestart.sweep()`. Runs in a handler (not a view) because booting OpenCode runs its SQLite migrations.
 - Discovery of host config, instructions, skills and auth files is unconditionally off, and OpenCode's environment prompt block is omitted ([what OpenCode is shown of the machine](../../docs/agents/opencode.md#what-opencode-is-shown-of-the-machine)).
-- OpenCode issues a new call id after a crash or suspension; key tool calls by `ctx.request.id`, tool name, and explicit effect fields, and note that `ctx.suspendable` costs one extra model request and a synthetic restart notice per suspension ([tools](../../docs/agents/opencode.md#tools)).
+- After a crash or suspension, OpenCode marks a cut-off tool call interrupted and makes one model request after the resume; whether the model calls the tool again (under a new call id) or answers without knowing the tool's result is the model's choice. Key tool calls by `ctx.request.id`, tool name, and explicit effect fields, and prefer awaiting `ctx.rpc` directly over `ctx.suspendable` unless an answer that may not know the result is acceptable ([tools](../../docs/agents/opencode.md#tools)).
 
 ## Tables
 
