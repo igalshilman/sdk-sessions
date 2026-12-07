@@ -152,16 +152,16 @@ message finishes or resumes that run first ([pi](limits.md#pi),
 
 ## Where the frameworks differ
 
-|                                     | pi                                                                                  | LangGraph                                                                          | OpenCode                                                                                  |
-| ----------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| History read in                     | a handler                                                                           | a handler or a view                                                                | a handler                                                                                 |
-| A model request cut off             | requested again; counts with model errors, the 4th failure ends the turn unanswered | requested again, no limit                                                          | requested again via `SessionRestart`, no limit (`maxAttempts: Infinity`)                  |
-| A tool call cut off                 | runs again, same call id, if `replay: 'safe'`; otherwise answered "interrupted"     | runs again, same call id                                                           | marked interrupted; model asked again with restart notice (new call id)                   |
-| A model request fails               | `TerminalError` after pi's retries                                                  | `TerminalError` if refused (a 4xx but 408, 409, 425, 429); else retried by Restate | `TerminalError` (`unanswered: failed`) after OpenCode's retries (up to 10 per step)       |
-| Cancelled in a tool that ignores it | the turn ends after the tool                                                        | the turn ends at once                                                              | the turn ends cancelled after OpenCode's ~5 s grace window                                |
-| A turn a killed invocation left     | finished when the next message arrives (rerunning `replay: 'safe'` tools)           | its open tool calls answered with an error message                                 | resumed by `SessionRestart` before the next message is answered                           |
-| `ctx.suspendable` in a tool         | pauses the turn's scope (put concurrent long work in `ctx.working`)                 | pauses the run's scope (put concurrent long work in `ctx.working`)                 | suspends at the cost of one extra model request + restart notice (sibling: `ctx.working`) |
-| A turn's spans in Restate's UI      | a model request, a tool call, side by side                                          | a node, a model request, a tool call, side by side                                 | a model step (overlapping its tools) and each tool call, side by side                     |
+|                                     | pi                                                                                  | LangGraph                                                                          | OpenCode                                                                                                                     |
+| ----------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| History read in                     | a handler                                                                           | a handler or a view                                                                | a handler                                                                                                                    |
+| A model request cut off             | requested again; counts with model errors, the 4th failure ends the turn unanswered | requested again, no limit                                                          | requested again via `SessionRestart`, no limit (`maxAttempts: Infinity`)                                                     |
+| A tool call cut off                 | runs again, same call id, if `replay: 'safe'`; otherwise answered "interrupted"     | runs again, same call id                                                           | marked interrupted; model asked again with restart notice (new call id if re-called; model may answer without retrying)      |
+| A model request fails               | `TerminalError` after pi's retries                                                  | `TerminalError` if refused (a 4xx but 408, 409, 425, 429); else retried by Restate | `TerminalError` (`unanswered: failed`) after OpenCode's retries (up to 10 per step)                                          |
+| Cancelled in a tool that ignores it | the turn ends after the tool                                                        | the turn ends at once                                                              | the turn ends cancelled after OpenCode's ~5 s grace window                                                                   |
+| A turn a killed invocation left     | finished when the next message arrives (rerunning `replay: 'safe'` tools)           | its open tool calls answered with an error message                                 | resumed by `SessionRestart` before the next message is answered                                                              |
+| `ctx.suspendable` in a tool         | pauses the turn's scope (put concurrent long work in `ctx.working`)                 | pauses the run's scope (put concurrent long work in `ctx.working`)                 | pauses scope; resume asks the model again (may answer without re-calling); prefer awaiting directly (sibling: `ctx.working`) |
+| A turn's spans in Restate's UI      | a model request, a tool call, side by side                                          | a node, a model request, a tool call, side by side                                 | a model step (overlapping its tools) and each tool call, side by side                                                        |
 
 ## A turn cut off in a tool call, and resumed
 
@@ -193,9 +193,10 @@ sequenceDiagram
 
 The same in pi and LangGraph: the reply that called the tool is not
 requested again, and `books` runs once ([tools](tools.md)). In OpenCode,
-attempt 2 marks the cut-off tool call interrupted and asks the model again
-before calling `books` with the explicit effect-field key
-([OpenCode](opencode.md#tools)).
+attempt 2 marks the cut-off tool call interrupted and makes one model request
+after the resume; whether the model calls `books` again (reaching the same
+callee invocation through the explicit effect-field key) or answers without
+knowing the tool's result is the model's choice ([OpenCode](opencode.md#tools)).
 
 ## Exactly
 

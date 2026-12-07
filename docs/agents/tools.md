@@ -90,9 +90,9 @@ const transfer = tool(
 ```
 
 OpenCode: after a crash or suspension, OpenCode marks a cut-off tool call as
-interrupted and asks the model again, so a resumed call gets a new id. Key the
-call by `ctx.request.id`, the tool name, and the explicit fields that identify
-the effect (not `JSON.stringify` of raw model input):
+interrupted and asks the model again; if the model calls the tool again, it gets
+a new call id. Key the call by `ctx.request.id`, the tool name, and the explicit
+fields that identify the effect (not `JSON.stringify` of raw model input):
 
 <!-- from: packages/examples/docs/opencode-teller.ts#tool -->
 
@@ -223,11 +223,13 @@ beside a suspending tool is not kept alive in its own work unless it wraps that
 work in `ctx.working`.
 
 In OpenCode, when a suspended call answers, `SessionRestart` marks the cut-off
-tool call as interrupted, adds a synthetic restart notice, and asks the model
-again; the model calls the tool again and gets the callee's result through its
-idempotency key. Each suspension therefore costs one extra model request and a
-restart notice in the history. Await the call directly (as `opencode-teller.ts`
-does) to hold the process instead, or suspend at that cost.
+tool call as interrupted, adds a synthetic restart notice, and makes one model
+request after the resume. Whether the model then calls the tool again is the
+model's choice: when it does, the keyed call gets the callee's result; when it
+does not (observed with `gpt-6-sol`), the turn ends with an answer that does not
+know the tool's result, although the effect already happened. Prefer awaiting
+the call directly (as `opencode-teller.ts` does) to hold the process instead,
+unless an answer that may not know the tool's result is acceptable.
 
 A cancellation of a suspended invocation ends the turn, but the call it was
 suspended on is not cancelled and runs to its end ([limits](limits.md)).
@@ -318,15 +320,15 @@ model, ends the tool's span with the error, and continues the run.
 
 ## Where the frameworks differ
 
-|                           | pi                                                                       | LangGraph                                                         | OpenCode                                                                                           |
-| ------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| The call id               | `callId` of the second argument                                          | `toolCall.id` of the second argument                              | new id on resume; key by invocation, tool name and explicit effect fields                          |
-| The tool's `ctx`          | built per invocation and passed in `options.tools`                       | `sessionContext(config)` from the second argument                 | `plugins: (ctx) => [...]`                                                                          |
-| Kept alive                | the whole turn (`ask`'s `ctx.stoppable`)                                 | the whole run (`ask`'s `ctx.stoppable`)                           | the whole run (`ask`'s `ctx.stoppable`)                                                            |
-| `ctx.suspendable`         | pauses the turn's scope; put concurrent long work in `ctx.working`       | pauses the run's scope; put concurrent long work in `ctx.working` | suspends at the cost of one extra model request + restart notice; sibling work needs `ctx.working` |
-| A call cut off by a crash | runs again, same id (`replay: 'safe'`); otherwise answered "interrupted" | runs again, same id, unless its result was stored                 | marked interrupted; model asked again with restart notice                                          |
-| A tool that throws        | an error result the model sees, a `TerminalError` included               | `ToolNode`'s error message the model sees                         | an error result the model sees                                                                     |
-| Its span                  | `tool <name>`, what the tool does beside it                              | `tool <name>`, what the tool does beside it                       | `tool <name>`, what the tool does beside it                                                        |
+|                           | pi                                                                       | LangGraph                                                         | OpenCode                                                                                                                              |
+| ------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| The call id               | `callId` of the second argument                                          | `toolCall.id` of the second argument                              | new id if the model retries on resume; key by invocation, tool name and explicit effect fields                                        |
+| The tool's `ctx`          | built per invocation and passed in `options.tools`                       | `sessionContext(config)` from the second argument                 | `plugins: (ctx) => [...]`                                                                                                             |
+| Kept alive                | the whole turn (`ask`'s `ctx.stoppable`)                                 | the whole run (`ask`'s `ctx.stoppable`)                           | the whole run (`ask`'s `ctx.stoppable`)                                                                                               |
+| `ctx.suspendable`         | pauses the turn's scope; put concurrent long work in `ctx.working`       | pauses the run's scope; put concurrent long work in `ctx.working` | pauses scope; resume asks the model again (may answer without re-calling); prefer awaiting directly; sibling work needs `ctx.working` |
+| A call cut off by a crash | runs again, same id (`replay: 'safe'`); otherwise answered "interrupted" | runs again, same id, unless its result was stored                 | marked interrupted; model asked again with restart notice (model chooses whether to re-call)                                          |
+| A tool that throws        | an error result the model sees, a `TerminalError` included               | `ToolNode`'s error message the model sees                         | an error result the model sees                                                                                                        |
+| Its span                  | `tool <name>`, what the tool does beside it                              | `tool <name>`, what the tool does beside it                       | `tool <name>`, what the tool does beside it                                                                                           |
 
 ## Exactly
 
