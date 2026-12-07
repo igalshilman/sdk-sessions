@@ -109,7 +109,26 @@ const NAP = 'Takes a nap of about ten seconds. Call it whenever the user asks yo
 // pi, wired as examples/basic/pi.ts.
 const piNapper = napperOf('RealPiNap');
 const piModels = createModels();
-piModels.setProvider(openaiProvider());
+const piOpenAI = openaiProvider();
+const piBaseUrl = process.env.OPENAI_BASE_URL;
+const piApiKey = piOpenAI.auth.apiKey;
+piModels.setProvider(
+  piBaseUrl && piApiKey
+    ? {
+        ...piOpenAI,
+        auth: {
+          ...piOpenAI.auth,
+          apiKey: {
+            ...piApiKey,
+            resolve: async (input) => {
+              const resolved = await piApiKey.resolve(input);
+              return resolved && { ...resolved, auth: { ...resolved.auth, baseUrl: piBaseUrl } };
+            },
+          },
+        },
+      }
+    : piOpenAI,
+);
 const piOptions = (ctx: restate.SessionContext) => ({
   models: piModels,
   agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
@@ -175,7 +194,14 @@ const openCodeNapper = napperOf('RealOpenCodeNap');
 const openCodeOptions: OpenCodeOptions = {
   config: {
     default_agent: 'build',
-    provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
+    provider: {
+      openai: {
+        options: {
+          apiKey: '{env:OPENAI_API_KEY}',
+          ...(process.env.OPENAI_BASE_URL ? { baseURL: '{env:OPENAI_BASE_URL}' } : {}),
+        },
+      },
+    },
   },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
