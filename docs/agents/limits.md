@@ -219,8 +219,9 @@ the new message, marking any cut-off tool call interrupted and asking the model
 again inside the new invocation. If the model calls the tool again, it runs
 under a new call id and the **new** invocation's `ctx.request.id`, so a key
 built from `ctx.request.id` (as in the examples) does not match the earlier
-invocation's callee call and invokes the callee a second time. A cancelled OpenCode turn is not resumed when
-`ask` is what takes the cancellation (in flight, or as the first stoppable call
+invocation's callee call and invokes the callee a second time. A cancelled
+OpenCode turn is not resumed when `ask` is what takes the cancellation (in
+flight, or as the first stoppable call
 of the cancelled attempt). Today: keep `ask` first in the handler if a turn
 cancelled while suspended must not resume on the next message, and for an effect
 that must happen at most once even if its invocation is killed, key it by a
