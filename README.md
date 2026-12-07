@@ -173,8 +173,8 @@ commits of each step. Here the same turn as above, on LangGraph:
 
 ## OpenCode on a session object
 
-`@restatedev/agents/opencode` is on `main` until the next release; install `@restatedev/agents` and `@restatedev/sessions`
-with OpenCode's exact peer versions ([OpenCode](docs/agents/opencode.md#install)):
+Install `@restatedev/agents` with `@restatedev/sessions` and OpenCode's packages, at exactly these versions
+([OpenCode](docs/agents/opencode.md#install)):
 
 ```sh
 npm install @restatedev/agents @restatedev/sessions @opencode/core@2.4.5 @opencode/plugin@2.4.5 @opencode/server@2.4.5 effect@4.1.0 zod

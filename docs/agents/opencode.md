@@ -17,18 +17,15 @@ curl localhost:8080/books/main/moves    # each transfer, recorded once
 
 ## Install
 
-Version `0.13.0` of `@restatedev/agents` on npm includes pi and LangGraph; `@restatedev/agents/opencode` is on `main`
-until the next release. Once released, install `@restatedev/agents` with `@restatedev/sessions` and OpenCode's exact
-peer versions:
+In your project, install `@restatedev/agents` with `@restatedev/sessions` and OpenCode's packages, at exactly these
+versions:
 
 ```sh
 npm install @restatedev/agents @restatedev/sessions @opencode/core@2.4.5 @opencode/plugin@2.4.5 @opencode/server@2.4.5 effect@4.1.0 zod
 ```
 
-Until that release, build or pack `@restatedev/agents` and `@restatedev/sessions` from this repository and install them
-with the same OpenCode packages (`@opencode/core@2.4.5`, `@opencode/plugin@2.4.5`, `@opencode/server@2.4.5`,
-`effect@4.1.0`, `zod`). `@opencode/sdk`, pi's packages and LangGraph's packages are not needed: each framework is an
-optional peer of `@restatedev/agents`.
+`@opencode/sdk`, pi's packages and LangGraph's packages are not needed: each framework is an optional peer of
+`@restatedev/agents`.
 
 Restate runs from its image, and the service is registered as in getting started
 ([run it](../getting-started.md#run-it)).
