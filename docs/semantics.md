@@ -18,7 +18,7 @@ How to read it:
   are not given.
 - **Read:** names code outside this repository that a rule or an assumption
   rests on, as a package at the version installed or pinned, a file in it, and
-  a symbol: `restate-sdk-shared-core@bfa0347` (the git revision
+  a symbol: `restate-sdk-shared-core@b0db3a8` (the git revision
   `packages/sessions/native/Cargo.toml` pins, version 8.7.4), the SDK
   `@restatedev/restate-sdk@1.18.2`,
   and pi, LangGraph and OpenCode at the versions in `packages/agents/package.json`'s `devDependencies`.
@@ -88,7 +88,7 @@ results of calls an earlier attempt made. Not observed by a test: that a
 commit whose group was not applied is not found (no test ends an attempt
 between a group and its result). Source: `packages/sessions/src/session.ts`
 `Attempt.start`; `packages/sessions/src/database.ts` `openOnVm`,
-`Connection.transaction`. Read: `restate-sdk-shared-core@bfa0347`
+`Connection.transaction`. Read: `restate-sdk-shared-core@b0db3a8`
 `src/explicit_recovery/mod.rs` `ExplicitRecoveryVM`.
 
 **S-3.** `ctx.request.id` is the invocation id of the attempt's input,
@@ -142,8 +142,8 @@ fails with "is gone", a storage error, which is retried. Not observed by a
 test: the "is gone" failure itself, and the exact count, which shared-core sets
 at the owner's second checkpoint (no test holds a view open across the owner's
 checkpoints on a server). Source: `packages/sessions/src/object.ts`
-`sqlOptions`. Read: `restate-sdk-shared-core@bfa0347` `src/state/tail.rs`
-`is gone`; `restate-sdk-shared-core@bfa0347` `src/state/store.rs` `due`.
+`sqlOptions`. Read: `restate-sdk-shared-core@b0db3a8` `src/state/tail.rs`
+`is gone`; `restate-sdk-shared-core@b0db3a8` `src/state/store.rs` `due`.
 
 **S-7.** An exclusive attempt opens the object's database as it starts, before
 the function uses it. A view, and a database from `database(ctx.db, name)`,
@@ -194,7 +194,7 @@ Restate decides what follows. With a result of the attempt outstanding (a
 call's answer, awaited or not; a signal it reads) it suspends the invocation
 (A-6); with none it starts the next attempt at once (A-14). Source:
 `packages/sessions/src/driver.ts` `AttemptDriver.tick`. Read:
-`restate-sdk-shared-core@bfa0347` `src/explicit_recovery/vm/transitions/terminal.rs`
+`restate-sdk-shared-core@b0db3a8` `src/explicit_recovery/vm/transitions/terminal.rs`
 `HitShutdown`.
 
 **S-12.** An attempt ends at a shutdown (with `AttemptShutDown`), at a VM
@@ -272,8 +272,8 @@ Restate as the attempt ends (no test holds one there on a server). Source:
 `Attempt.close`, `forBody`; `packages/sessions/src/stop.ts` `Stop.over`;
 `packages/sessions/src/database.ts` `Connection.run`, `Sql.failure`,
 `stateWaitFailure`; `packages/sessions/native/src/node.rs` `Database.commit`.
-Read: `restate-sdk-shared-core@bfa0347` `src/sql/mod.rs` `CLOSED`;
-`restate-sdk-shared-core@bfa0347` `src/explicit_recovery/vm/errors.rs`
+Read: `restate-sdk-shared-core@b0db3a8` `src/sql/mod.rs` `CLOSED`;
+`restate-sdk-shared-core@b0db3a8` `src/explicit_recovery/vm/errors.rs`
 `attempt_shut_down`.
 
 ### The stop signal
@@ -294,8 +294,8 @@ signal, the notification of the reserved handle 1, or, for a cancellation
 that came before this attempt, from the attempt's start (the VM's cancelled
 flag). It handles one cancellation per attempt. Source:
 `packages/sessions/src/driver.ts` `AttemptDriver.tick`,
-`AttemptDriver.cancelled`. Read: `restate-sdk-shared-core@bfa0347` `src/lib.rs`
-`CANCEL_NOTIFICATION_HANDLE`; `restate-sdk-shared-core@bfa0347`
+`AttemptDriver.cancelled`. Read: `restate-sdk-shared-core@b0db3a8` `src/lib.rs`
+`CANCEL_NOTIFICATION_HANDLE`; `restate-sdk-shared-core@b0db3a8`
 `src/explicit_recovery/vm/mod.rs` `is_cancelled`.
 
 **S-17.** With `explicitCancellation: true` (S-4), a cancellation
@@ -373,7 +373,7 @@ cancellation owed (S-21). The call it was suspended on is not cancelled
 (S-23). An invocation suspended by an attempt that had learned of the
 cancellation stays suspended until a result its attempt waited for arrives.
 Source: `packages/sessions/src/driver.ts` `AttemptDriver.tick`. Read:
-`restate-sdk-shared-core@bfa0347` `src/explicit_recovery/vm/transitions/terminal.rs`
+`restate-sdk-shared-core@b0db3a8` `src/explicit_recovery/vm/transitions/terminal.rs`
 `HitShutdown`.
 
 ### Suspension
@@ -493,7 +493,7 @@ is not an invocation id in Restate's format (`order-7`, `inv_garbage`, the
 empty string) throws a `TerminalError` of code 400 at once, as the VM checks
 it, and nothing is sent. Source: `packages/sessions/src/object.ts`
 `contextOf`; `packages/sessions/src/driver.ts` `AttemptDriver.cancel`,
-`AttemptDriver.tell`. Read: `restate-sdk-shared-core@bfa0347`
+`AttemptDriver.tell`. Read: `restate-sdk-shared-core@b0db3a8`
 `src/explicit_recovery/mod.rs` `cmd_cancel_invocation`.
 
 **S-37.** `ctx.db` runs its calls one at a time in call order, also when they
@@ -601,7 +601,7 @@ result is (S-18, S-19, S-11). A view's context has no `invocation` (S-5);
 on an attempt with no VM, `readAt` throws a `TerminalError`. Which signal a
 read finds is A-51. Source: `packages/sessions/src/object.ts`
 `invocationOf`; `packages/sessions/src/driver.ts` `AttemptDriver.signalRead`,
-`AttemptDriver.issue`. Read: `restate-sdk-shared-core@bfa0347`
+`AttemptDriver.issue`. Read: `restate-sdk-shared-core@b0db3a8`
 `src/explicit_recovery/vm/transitions/actions.rs` `CmdSignalRead`.
 
 **S-43.** `ctx.invocation(invocationId).signal(name)` returns a reference
@@ -620,7 +620,7 @@ again. A view's context has no `invocation` (S-5). Source:
 `packages/sessions/src/object.ts` `referenceTo`;
 `packages/sessions/src/driver.ts` `AttemptDriver.signalSend`,
 `AttemptDriver.ask`; `packages/sessions/native/src/node.rs` `VmCommit`.
-Read: `restate-sdk-shared-core@bfa0347`
+Read: `restate-sdk-shared-core@b0db3a8`
 `src/explicit_recovery/vm/transitions/actions.rs` `CmdSignalSend`.
 
 ## 3. Turn
