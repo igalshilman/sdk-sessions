@@ -1,6 +1,6 @@
 {
   "name": "@restatedev/agents",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "description": "Framework integrations for Restate session objects: pi, LangGraph and OpenCode, each with its storage in the object's SQL database",
   "license": "MIT",
   "repository": {

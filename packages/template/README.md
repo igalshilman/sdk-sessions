@@ -16,7 +16,7 @@ You need Node 24 or later and Docker. This directory is a project of its
 own: copy it, and install it with npm.
 
 ```sh
-npx degit restatedev/sdk-sessions/packages/template#v0.14.0 wallet
+npx degit restatedev/sdk-sessions/packages/template#v0.14.1 wallet
 cd wallet
 npm install
 ```
