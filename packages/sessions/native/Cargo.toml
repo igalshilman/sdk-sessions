@@ -25,7 +25,8 @@ napi-derive = "3"
 # The explicit recovery protocol (version 1): the core at the main commit with the
 # new VM (`explicit_recovery`), until it is released. The prototype VM this
 # addon bound before is gone from it.
-restate-sdk-shared-core = { git = "https://github.com/restatedev/sdk-shared-core", rev = "bfa0347720e74e340e745bdb32ebbe398fa8e2ea", version = "8.7.4", features = [
+# Since: fixes to the VM, the storage and SQL (sdk-shared-core#129).
+restate-sdk-shared-core = { git = "https://github.com/restatedev/sdk-shared-core", rev = "b0db3a820be41e5a263207d2d0fd45b2634c9b78", version = "8.7.4", features = [
   "sql",
   "object_store_aws",
   "object_store_gcp",

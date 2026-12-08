@@ -2587,7 +2587,7 @@ dependencies = [
 [[package]]
 name = "restate-sdk-shared-core"
 version = "8.7.4"
-source = "git+https://github.com/restatedev/sdk-shared-core?rev=bfa0347720e74e340e745bdb32ebbe398fa8e2ea#bfa0347720e74e340e745bdb32ebbe398fa8e2ea"
+source = "git+https://github.com/restatedev/sdk-shared-core?rev=b0db3a820be41e5a263207d2d0fd45b2634c9b78#b0db3a820be41e5a263207d2d0fd45b2634c9b78"
 dependencies = [
  "base64 0.22.1",
  "bs58",
