@@ -1,140 +1,157 @@
 # Turns and recovery
 
-A **turn** starts with a submitted message and covers the framework run that tries to answer it. A useful way to investigate a failure is to ask which request was running, which pieces of the framework run were already stored, and whether the same invocation will continue.
+A **turn** is one call to `ask(ctx, ..., message, options)` — from submitting a user message to returning the assistant's final answer text. Because a turn can span multiple LLM round trips, parallel tool calls, process crashes, suspensions, and cancellations, understanding the exact recovery rules of each framework is essential.
 
 ## One request ID, one turn
 
-`ask` uses `ctx.request.id` unless you pass `{ requestId }`. That keeps the prompt identity the same when the handler runs again. For a new submitted message use a new ID. To make two turns inside one invocation, await both calls in order and give the second a stable distinct ID.
+By default, `ask` sets `requestId = ctx.request.id`. That automatically binds one Restate invocation to one framework turn across any number of attempts.
+
+### Running multiple turns inside one invocation
+
+If a single handler needs to run two sequential turns — for example, answering a question and then generating a one-line recap — **await them strictly in sequence** and give the second call a **deterministic, distinct `requestId`** derived from `ctx.request.id`:
 
 ```ts
-const answer = await ask(ctx, options, question);
-const recap = await ask(ctx, options, 'Summarize your answer in one line.', {
-  requestId: `${ctx.request.id}:recap`,
-});
-return { answer, recap };
+confirm: async (ctx, question: string) => {
+  const answer = await ask(ctx, options, question);
+  const recap = await ask(ctx, options, 'Summarize your previous answer in one sentence.', {
+    requestId: `${ctx.request.id}:recap`,
+  });
+  return { answer, recap };
+};
 ```
 
-On retry the first `ask` can read its prior result and the second can resume. A fresh random ID inside the handler would submit the same text again. A new invocation can pass an ID from the caller to identify an existing turn. Preserve it as long as that submission can be retried and reject conflicting uses of the same ID at your application boundary.
+- **Never pass `crypto.randomUUID()` as `requestId`.** On retry, a random ID generates a fresh identifier and submits the prompt a second time!
+- **Never run two `ask` calls concurrently with `Promise.all` on the same key.** Restate serializes separate _invocations_ per key, not concurrent calls inside a single handler. Concurrent `ask` calls open two competing pi Harnesses, race two LangGraph runs from the same checkpoint (last writer wins), or boot two OpenCode hosts over the same database.
 
-Restate serializes invocations per key. Within one handler, `Promise.all` can still start two framework runs on the same conversation. Await each `ask` before starting the next. Two simultaneous LangGraph asks can both return even though only one history survives.
+### Accepting a caller-supplied `requestId`
 
-## What happens during a normal turn
+If your client generates a stable message ID (e.g., `msg-42`) so HTTP retries that accidentally create a second Restate invocation still deduplicate inside the conversation, forward it as `{ requestId }`:
+
+```ts
+chatWithId: (ctx, input: { id: string; message: string }) =>
+  ask(ctx, options, input.message, { requestId: input.id }),
+```
+
+Always validate at your application boundary that a repeated `id` belongs to the same key and prompt text.
+
+## Lifecycle of a normal turn
 
 ```mermaid
 sequenceDiagram
     participant C as Client
-    participant A as Chat attempt
-    participant D as Framework store
-    participant M as Model
-    participant T as Tool
-    C->>A: Submit chat
-    A->>D: Find or submit stable request ID
-    A->>M: Send prompt with framework context
-    M-->>A: Reply requests a tool
-    A->>D: Persist reply or checkpoint
-    A->>T: Execute tool
-    T-->>A: Return result
-    A->>D: Persist step result
-    A->>M: Ask with tool result
-    M-->>A: Final reply
-    A->>D: Persist final progress
+    participant A as Chat Attempt (ctx.stoppable)
+    participant DB as Framework SQL Store
+    participant M as Model Provider
+    participant T as Tool Function
+
+    C->>A: Submit prompt
+    A->>DB: Look up or persist requestId
+    A->>M: Model request #1 (model span)
+    M-->>A: Assistant reply requesting tool C1
+    A->>DB: Commit reply / checkpoint
+    A->>T: Execute tool C1 (tool span)
+    T-->>A: Tool result
+    A->>DB: Commit tool result / checkpoint
+    A->>M: Model request #2 (model span)
+    M-->>A: Final assistant reply
+    A->>DB: Commit final reply & settle turn
     A-->>C: Return answer text
 ```
 
-This is the conceptual sequence. The exact record, boundary, and return criteria differ. pi settles a Harness submission, LangGraph looks at graph state and messages, and OpenCode waits for its session's execution to settle and locates the reply positionally. There can be several model and tool rounds, and tools in one round can run in parallel.
+All three adapters open a `ctx.stoppable` scope around the turn so heartbeats keep the attempt alive through slow LLM responses and tool work, while cleanly aborting on cancellation.
 
-`ask` opens a stoppable scope so model and tool work can stay alive. An awaited Restate call can suspend where the tool opts in. While an invocation waits or retries, the next chat stays queued. The supported way to change direction during a turn is to cancel that invocation and submit a new message.
+## Recovery when the same invocation retries
 
-## The same invocation retries
+When Node crashes, gets evicted during a deploy, or resumes after a suspension, Restate starts Attempt 2 from line 1 with the **same `ctx.request.id`**.
 
-A process crash or retryable failure normally ends the **attempt**. Restate retries the invocation. The handler starts again and the adapter uses the request ID to find the stored work. If the framework stored a completed answer, the retry can return it. If local code before or after `ask` also has effects, give that code its own receipt or idempotency scheme.
-
-### pi and LangGraph can reach the same tool call
+### Case 1: Crash after the final answer committed, before returning to Restate
 
 ```mermaid
 sequenceDiagram
-    participant A as First attempt
-    participant D as Framework store
-    participant S as Callee
-    participant B as Retry
-    A->>D: Store reply containing tool C1
-    A->>S: Reserve stock with stable key
-    Note over A: Attempt dies before storing the result
-    S->>S: Reservation may have committed
-    B->>D: Find the same prompt and tool C1
-    B->>S: Reissue call using the same stable key
-    S-->>B: Existing invocation result
-    B->>D: Store tool result and final reply
+    participant A1 as Attempt 1
+    participant DB as Framework Store
+    participant R as Restate Server
+    participant A2 as Attempt 2
+
+    A1->>DB: Commit final assistant answer
+    Note over A1: Node dies before EndMessage reaches Restate!
+    R->>A2: StartMessage (attempt = 2, same request.id)
+    A2->>DB: Look up requestId -> already settled!
+    DB-->>A2: Stored answer text
+    A2-->>R: EndMessage (same answer, zero extra LLM calls)
 ```
 
-pi reruns an interrupted tool when it is declared `replay: 'safe'`, and records an interruption for a tool it cannot safely replay. LangGraph can resume the pending graph tasks with the same tool call ID and skips work whose result is already available in its checkpoint state. The callee's stable key lets a replay find existing work. It also needs its own domain receipt if a later call could reach it outside the deduplication window.
+All three adapters detect the already-completed turn and return the stored answer without issuing another LLM request. (If your handler wrote its own application receipt before or after `ask`, make sure that code is also idempotent!)
 
-### OpenCode puts the next choice back to the model
+### Case 2: Crash or suspension mid-tool-call
+
+Here the frameworks split sharply into two recovery models:
+
+#### Model A — Deterministic tool replay (pi and LangGraph)
 
 ```mermaid
 sequenceDiagram
-    participant B as Resuming attempt
-    participant D as OpenCode session
-    participant M as Model
-    participant S as Callee
-    B->>D: Sweep the unfinished execution
-    D->>D: Mark open tool interrupted and append restart notice
-    B->>M: Continue from the recovered session
-    alt Model calls the tool again
-        M-->>B: Tool request with a new call ID
-        B->>S: Resolve or apply the same business effect
-        S-->>B: Result or existing receipt
-    else Model finishes without re-calling
-        M-->>B: Answer without the original tool result
+    participant A1 as Attempt 1
+    participant DB as Framework Store
+    participant S as Downstream Service
+    participant A2 as Attempt 2
+
+    A1->>DB: Commit model reply containing tool call C1
+    A1->>S: ctx.rpc(service, key, { idempotencyKey: "${ctx.key}:C1" })
+    Note over A1: Attempt crashes or suspends before saving result!
+    S->>S: Service commits effect under key "${ctx.key}:C1"
+    A2->>DB: Load state -> finds pending tool call C1
+    A2->>S: Re-run tool C1 with SAME idempotencyKey "${ctx.key}:C1"
+    S-->>A2: Returns cached result (no duplicate effect!)
+    A2->>DB: Commit tool result -> call model -> final answer
+```
+
+- **pi:** If the tool is declared `replay: 'safe'`, pi re-executes it with the **same `callId`**. If the tool is _not_ marked `replay: 'safe'`, pi does **not** re-run it — instead, it injects an error tool result telling the model the tool was interrupted and may have partially run.
+- **LangGraph:** Finds `requestId` on the latest `HumanMessage` with `state.tasks.length > 0` and calls `app.invoke(null, config)`. LangGraph skips already-checkpointed tasks and re-executes pending tool calls under the **same `config.toolCall.id`**.
+
+#### Model B — Model-mediated restart (OpenCode)
+
+```mermaid
+sequenceDiagram
+    participant A2 as Resuming Attempt 2
+    participant OC as OpenCode Session (ses_main)
+    participant M as Model Provider
+    participant S as Downstream Service
+
+    A2->>OC: host.sweep (SessionRestart.resumeSuspendedSessions)
+    OC->>OC: Mark cut-off tool interrupted + append restart notice
+    A2->>M: Ask model how to continue from recovered session
+    alt Model re-calls the tool
+        M-->>A2: Tool call with a BRAND NEW call ID!
+        A2->>S: Re-issue RPC using effect-based idempotencyKey
+        S-->>A2: Existing receipt
+    else Model answers directly without re-calling
+        M-->>A2: Final reply (unaware of earlier tool result!)
     end
 ```
 
-This can happen after crash recovery or a suspension. An external effect can exist even if the next answer does not mention its receipt. Give important effects an identity the tool or callee can recognize again. Follow the [OpenCode integration](../integrations/opencode.md) for the limits of relying on the model to retry a call.
+In OpenCode, a cut-off tool call is **never** re-executed directly under its old call ID. `SessionRestart` marks the tool interrupted, appends a restart notice, and hands control back to the model — which may either re-call the tool under a new ID or answer without calling it at all. That is why OpenCode tools should prefer **awaiting `ctx.rpc` directly** (holding the process) rather than `ctx.suspendable`, and why idempotency keys in OpenCode must be derived from **effect fields** (or a caller-supplied operation ID) rather than the tool call ID.
 
-## Answer failure, cancellation, and kill
+## Provider errors and retry policies
 
-| Event                           | Invocation                                                     | Conversation                                                                                                  |
-| ------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Answered                        | Returns text                                                   | Framework stores the work that produced it. A retry of the same request can find the answer.                  |
-| Retryable error or lost process | May receive another attempt                                    | Stored progress remains available. A model request that was cut off may be issued again.                      |
-| Terminal failure                | Ends with an error                                             | The attempted message and partial history can remain.                                                         |
-| Cancelled                       | Receives cancellation on the active or next applicable attempt | The adapter reacts to cancellation if `ask` receives it. Committed SQL and completed external effects remain. |
-| Killed and never retried        | Ends without application cleanup                               | A later ask handles the unfinished run according to its framework.                                            |
+The three frameworks handle LLM HTTP errors and process cut-offs very differently:
 
-Provider errors differ across integrations. pi applies its model retry policy and can report `unanswered: model_error`. With defaults it gives up on the fourth failure in that policy, including cut-off requests. LangGraph classifies recognized permanent model refusals and some graph failures as terminal, leaving other errors to Restate retry policy. OpenCode handles retryable provider failures inside its runtime and can return `unanswered: failed`. Check the invocation's attempt and model span before deciding to submit the prompt again.
+| Adapter       | Retryable model errors (5xx, 429, network)                                                                                                        | Permanent refusals (400, 401, 403, context overflow)                                                                                                                                                             | Interaction with process crashes (cut-offs)                                                                                                                                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **pi**        | Retried internally by pi (`settings.retry`, default **3 retries**, 2 s base delay). Exhaustion throws `TerminalError('unanswered: model_error')`. | Fails via pi's retry policy → `TerminalError('unanswered: model_error')`.                                                                                                                                        | **Important:** Cut-off model requests share `settings.retry`'s counter! On the 4th combined cut-off or model error, pi gives up with `TerminalError('unanswered: interrupted')`. (`restartLimit: Infinity` does _not_ override `settings.retry`.) |
+| **LangGraph** | Left as non-terminal errors → **retried by Restate** with Restate's retry policy (no hardcoded cap in adapter).                                   | `terminalOf()` maps model HTTP `4xx` (except `408, 409, 425, 429`), `ContextOverflowError`, `GraphRecursionError`, `InvalidUpdateError`, and `EmptyInputError` to **`TerminalError`** (no provider text leaked). | Process cut-offs are retried cleanly by Restate with no shared counter.                                                                                                                                                                           |
+| **OpenCode**  | Retried internally by OpenCode (**up to 10 retries per step**). Exhaustion throws `TerminalError('unanswered: failed')`.                          | Fails step → `TerminalError('unanswered: failed')` (provider message stays on span).                                                                                                                             | Refused turn's user message stays in `ses_main` unanswered; re-sending shows both user messages to the model.                                                                                                                                     |
 
-A stored model reply lets the adapter avoid repeating the request that produced it. A request cut off before durable progress can reach the provider again and be billed again. A finished history record also says nothing about whether the browser received the HTTP response.
+## What happens when a new invocation hits unfinished work
 
-### The final reply was stored before the process died
+Suppose an operator administratively **kills** an invocation (ending it without giving the adapter a chance to run cleanup), or a handler wrote to `ctx.db` _before_ calling `ask` so an owed cancellation hit that DB call before `ask` ever ran. When the **next** chat message arrives on the same key, each adapter reconciles the abandoned turn differently:
 
-```mermaid
-sequenceDiagram
-    participant A as First attempt
-    participant D as Framework store
-    participant R as Restate
-    participant B as Retry
-    A->>D: Finish and store the framework outcome
-    Note over A: Process dies before returning it
-    R->>B: Start handler with the same invocation ID
-    B->>D: Look up completed request ID
-    D-->>B: Stored outcome for this request
-    B-->>R: Return the answer
-```
+| Adapter       | What the next new prompt does with abandoned unfinished work                                                                                                                                                     | Key precaution                                                                                                                                                                                                                                                                |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **pi**        | **Finishes the prior run first** before answering the new prompt — including re-running any `replay: 'safe'` tool under its **original `callId`** (now inside the _new_ invocation!).                            | Key pi tools on `${ctx.key}:${callId}` (never `ctx.request.id`), and keep `ask` first in your handler so owed cancellations reach `ask` to store `root.abort()`.                                                                                                              |
+| **LangGraph** | Runs `answersToOpenCalls()` to append a synthetic error `ToolMessage` (`"This tool call was cancelled before it finished."`) for every open `tool_call`, then appends the new `HumanMessage` and runs the graph. | The synthetic error does **not** mean the callee failed — check domain receipts. Also, do not re-ask an abandoned old `requestId` _after_ a newer human message has arrived (it returns the last message before the next human message, which may not be an assistant reply). |
+| **OpenCode**  | `host.sweep` resumes the abandoned execution ahead of the new prompt. Any re-issued tool gets a **new call ID** and runs under the **new invocation's `ctx.request.id`**.                                        | Keep `ask` first in your handler so owed cancellations trigger `interruptClaimed()` to release the session claim. For strict at-most-once across kills, use a caller-supplied operation ID or callee-side deduplication.                                                      |
 
-In this path the record already has enough information for the adapter to return the prior answer, so it avoids generating another one for that request. The adapter may still open the framework store and run its usual setup. For example, OpenCode sweeps a session for unfinished executions when it boots. If your handler also wrote an application receipt before the attempt ended, read that receipt before repeating the application's write.
+Next, let's put these rules into practice when writing durable, retry-safe tools in [Tools and side effects](tools.md).
 
-## The next invocation encounters older unfinished work
-
-A new prompt can arrive after an operator killed a prior invocation. A cancelled invocation can leave similar state if another database or RPC call receives the cancellation before the adapter. Use the following distinctions when deciding whether to kill an agent or allow its own cancellation path to run.
-
-| Adapter   | What the next new prompt can do                                                                                                                                                                                                                                                                   |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| pi        | Finishes the prior run on the next submission. It can rerun a safe tool with its old tool call ID. When `ask` gets the cancellation, it attempts to store the abort so the next prompt can move on.                                                                                               |
-| LangGraph | Inserts error tool results for open calls before the new prompt. Asking under the previous ID while it is still the latest human message with pending tasks can resume it, rather than take this new-prompt path.                                                                                 |
-| OpenCode  | Sweeps and can resume the previous execution ahead of the new prompt. If the model reissues a tool, the call has a new tool call ID and runs under the new invocation. When `ask` takes cancellation, it interrupts or closes the old claim so it won't be picked up again if the close succeeds. |
-
-LangGraph's synthetic error for an open tool says that the run was cut off. It does not check whether the external effect landed. Also, once a newer human message follows an unfinished request, the old ID can return a positional message that is not an assistant answer. If your application needs a definitive success status, store one.
-
-For pi and OpenCode, keep `ask` first in the handler when you need it to receive an owed cancellation on resume. A preparatory database write can receive that cancellation first. Consult [Stopping a turn](steering.md) before putting a progress write in front of `ask`.
-
-[Turn sequences](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/docs/agents/turns.md) · [Recovery and interruption cases](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/docs/agents/limits.md) · [Semantics and test references](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/docs/semantics.md#3-turn) · [Turn tests](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/packages/agents/test/semantics.test.ts).
+[Turn sequences](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/turns.md) · [Recovery and interruption limits](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/limits.md) · [Turn semantics](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/semantics.md#3-turn) · [Turn tests](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/agents/test/semantics.test.ts)

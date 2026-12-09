@@ -1,31 +1,44 @@
 # Version and sources
 
-This edition documents **restatedev/sdk-sessions** at `23ec4485b90f8100ee09d723e0f45176f0aa50bc`, the upstream main commit checked out on **8 December 2026**. It follows `@restatedev/sessions` and `@restatedev/agents` for TypeScript.
+This edition documents **`restatedev/sdk-sessions` v0.14.1** at release commit **`760574673a7f575e20eb14ac173c7667672c35b5`**, covering `@restatedev/sessions@0.14.1` and `@restatedev/agents@0.14.1` for TypeScript on Node 24+.
 
-Both package manifests say `0.14.0`. The release tag `v0.14.0` points to `a3cc165d3de8f083c626c113e2277a2c02788b38`. The documented main commit additionally includes the session runtime, addon, and agent fixes from PR #83. To reproduce the source-era behavior, use the pinned checkout. [Main commit](https://github.com/restatedev/sdk-sessions/commit/23ec4485b90f8100ee09d723e0f45176f0aa50bc) · [Release tag](https://github.com/restatedev/sdk-sessions/releases/tag/v0.14.0).
+## Pinned dependency versions
+
+| Component                             | Version / Revision                                                                                                         |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `restatedev/sdk-sessions`             | `v0.14.1` (`760574673a7f575e20eb14ac173c7667672c35b5`)                                                                     |
+| `restate-sdk-shared-core`             | `8.7.4` (`b0db3a820be41e5a263207d2d0fd45b2634c9b78`, includes PR `#125` Explicit Recovery VM & PR `#129` audit fixes)      |
+| `@restatedev/restate-sdk`             | `1.18.2`                                                                                                                   |
+| Embedded SQLite engine (`turso_core`) | `0.8.2`                                                                                                                    |
+| Local hybrid cache (`foyer`)          | `0.22.3`                                                                                                                   |
+| Node.js runtime                       | `>= 24`                                                                                                                    |
+| Restate CI server image               | `ghcr.io/restatedev/restate:session-objects-protocol` (with `RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`) |
 
 ## Use the pinned source
+
+To build the native addon and run the full repository workspace from the exact documented commit:
 
 ```sh
 git clone https://github.com/restatedev/sdk-sessions.git
 cd sdk-sessions
-git checkout 23ec4485b90f8100ee09d723e0f45176f0aa50bc
+git checkout 760574673a7f575e20eb14ac173c7667672c35b5
 pnpm install --frozen-lockfile
 pnpm build
 ```
 
-Use Node 24 or later and the matching Rust toolchain for the native addon. The SDK pins `@restatedev/restate-sdk` to 1.18.2 and shared core 8.7.4 to revision `bfa0347720e74e340e745bdb32ebbe398fa8e2ea`. Follow the repository's protocol-enabled server setup. [CONTRIBUTING](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/CONTRIBUTING.md) · [Addon manifest](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/packages/sessions/native/Cargo.toml) · [Pinned runtime image for CI](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/.github/actions/restate-server/action.yml).
+Prebuilt native addon packages ship for macOS `arm64`, Linux `x64` (`glibc >= 2.35`), and Linux `arm64` (`glibc >= 2.35`). See [CONTRIBUTING.md](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/CONTRIBUTING.md) and [Cargo.toml](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/sessions/native/Cargo.toml) for building from source.
 
-## Reading map
+## Upstream reading map
 
-| Question                                                | Upstream source                                                                                                                                                                                                                                              |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| What contract does the server and SDK implement?        | [Semantics specification](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/docs/semantics.md)                                                                                                                        |
-| Which APIs belong to a session object?                  | [Sessions package reference](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/packages/sessions/README.md)                                                                                                           |
-| Which adapter makes each history and recovery decision? | [Agents overview](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/docs/agents/README.md) and [turns](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/docs/agents/turns.md) |
-| What cases need care in an application?                 | [Known limits](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/docs/agents/limits.md)                                                                                                                               |
-| What did the earlier shared agent layer do?             | [Historical design record](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/docs/internal/README.md)                                                                                                                 |
+| Question                                                      | Upstream file                                                                                                                                                    |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Every normative rule (S-1..S-43, C-_, T-_, U-*) and its tests | [Semantics specification](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/semantics.md)                            |
+| `@restatedev/sessions` package reference                      | [Sessions README](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/sessions/README.md)                          |
+| `@restatedev/agents` package reference                        | [Agents README](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/agents/README.md)                              |
+| Native storage, `foyer` cache, and L1 object store details    | [Native storage README](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/sessions/native/README.md)             |
+| Explicit recovery runtime architecture                        | [Explicit recovery design](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/sessions/docs/explicit-recovery.md) |
+| Known framework edge cases and workarounds                    | [Known limits](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/limits.md)                                   |
+| Historical pre-v0.14 shared agent layer notes                 | [Internal design record](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/internal/README.md)                       |
+| Pinned CI Restate server image & flags                        | [Restate server action](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/.github/actions/restate-server/action.yml)      |
 
-The historical record includes a shared turn store, companion, and steering API from an earlier design. It explains the tradeoffs and terminology. The current public package exports the three framework adapters, so the guide bases lifecycle diagrams and examples on the current specification, source, and tests.
-
-The [validation record](../VALIDATION.md) lists the checks run for the edition.
+See the [validation record](../VALIDATION.md) for the structural, build, and TypeScript checks run for this edition.

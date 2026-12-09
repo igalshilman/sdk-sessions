@@ -1,5 +1,5 @@
 import * as restate from '@restatedev/sessions';
-import { ask } from '@restatedev/agents/pi';
+import { ask, messages } from '@restatedev/agents/pi';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 
@@ -14,6 +14,7 @@ const assistant = restate.sessionObject({
   name: 'assistant',
   handlers: {
     chat: (ctx, message: string) => ask(ctx, options, message),
+    history: (ctx) => messages(ctx, options),
   },
 });
 

@@ -1,77 +1,86 @@
 # Conversations and messages
 
-A conversation is the framework's durable record of prompts, model replies, tool calls and results, and enough state for later turns. It persists across invocations of the same key. In this SDK the framework supplies its storage model and native message types.
+A **conversation** is the durable sequence of user prompts, model replies, tool requests, tool results, and framework metadata stored inside a key's database. Rather than inventing a lowest-common-denominator message schema that strips away provider-specific features (reasoning blocks, structured tool calls, multimodal parts, checkpoint metadata), `@restatedev/agents` lets each framework store and return its **own native records**.
 
-## Follow one conversation across requests
+## Following a conversation across turns
 
-Suppose `assistant/alice` gets “Plan Friday.” The model requests a calendar tool, the tool returns a list of free times, and the model answers. The next chat, “What about Monday?”, enters the same key and starts a fresh turn with access to the conversation. Bob's key has its own state.
+Suppose `assistant/alice` receives _"Transfer \$50 from account 1 to account 2"_. The model decides to call a `transfer` tool, the tool invokes a `books` session object and returns a receipt, and the model writes a confirmation reply. Later, a second request — _"What did I just transfer?"_ — arrives on the same key and starts a new turn with full access to the prior conversation:
 
 ```mermaid
 sequenceDiagram
     participant C as Client
-    participant H as Chat handler
-    participant F as Framework adapter
-    participant D as Stored conversation
-    C->>H: Plan Friday
-    H->>F: ask with request ID A
-    F->>D: Store user message and progress
-    F->>D: Store reply and result of the turn
-    F-->>C: Friday plan
-    C->>H: What about Monday?
-    H->>F: ask with request ID B
-    F->>D: Load history and record B
-    F-->>C: Monday plan
+    participant H as chat Handler
+    participant A as Framework Adapter
+    participant DB as Key SQLite DB
+
+    C->>H: Turn 1: "Transfer $50 from 1 to 2"
+    H->>A: ask(ctx, options, prompt, { requestId: A })
+    A->>DB: Commit user message A
+    A->>DB: Commit model tool request (transfer)
+    A->>DB: Commit tool result (receipt #91)
+    A->>DB: Commit final assistant reply
+    A-->>C: "Done — transferred $50 (receipt #91)."
+
+    C->>H: Turn 2: "What did I just transfer?"
+    H->>A: ask(ctx, options, prompt, { requestId: B })
+    A->>DB: Load prior history + commit user message B
+    A->>DB: Commit final assistant reply
+    A-->>C: "You transferred $50 from account 1 to account 2."
 ```
 
-A turn may have several model requests and tool rounds. The final string returned by `ask` is one projection of that work. A history read can expose the framework's stored model and tool entries, while your UI might show the user prompt, selected tool activity, and the final reply.
+A single `ask(...)` call may execute **many** model requests and tool rounds internally before returning the final assistant text string. The returned `string` is merely a convenient summary; the full trace of intermediate tool calls and results lives in the framework's SQLite tables.
 
-## How a turn appears in a stored thread
+## Watching a turn unfold in committed storage
 
-This example uses LangGraph so a view can read the thread during the turn. The IDs are illustrative. A graph may store several checkpoints for each of these moments.
+To see what a client or view can observe _during_ a turn, trace a LangGraph thread (whose `messages(ctx.db)` works inside a concurrent read-only view) with `durability: 'sync'`:
 
-| Moment                 | Latest checkpoint's message channel                       | What the client can show                               |
-| ---------------------- | --------------------------------------------------------- | ------------------------------------------------------ |
-| Prompt for A committed | Human message with ID `friday-7`                          | “Plan Friday” is present                               |
-| Model node finishes    | Human message, AI tool request with call ID `calendar-c1` | Calendar work was requested                            |
-| Tool node finishes     | Prior messages plus the tool result for `calendar-c1`     | The calendar result is available                       |
-| Model answers          | Prior messages plus the AI reply                          | Show the answer if the app confirms the turn completed |
-| B starts               | Earlier messages plus a new human message for `monday-8`  | A new turn follows A in the thread                     |
+| Moment in Turn A              | Committed `messages` channel in latest checkpoint                                 | What a polling view observes                                                        |
+| ----------------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| 1. Prompt submitted           | `[HumanMessage(id: "friday-7")]`                                                  | User prompt is durable; model has not answered yet                                  |
+| 2. Model node completes       | `[HumanMessage, AIMessage(tool_calls: [{ id: "cal-1", name: "calendar" }])]`      | Tool request is visible, with **no result yet**                                     |
+| 3. Tool node completes        | `[HumanMessage, AIMessage, ToolMessage(tool_call_id: "cal-1", content: "...")]`   | Tool result is committed; final model synthesis pending                             |
+| 4. Final model node completes | `[HumanMessage, AIMessage, ToolMessage, AIMessage(content: "Here is Friday...")]` | Assistant text exists; confirm invocation completion before declaring the turn done |
+| 5. Turn B starts              | `[...prior messages, HumanMessage(id: "monday-8")]`                               | New turn appended to the same thread                                                |
 
-If a process crash leaves the model node's checkpoint but cuts off the tool node, the retry of `friday-7` can find pending graph tasks and resume them. The thread retains one human message with that ID. A view can still return the stored tool request with no result during the gap. A calendar reservation might already exist in its owning service if the call committed before this checkpoint could record its response.
+Now observe what happens if a crash strikes between moments 2 and 3 (the model requested `cal-1`, the tool called the calendar service, and Node died before committing moment 3):
 
-If an operator kills the invocation and a new prompt follows, the new-message path instead adds an error result for the open call. The same apparent gap in history can lead to different recovery. For a tool's actual outcome read its callee's receipt, and for what the model saw read the framework's progress.
+- **While Turn A is retrying**, a view sees the `AIMessage` with `tool_calls: [cal-1]` and no `ToolMessage`. Even though the view sees no tool result yet, the calendar service **may already have committed the booking**!
+- **When Turn A resumes**, LangGraph finds `friday-7` as the latest human message with pending tasks (`state.tasks.length > 0`) and resumes the tool node under the same `cal-1` ID.
+- **If an operator killed Turn A instead**, and Turn B arrives next, LangGraph inserts a synthetic error `ToolMessage` (`"This tool call was cancelled before it finished."`) for `cal-1` before appending Turn B's human message — even if the calendar service had actually booked the slot!
 
-## The adapters persist different things
+That contrast is why you must always read **business state from the callee's ledger**, and read **conversation history to understand what the model saw**.
 
-| Adapter   | Conversation identity within the key | Durable records                                                                        | Where to read history                           |
-| --------- | ------------------------------------ | -------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| pi        | The Harness root conversation        | Native pi entries and submissions in `restate_pi_*` tables within `ctx.db`             | `messages(ctx, options)` in a handler           |
-| LangGraph | Configured `thread`, default `main`  | Graph checkpoints and pending writes in `ctx.db`                                       | `messages(ctx.db, thread)` in a handler or view |
-| OpenCode  | `ses_main`                           | Session messages, parts, and execution state in the key's separate `opencode` database | `messages(ctx, options)` in a handler           |
+## What each adapter persists
 
-For LangGraph, a thread name is scoped to the key's database. One key with two named threads still has one exclusive queue. Use different keys to execute the two conversations independently. For live progress, LangGraph's `messages` reads the latest checkpoint in the caller's snapshot. It sees what is committed, so a tool still running may have no result there yet.
+| Adapter       | Storage location                                       | Conversation identity                              | Native record type returned by `messages`                          | Callable from a `view`?                                                     |
+| ------------- | ------------------------------------------------------ | -------------------------------------------------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| **pi**        | `ctx.db` (`restate_pi_*` tables)                       | Harness root conversation (`ROOT_CONVERSATION_ID`) | `readonly Message[]` (`@earendil-works/pi-ai` typed content parts) | **No** (handler only — `SqliteStorage.open` runs migrations)                |
+| **LangGraph** | `ctx.db` (`langgraph_checkpoints`, `langgraph_writes`) | `thread` (default `'main'`)                        | `BaseMessage[]` (`@langchain/core` message instances)              | **Yes** (`messages(ctx.db, thread)` checks `sqlite_master` without writing) |
+| **OpenCode**  | Named DB `database(ctx.db, 'opencode')`                | Single session `ses_main` (`directory: '/'`)       | `OpenCodeMessage[]` (`SessionMessage.Info` with native parts)      | **No** (handler only — booting OpenCode runs migrations)                    |
 
-pi opens a read-only Harness for history but applies storage migrations when opening storage. OpenCode also runs its migrations when the host boots. Both require a handler context, so those history calls queue behind an active chat. If a browser must see partial progress for either, write the needed fields to an application table and read that table through a view.
+Because pi and OpenCode require an exclusive handler for `messages(...)`, calling their `history` handler while `chat` is still running queues behind `chat`. If your UI needs live mid-turn updates for pi or OpenCode, write the UI fields you want (status, partial tool milestones, final answer) to a dedicated application table in `ctx.db` and expose a read-only `view` over that table.
 
-## Keep these IDs separate
+## Six IDs to keep strictly separate
 
-| ID                      | Belongs to                                 | Use it to                                                             |
-| ----------------------- | ------------------------------------------ | --------------------------------------------------------------------- |
-| Object key              | Session object                             | Route to one state and queue                                          |
-| Ingress idempotency key | Caller submission                          | Retry sending the same request to Restate                             |
-| Invocation ID           | One durable Restate request                | Follow or cancel it and recognize its attempts                        |
-| `requestId`             | Framework submission inside a conversation | Find the same turn after retry or repeated submission                 |
-| Tool call ID            | A model's native tool request              | Match a tool result to the corresponding invocation of that tool      |
-| Business effect ID      | Your domain                                | Verify or deduplicate an external effect even if framework IDs change |
+A production agent application touches six different identifiers. Treating two of them as interchangeable leads to subtle deduplication bugs:
 
-In pi, the request ID names the Harness submission. In LangGraph it goes on the `HumanMessage`. In OpenCode it becomes `msg_${requestId}` in `ses_main`. The default is the invocation ID in all three. A UI display ID is an application choice.
+| Identifier                                  | Scope / owner               | What it identifies                                                                                                                                      |
+| ------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Object key** (`ctx.key`)                  | Session object              | Which SQLite database and exclusive queue handles the request                                                                                           |
+| **Ingress `idempotency-key`**               | Restate HTTP ingress        | Deduplicating client HTTP retries into a single Restate invocation                                                                                      |
+| **Invocation ID** (`ctx.request.id`)        | One Restate request         | Tracking, attaching to, signalling, or cancelling one invocation; default `requestId`                                                                   |
+| **`requestId`** (`AskOptions.requestId`)    | Framework submission        | Locating the same turn across retries or new invocations (`HumanMessage.id` in LangGraph, submission `requestId` in pi, `msg_${requestId}` in OpenCode) |
+| **Tool call ID** (`callId` / `toolCall.id`) | Model's native tool request | Matching a tool invocation to its result; reused on pi/LangGraph replay (new ID on OpenCode restart)                                                    |
+| **Business effect ID**                      | Your domain service         | Authoritative idempotency key for an external mutation (survives kills, new invocations, and retention expiry)                                          |
 
-## The framework history, model input, and UI each serve a purpose
+## Projecting history cleanly for clients
 
-`messages` returns the framework's own format. pi provides messages with typed content parts, LangGraph returns `BaseMessage` instances from a channel, and OpenCode returns native session records. You can normalize those to your own UI format with explicit choices about tool arguments, results, errors, and access.
+Treat **stored framework state**, **model prompt input**, and **UI display history** as three distinct projections:
 
-The model receives the framework's chosen history. A graph may transform it before every model call. pi's Harness can compact its context and owns the root's configured agent. OpenCode has its own session and context policy. If clients need a shared history contract, define it in the application and map each framework's records to it.
+1. **Sanitize before sending to browsers.** Native framework records often include internal tool arguments, raw error traces, system prompts, or checkpoint metadata that end users should not see. Map `messages(...)` to an explicit DTO in your handler or view.
+2. **Don't rely on framework history for immutable audit logs.** Context compaction (in pi), thread trimming or `deleteThread` (in LangGraph), or provider error cleanup can alter what `messages(...)` returns. Record compliance or billing events in dedicated application tables as they happen.
+3. **Don't infer turn success solely from the last message.** An unfinished or killed turn may leave an unanswered user prompt, an assistant tool request, or a synthetic error `ToolMessage` at the end of history. Combine framework history with invocation outcome or an explicit turn-status row when displaying turn status to users.
 
-For an audit trail that survives context changes, record the application events you need as they occur. If you need a per-turn status after a kill, store it and reconcile it in the application using invocation and domain state. The framework's unfinished history is useful evidence, but an incomplete turn's last message may be a tool error or an unanswered prompt.
+Next, let's walk through the complete turn recovery matrix across crashes, cancellations, and kills in [Turns and recovery](turns.md).
 
-[Current conversation rules and storage identities](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/docs/semantics.md#turns) · [pi history](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/docs/agents/pi.md#history) · [LangGraph history](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/docs/agents/langgraph.md#history-in-a-view) · [OpenCode history](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/docs/agents/opencode.md#history).
+[Turn rules in semantics spec](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/semantics.md#turns) · [pi history](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/pi.md#history) · [LangGraph history](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/langgraph.md#history-in-a-view) · [OpenCode history](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/opencode.md#history)

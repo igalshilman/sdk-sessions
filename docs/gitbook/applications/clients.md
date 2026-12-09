@@ -1,42 +1,87 @@
 # Clients and progress views
 
-The client sends a prompt to your session object's handler over Restate ingress. Choose what to return immediately, what the UI can query while work runs, and how it will identify a retry.
+End users rarely talk to Restate ingress directly. Instead, a web or mobile client talks to your **application backend (BFF / API gateway)**, which authenticates the user, enforces access to the requested key, submits invocations to Restate ingress, polls progress views, and handles Stop requests.
 
-## Send and attach
+## Three ways to invoke a session object over ingress
 
-| Request                               | What the client receives                             |
-| ------------------------------------- | ---------------------------------------------------- |
-| `POST /assistant/alice/chat`          | Response after the handler returns                   |
-| `POST /assistant/alice/chat/send`     | A submission receipt that includes the invocation ID |
-| `GET /restate/invocation/<id>/attach` | The result when the invocation finishes              |
+Restate's ingress (`:8080`) exposes synchronous, asynchronous, and attach endpoints for every handler and view:
 
-The invocation ID is also the target for cancellation. To retry a submission over an unreliable connection, generate an ingress `idempotency-key` once for that action and reuse it. A new chat gets a new identity. If the UI sends a stable logical message ID through the request body, the handler can use it for the adapter's `requestId` too.
+| Endpoint                              | Behavior                                                                   | When to use it                                                               |
+| ------------------------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `POST /<object>/<key>/<handler>`      | Blocks until the invocation completes and returns the JSON result          | Short handlers, fast read-only views (`list`, `history`, `progress`)         |
+| `POST /<object>/<key>/<handler>/send` | Enqueues the invocation immediately and returns `{ invocationId, status }` | Long-running agent turns, approvals, or anything the user might cancel       |
+| `GET /restate/invocation/<id>/attach` | Blocks until invocation `<id>` completes and returns its final result      | Reconnecting after a browser refresh or waiting for a `/send` turn to finish |
+| `GET /restate/invocation/<id>/output` | Returns the result immediately if finished, or HTTP `470` if still running | Non-blocking status polling from serverless/edge backends                    |
 
 ```sh
-curl -sS localhost:8080/assistant/alice/chat/send \
-  -H 'idempotency-key: draft-plan-42' --json '"Draft a Friday plan."'
+# 1. Submit asynchronously with a client-generated idempotency key
+curl -sS localhost:8080/langgraph_teller/alice/chat/send \
+  -H 'idempotency-key: turn-2026-12-09-001' \
+  --json '"Draft a Friday plan."'
+# -> {"invocationId":"inv_1abc...","status":"Accepted"}
+
+# 2. Poll the concurrent history view while the turn is running
+curl -sS localhost:8080/langgraph_teller/alice/history
+
+# 3. Attach to receive the final answer (even after a page reload)
+curl -sS localhost:8080/restate/invocation/inv_1abc.../attach
 ```
 
-## Show progress from the boundary that has it
+## Two-layer deduplication for unreliable clients
 
-LangGraph's history can be read in a view while chat runs. pi and OpenCode history uses an exclusive handler. To show progress before they finish, keep an application-owned table of the fields your UI needs and read it from a view. For precise status, combine the application record with the invocation's actual outcome. An absent answer also covers failure and cancellation.
+Mobile networks and browser refreshes frequently submit the exact same "Send" click twice. Protect against duplicate turns at **two layers**:
+
+1. **Ingress `idempotency-key` header:** Deduplicates repeated HTTP POSTs into the **exact same Restate invocation** within Restate's idempotency retention window (default 1 day). Submitting the same `idempotency-key` again returns the original `invocationId` without enqueuing a second invocation.
+2. **Application `requestId` in `ask(..., { requestId })`:** Deduplicates inside the **agent framework's SQLite store** even if a retry arrives _after_ Restate's ingress retention expires and creates a new invocation.
+
+Always generate the logical turn ID once on the client (e.g., when the user clicks Send) and pass it in **both** the `idempotency-key` header and the request payload's `requestId`.
+
+## Live progress views while a turn runs
+
+Because exclusive handlers serialize per key, any UI that shows live mid-turn updates needs a **concurrent read-only view**:
 
 ```mermaid
 sequenceDiagram
-    participant U as Browser
-    participant R as Restate ingress
-    participant A as Chat handler
-    participant V as Progress view
-    U->>R: Submit asynchronously
-    R-->>U: Invocation ID
-    R->>A: Run or queue chat
-    U->>V: Fetch current progress
-    V-->>U: Committed snapshot
-    A-->>R: Final result
-    U->>R: Attach by invocation ID
-    R-->>U: Same stored result
+    participant UI as Browser
+    participant BFF as App Backend (Auth)
+    participant R as Restate Ingress
+    participant Chat as chat Handler (Exclusive)
+    participant View as progress / history View (Shared)
+
+    UI->>BFF: POST /api/chats/alice/messages (turnId)
+    BFF->>BFF: Authenticate user & verify access to key "alice"
+    BFF->>R: POST /assistant/alice/chat/send (idempotency-key: turnId)
+    R-->>BFF: { invocationId: "inv_123" }
+    BFF-->>UI: { invocationId: "inv_123", status: "running" }
+    R->>Chat: Run turn inv_123
+
+    loop Poll or SSE push
+        UI->>BFF: GET /api/chats/alice/progress
+        BFF->>R: POST /assistant/alice/progress (View)
+        R->>View: Snapshot read (runs concurrently!)
+        View-->>UI: Committed checkpoints / milestones
+    end
+
+    Chat-->>R: Final answer commits
+    UI->>BFF: GET /api/invocations/inv_123/result
+    BFF->>R: GET /restate/invocation/inv_123/attach
+    R-->>UI: Final answer (or Cancelled / Failed status)
 ```
 
-The current framework adapters expose their native history APIs. If you need incremental delivery, define an application cursor or render periodic snapshots with your own message IDs. Expose sanitized application fields and verify access to the key and invocation before returning history or issuing cancellation.
+How you populate that view depends on your framework:
 
-[Current turn client example](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/docs/agents/turns.md#what-a-turn-is) · [Snapshot reads](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/docs/sessions/views.md) · [Stop example](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/packages/examples/docs/turns-stop.ts).
+- **LangGraph:** `messages(ctx.db, thread)` works directly inside a `view`. Every superstep commits synchronously (`durability: 'sync'`), so polling the view immediately reveals new tool requests and completed tool results as they land.
+- **pi and OpenCode:** `messages(ctx, options)` requires an exclusive handler (because opening their stores runs migrations), so it queues behind an active `chat`. To expose mid-turn progress to a browser, write milestones (for example, inside your tool functions or before/after sub-steps) to a dedicated application table in `ctx.db` and read that table from a `view`. _(Remember the [stopping caveat](../agents/steering.md#critical-trap-do-not-put-a-db-write-before-ask-in-pi-or-opencode): avoid writing to `ctx.db` *before* `ask` if suspended pi/OpenCode turns must receive owed cancellations directly.)_
+
+## Security and authorization boundaries
+
+Never expose Restate ingress (`:8080`) or Admin API (`:9070`) directly to untrusted browsers:
+
+1. **Authenticate and authorize key ownership in your BFF.** Map the signed-in user's session to the allowed session object keys (`acct42-thread7`) before forwarding any request to Restate.
+2. **Track `{ userId, key, invocationId }` in your backend** when `/send` returns an `invocationId`. That lets your backend verify ownership before attaching to results or issuing cancellation (`DELETE /invocations/<id>` or calling a `stop` view).
+3. **Sanitize history payloads.** Project native framework records (`Message`, `BaseMessage`, `OpenCodeMessage`) into a strict UI DTO — strip internal system prompts, raw stack traces, secret tool metadata, or tool arguments not meant for end users.
+4. **Always reconcile final status from the invocation outcome.** An empty answer column in a progress table cannot distinguish _"still running"_ from _"failed terminally"_ or _"cancelled"_. Pair view snapshots with `/attach` or `/output` (or Restate Admin API status) to report definitive turn status.
+
+Next, learn how to deploy, tune, monitor, and debug session objects in production in [Operating sessions and agents](operations.md).
+
+[Current turn client pattern](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/turns.md#what-a-turn-is) · [View snapshots](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/sessions/views.md) · [Stop & progress example](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/examples/docs/turns-stop.ts)
