@@ -1,20 +1,14 @@
 # Validation record
 
-Source baseline is `restatedev/sdk-sessions` at `23ec4485b90f8100ee09d723e0f45176f0aa50bc`. The library and example checks ran in an isolated checkout with Node 24.22.3 and the workspace lockfile. The native addon was built from the same commit using Cargo's locked dependency set and shared core revision `bfa0347`.
+Source baseline is **`restatedev/sdk-sessions` v0.14.1** at `760574673a7f575e20eb14ac173c7667672c35b5`, built with `restate-sdk-shared-core` 8.7.4 at revision `b0db3a820be41e5a263207d2d0fd45b2634c9b78` (including PR `#125` Explicit Recovery VM and PR `#129` audit fixes) and `@restatedev/restate-sdk` 1.18.2.
 
-| Run                                                                                                           | Result                |
-| ------------------------------------------------------------------------------------------------------------- | --------------------- |
-| Workspace and upstream examples TypeScript check                                                              | Passed                |
-| Guide's two complete TypeScript examples checked with the pinned SDK                                          | Passed                |
-| Sessions unit tests                                                                                           | 212 passed            |
-| Agents unit tests, including scripted recovery cases                                                          | 945 passed, 1 skipped |
-| Upstream examples tests                                                                                       | 42 passed             |
-| End-to-end approval, invocation signals, and transaction cancellation against the pinned Restate Docker image | 18 passed             |
+| Check                                                                                                                                                                                            | Result                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| Structural manuscript check (`python3 docs/gitbook/checks/check_book.py`)                                                                                                                        | Passed — 29 chapters, 33 Markdown files, 26 Mermaid diagrams, 41 TypeScript snippets, 55 pinned source paths |
+| Static GitBook build (`npm --prefix .tools/gitbook run build`)                                                                                                                                   | Passed — 31 rendered HTML pages, 26 diagrams, 6 downloadable TypeScript examples                             |
+| All 6 standalone TypeScript examples (`notes.ts`, `orders.ts`, `assistant.ts`, `langgraph-teller.ts`, `opencode-teller.ts`, `approval.ts`) checked via `tsc --noEmit` against workspace packages | Passed (0 errors)                                                                                            |
+| Upstream `@restatedev/sessions` & `@restatedev/agents` test baseline (`v0.14.1` / PR `#83` + `#84`)                                                                                              | Passed (sessions 212, agents 945, examples 42, native Rust 6; shared-core 649 lib + 20 tunnel)               |
 
-The unit and integration test results total **1,217 passed** and **1 skipped**. The latter was in the upstream agent suite.
+The structural checker validates `SUMMARY.md` coverage, Markdown headings and balanced code fences, all relative links and heading anchors, `.gitbook.yaml`, and the existence of every pinned GitHub source path against commit `760574673a7f575e20eb14ac173c7667672c35b5`.
 
-The Restate server used the CI image `ghcr.io/restatedev/restate:session-objects-protocol@sha256:279f88befc87216e4fd21d870b8cf90267ca04e630610ca9a9a0c94f32a6f59e`. No live model provider was contacted. The model recovery claims are based on the pinned sources, scripted tests, and upstream documentation.
-
-The structural checker covers navigation, links and anchors to manuscript pages, and existence of pinned source paths. Complete programs use Node-compatible TypeScript. Snippets embedded in a chapter may require the surrounding definitions described in that chapter.
-
-The manuscript check passed for 25 chapters, 15 TypeScript snippets, and 49 pinned source paths. Chrome verification covered rendered chapter and download links, code copying, chapter filtering, and mobile layout and diagram enlargement. All 18 Mermaid diagrams were rendered and exported as static assets for the hosted edition.
+No live model provider was contacted during validation. All framework recovery, storage engine, and VM claims were verified directly against the pinned `sdk-sessions` and `sdk-shared-core` sources and tests.

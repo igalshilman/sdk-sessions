@@ -13,7 +13,7 @@
 - [SQL, views, and schema changes](sessions/database.md)
 - [Transactions and retry safety](sessions/transactions.md)
 - [Calls, sends, and commit](sessions/communication.md)
-- [Long work and suspension](sessions/long-work.md)
+- [Long work, cancellation, and suspension](sessions/long-work.md)
 - [Invocation storage and signals](sessions/signals.md)
 
 ## Agents
@@ -39,7 +39,14 @@
 - [Operating sessions and agents](applications/operations.md)
 - [Testing sessions and turns](applications/testing.md)
 
+## Under the hood
+
+- [The explicit recovery protocol and VM](architecture/explicit-recovery.md)
+- [Tiered SQLite storage engine](architecture/storage-engine.md)
+- [Embedded SQL execution and caching](architecture/sql-engine.md)
+
 ## Reference
 
 - [API map](reference/api.md)
+- [Configuration and limits](reference/configuration.md)
 - [Version and sources](reference/sources.md)

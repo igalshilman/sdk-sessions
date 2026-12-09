@@ -9,7 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 BOOK = Path(__file__).resolve().parents[1]
 REPO = BOOK.parents[1]
-PIN = "23ec4485b90f8100ee09d723e0f45176f0aa50bc"
+PIN = "760574673a7f575e20eb14ac173c7667672c35b5"
 PREFIX = "/restatedev/sdk-sessions/blob/"
 FENCES = re.compile(r"^```([^\n]*)\n(.*?)^```[ \t]*$", re.M | re.S)
 LINKS = re.compile(r"\[[^\]\n]+\]\(([^)\s]+)\)")
@@ -67,7 +67,7 @@ def check(source):
         errors.append("Duplicate pages in SUMMARY.md")
     if set(nav) & {"AUTHORING.md", "VALIDATION.md", "SUMMARY.md"}:
         errors.append("Support pages are not chapters")
-    for folder in ("start", "sessions", "agents", "integrations", "applications", "reference"):
+    for folder in ("start", "sessions", "agents", "integrations", "applications", "architecture", "reference"):
         for path in (BOOK / folder).glob("*.md"):
             if path.relative_to(BOOK).as_posix() not in nav:
                 errors.append(f"{path.name}: chapter missing from SUMMARY.md")

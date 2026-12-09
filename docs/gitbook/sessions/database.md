@@ -1,60 +1,157 @@
 # SQL, views, and schema changes
 
-`ctx.db` uses SQLite-compatible SQL. It is the database of the current object key. If you have worked with Python's SQLite API, the SQL will look familiar and the asynchronous context and lifetime will be new.
+Every session object key owns a private SQLite-compatible database exposed on `ctx.db`. It runs an embedded SQL engine (Turso/Limbo) inside the native Rust addon, backed by Restate object state and an optional object-store tier. You write standard parameterized SQLite SQL — tables, indexes, joins, JSON functions, CTEs, triggers, and transactions — with zero connection pools or external database servers to operate.
 
-| Method                       | Result                             |
-| ---------------------------- | ---------------------------------- |
-| `query<T>(sql, params)`      | An array of named rows             |
-| `get<T>(sql, params)`        | The first named row or `undefined` |
-| `values(sql, params)`        | An array of positional rows        |
-| `execute(sql, params)`       | A statement with no row result     |
-| `transaction(async tx => …)` | The callback's result after commit |
+## Reading and writing with `ctx.db`
 
-Bind values through `?` parameters. A TypeScript row type describes what you expect from the query. Alias aggregate expressions and columns that share a name.
+Exclusive handlers receive a `Database` (read + write + transactions). Read-only views receive a `DatabaseReader` (read methods only).
+
+| Method                         | Available on               | Returns                   | Notes                                                                       |
+| ------------------------------ | -------------------------- | ------------------------- | --------------------------------------------------------------------------- |
+| `query<T = Row>(sql, params?)` | Handler, View, Transaction | `Promise<T[]>`            | Named columns as plain objects; duplicate column names fail with `SqlError` |
+| `get<T = Row>(sql, params?)`   | Handler, View, Transaction | `Promise<T \| undefined>` | First row of a query, or `undefined` if no rows                             |
+| `values(sql, params?)`         | Handler, View, Transaction | `Promise<SqlValue[][]>`   | Positional rows (avoids column-name collisions and object allocation)       |
+| `execute(sql, params?)`        | Handler, Transaction       | `Promise<void>`           | Statement with no rows; commits immediately when outside a transaction      |
+| `transaction<T>(body)`         | Handler only               | `Promise<T>`              | Atomic SQL transaction plus optional `tx.send(...)` messages                |
+
+Always bind user inputs through `?` positional parameters rather than string interpolation, and alias expressions or duplicate column names in `query` / `get`:
 
 ```ts
-const row = await ctx.db.get<{ total: number }>('SELECT coalesce(sum(points), 0) AS total FROM awards');
-return row?.total ?? 0;
+const summary = await ctx.db.get<{ count: number; total: number }>(
+  `SELECT count(*) AS count, coalesce(sum(amount), 0) AS total
+   FROM ledger
+   WHERE category = ?`,
+  [category],
+);
 ```
 
-SQL `NULL` maps to `null`, text to `string`, and ordinary integers and real values to `number`. Large integers can come back as `bigint`, which needs an explicit representation if you send it as JSON. Blobs read as `Buffer`, and parameters accept `Uint8Array`. A boolean parameter binds as 0 or 1.
+### SQLite to TypeScript type mapping
 
-## A view sees one committed head
+Parameters accept `SqlParam = null | number | bigint | string | Uint8Array | boolean` (an `undefined` parameter binds as `NULL`). Query results return `SqlValue = null | number | bigint | string | Uint8Array`:
 
-An exclusive handler can read and write. A view can run alongside it and reads the committed database head supplied when the view invocation starts. The view opens its database on first use, but that lazy open does not move it to the latest writer head.
+| SQLite storage class | Returned in TypeScript                      | Accepted as parameter                                     | Caveats                                                                                    |
+| -------------------- | ------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `NULL`               | `null`                                      | `null` or `undefined`                                     | —                                                                                          |
+| `INTEGER`            | `number` if in `±(2^53 - 1)`, else `bigint` | `number`, `bigint` (signed 64-bit), `boolean` (`0` / `1`) | `JSON.stringify` rejects `bigint` — cast or stringify large integers before returning JSON |
+| `REAL`               | `number`                                    | `number`                                                  | Non-integral numbers and integers with `\|n\| >= 9.2e18` bind as `REAL`                    |
+| `TEXT`               | `string`                                    | `string`                                                  | Valid UTF-8                                                                                |
+| `BLOB`               | `Buffer` (`Uint8Array` subclass)            | Any `Uint8Array`                                          | `Buffer` serializes as `{ type: "Buffer", data: [...] }` in JSON unless base64-encoded     |
+
+### Eager vs. lazy database opening
+
+Exclusive handlers **eagerly** begin opening `ctx.db` as soon as the attempt starts (Rule `S-7`), overlapping storage initialization with input deserialization and early handler logic. Views and named databases open **lazily** on their first SQL call — so a view that only calls `ctx.cancel(id)` never touches SQLite at all.
+
+## Views and snapshot isolation
+
+A **view** is a shared (concurrent) handler declared under `views: { ... }`. Views run in parallel with an active exclusive handler and with each other.
+
+A view's `ViewContext` exposes only `{ key, request, db, rpc, cancel }` — no `execute`, no `transaction`, no `send`, no `working`/`stoppable`/`suspendable`, and no `invocation`. The engine sets `PRAGMA query_only = 1` on the view's SQL session AND marks the underlying store read-only, so even a write statement disguised inside `ctx.db.query('INSERT ... RETURNING *')` is rejected as a terminal SQL error.
+
+### Every view reads one fixed snapshot
+
+When Restate starts a view invocation, it preloads the key's committed head (`v22/head`) in the `StartMessage`. The view opens its database at **that exact head** — even though opening is lazy and may happen after a writer commits a newer version:
 
 ```mermaid
 sequenceDiagram
-    participant W as Writer
-    participant D as Key database
-    participant V as First view
-    participant N as New view
-    W->>D: Commit version 1
-    V->>V: Start with head 1
-    W->>D: Commit version 2
-    V->>D: Open the supplied head
-    D-->>V: Read version 1
-    N->>D: Start and read
-    D-->>N: Read version 2
+    participant W as Exclusive Writer
+    participant S as Key Storage
+    participant V1 as View 1
+    participant V2 as View 2
+
+    W->>S: Commit version 1 (head = v1)
+    Note over V1: View 1 starts (preloads head = v1)
+    W->>S: Commit version 2 (head = v2)
+    V1->>S: First query opens head = v1
+    S-->>V1: Reads consistent snapshot v1
+    Note over V2: View 2 starts (preloads head = v2)
+    V2->>S: Query opens head = v2
+    S-->>V2: Reads consistent snapshot v2
 ```
 
-Use a new view invocation when you need newer data. Old snapshots can become unavailable if writers checkpoint while a view is held open, so keep query views short. A view can call an RPC or issue `ctx.cancel`. Its database remains read-only, including SQL submitted through `query`.
+Two practical rules follow from this snapshot model:
 
-## Change the schema by appending steps
+1. **Invoke a fresh view to see newer writes.** Polling inside a single long-lived view will always see the same frozen snapshot.
+2. **Keep views short.** The storage engine retains the **last two checkpoints** (current checkpoint + previous checkpoint and their tails). If writers produce two or more new checkpoints while a view is still reading an old snapshot, garbage collection may delete the old snapshot's packs, causing the view to fail with a retryable storage error (`"... is gone"`). Restate will retry the view on a fresh snapshot, so short views succeed reliably.
 
-`schema` is a list of SQL statements or async migration functions that receive a transaction. A writer applies missing steps when opening the key. It commits their changes and the schema version together. Editing an already applied step will leave existing keys on the layout they previously installed. Append a step instead.
+## Evolving schemas safely
+
+Declare your schema as an ordered array of `Step` items on `sessionObject({ schema: [...] })`. Each step is either a **SQL string** or an **async migration function** `(tx: DatabaseWriter) => Promise<void>`:
 
 ```ts
-schema: [
-  'CREATE TABLE notes (id TEXT PRIMARY KEY, text TEXT NOT NULL)',
-  'ALTER TABLE notes ADD COLUMN tag TEXT',
-],
+const ledger = restate.sessionObject({
+  name: 'ledger',
+  schema: [
+    // Step 0: initial table
+    `CREATE TABLE entries (
+       id TEXT PRIMARY KEY,
+       amount INTEGER NOT NULL,
+       created_at INTEGER NOT NULL
+     )`,
+    // Step 1: add a nullable column later
+    `ALTER TABLE entries ADD COLUMN category TEXT`,
+    // Step 2: async data backfill in the same migration transaction
+    async (tx) => {
+      const rows = await tx.query<{ id: string; amount: number }>('SELECT id, amount FROM entries');
+      for (const row of rows) {
+        const category = row.amount >= 0 ? 'credit' : 'debit';
+        await tx.execute('UPDATE entries SET category = ? WHERE id = ?', [category, row.id]);
+      }
+    },
+  ],
+  handlers: {/* ... */},
+});
 ```
 
-A fresh view can query tables on a key that has never been written. It applies the missing schema to its local read session and discards those changes when the view ends.
+### How schema application works
 
-## Failures have different retry behavior
+- **Appending is the only safe evolution.** The SDK tracks how many steps have been applied per key. When an exclusive handler opens a key, it runs any steps beyond the recorded version inside a single transaction and commits the schema changes and version bump together.
+- **Never edit or reorder an existing step.** Keys that already ran step `0` will not re-run it — editing step `0` leaves old keys on the old layout and new keys on the new layout. Always append a new step to the end of the array.
+- **Zero-write views on untouched keys.** If a view queries a brand-new key that no writer has ever initialized, the SDK runs the `schema` steps inside the view's ephemeral in-RAM SQL session so `SELECT` queries find empty tables instead of failing with `no such table`. Those ephemeral tables are discarded when the view ends; nothing is written to Restate.
+- **No handler span.** The initial schema commit runs automatically before your handler body begins and is not nested under any `ctx.span`.
 
-SQL rejected by the engine, invalid parameters, duplicate output column names, or a refused database operation surface as a terminal error with a SQL cause. Storage failures normally fail the attempt so Restate can retry. A terminal error after a successful commit leaves that earlier commit in place.
+## Named databases beside `ctx.db`
 
-See [Transactions and retry safety](transactions.md) for the application consequences. [Database guide](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/docs/sessions/database.md) · [View snapshot rules](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/docs/sessions/views.md) · [Schema implementation](https://github.com/restatedev/sdk-sessions/blob/23ec4485b90f8100ee09d723e0f45176f0aa50bc/packages/sessions/src/schema.ts).
+For libraries and framework integrations that need complete schema isolation from user tables — such as `@restatedev/agents/opencode`, which manages its own migration table — `@restatedev/sessions/internal` provides `database(ctx.db, name)`:
+
+```ts
+import { database } from '@restatedev/sessions/internal';
+
+const sideDb = database(ctx.db, 'opencode');
+await sideDb.execute('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)');
+```
+
+Key properties of named databases:
+
+- Stored under separate keys of the **same Restate virtual object** (`v22/db/<name>/...`), sharing the key's exclusive queue and lifecycle without colliding with `ctx.db`'s tables or migrations.
+- Name must match `/^[\w.-]{1,64}$/`.
+- Opens lazily on first use, does **not** run the session object's `schema`, and **cannot** call `tx.send` inside its transactions (throws `TerminalError`).
+- Named databases are closed and saved before `ctx.db` when the handler settles.
+
+## Error classification: terminal SQL errors vs. retryable storage errors
+
+Understanding which database errors fail the invocation permanently and which trigger Restate retries is critical:
+
+| Failure category              | Examples                                                                                                                                                                                                                                                       | Surfaced error                                         | Restate behavior                                                                 |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| **SQL / usage error**         | Syntax error, `UNIQUE` / `CHECK` / `FOREIGN KEY` constraint violation, duplicate column names in `query`/`get`, unbindable parameter, `ctx.db` called inside a `transaction` callback, write in a view, database exceeding 10 GiB (`database or disk is full`) | `TerminalError` with `err.cause.name === 'SqlError'`   | **No retry.** Fails the invocation immediately (earlier commits remain durable). |
+| **Storage / transport error** | Transient object store timeout, stale view snapshot (`"... is gone"`), network hiccup to Restate                                                                                                                                                               | Plain `Error` (non-terminal)                           | **Retried** by Restate with backoff.                                             |
+| **Attempt ended**             | Shutdown / suspension closed the attempt mid-query                                                                                                                                                                                                             | `AttemptShutDown` or `Error('the database is closed')` | Attempt terminates silently; Restate suspends or restarts cleanly.               |
+
+Notice that `SqlError` itself is not exported as a class; inspect `err.cause` when catching SQL failures inside a handler:
+
+```ts
+try {
+  await ctx.db.execute('INSERT INTO users (email) VALUES (?)', [email]);
+} catch (err) {
+  if (err instanceof restate.TerminalError && err.cause instanceof Error && err.cause.name === 'SqlError') {
+    if (err.cause.message.includes('UNIQUE constraint failed')) {
+      return { status: 'already_exists' };
+    }
+  }
+  throw err;
+}
+```
+
+Next, let's examine how to combine statements atomically and write retry-safe handlers in [Transactions and retry safety](transactions.md).
+
+[Database guide](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/sessions/database.md) · [View snapshot rules](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/sessions/views.md) · [Schema implementation](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/sessions/src/schema.ts)

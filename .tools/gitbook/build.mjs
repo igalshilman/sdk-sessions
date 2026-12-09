@@ -4,6 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import highlight from 'highlight.js/lib/core';
 import shell from 'highlight.js/lib/languages/bash';
+import json from 'highlight.js/lib/languages/json';
+import sql from 'highlight.js/lib/languages/sql';
 import typescript from 'highlight.js/lib/languages/typescript';
 import { Marked, Renderer } from 'marked';
 
@@ -53,7 +55,9 @@ if (!chapters.some(({ file }) => file === 'README.md')) throw new Error('SUMMARY
 
 highlight.registerLanguage('ts', typescript);
 highlight.registerLanguage('sh', shell);
-const labels = { ts: 'TypeScript', sh: 'Shell', text: 'Text' };
+highlight.registerLanguage('sql', sql);
+highlight.registerLanguage('json', json);
+const labels = { ts: 'TypeScript', sh: 'Shell', sql: 'SQL', json: 'JSON', text: 'Text' };
 
 function codeBlock({ text, lang }) {
   if (lang === 'mermaid') {
