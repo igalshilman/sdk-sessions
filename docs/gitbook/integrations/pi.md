@@ -16,7 +16,7 @@ npm install @restatedev/sessions@0.14.1 @restatedev/agents@0.14.1 \
 ```ts
 import * as restate from '@restatedev/sessions';
 import { ask, messages, openStorage, type PiOptions } from '@restatedev/agents/pi';
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { int, obj } from '@earendil-works/pi-schema';
@@ -64,7 +64,6 @@ const piOptions = (ctx: restate.SessionContext): PiOptions => ({
   models,
   agent: {
     model: { provider: 'openai', modelId: process.env.MODEL_ID ?? 'gpt-4o-mini' },
-    systemPrompt: 'You are a careful bank teller. Use the transfer tool to move funds.',
   },
   tools: [transferTool(ctx)],
   settings: {

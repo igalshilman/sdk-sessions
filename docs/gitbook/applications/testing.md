@@ -22,51 +22,71 @@ import test from 'node:test';
 import * as restate from '@restatedev/sessions';
 import { invoke, Stop, type AttemptHost, type Store } from '@restatedev/sessions/internal';
 
-function memoryStore(map = new Map<string, Uint8Array>()): Store {
-  return {
-    async get(key) {
-      return map.get(key);
-    },
-    set(key, value) {
-      map.set(key, new Uint8Array(value));
-    },
-    clear(key) {
-      map.delete(key);
-    },
-    async sync() {},
-    async keys() {
-      return [...map.keys()];
-    },
-  };
-}
+const audit = restate.service({
+  name: 'audit',
+  handlers: {
+    record: async (_ctx: restate.Context, _entry: { grantId: string; amount: number }) => {},
+  },
+});
+
+const wallet = restate.sessionObject({
+  name: 'wallet',
+  schema: [
+    'CREATE TABLE account (id INTEGER PRIMARY KEY CHECK (id = 1), balance INTEGER NOT NULL)',
+    'INSERT INTO account (id, balance) VALUES (1, 0)',
+    'CREATE TABLE receipts (id TEXT PRIMARY KEY, amount INTEGER NOT NULL, balance_after INTEGER NOT NULL)',
+  ],
+  handlers: {
+    credit: async (ctx, grant: { id: string; amount: number }) =>
+      ctx.db.transaction(async (tx) => {
+        const prior = await tx.get<{ amount: number; balance_after: number }>(
+          'SELECT amount, balance_after FROM receipts WHERE id = ?',
+          [grant.id],
+        );
+        if (prior) return prior.balance_after;
+        await tx.execute('UPDATE account SET balance = balance + ? WHERE id = 1', [grant.amount]);
+        const row = await tx.get<{ balance: number }>('SELECT balance FROM account WHERE id = 1');
+        const balance = row?.balance ?? 0;
+        await tx.execute('INSERT INTO receipts (id, amount, balance_after) VALUES (?, ?, ?)', [
+          grant.id,
+          grant.amount,
+          balance,
+        ]);
+        tx.send(audit).record({ grantId: grant.id, amount: grant.amount });
+        return balance;
+      }),
+  },
+});
 
 function makeHost(
   state: Map<string, Uint8Array>,
-  options: { key: string; id: string; attempt?: number; sent?: unknown[] },
+  options: { service: string; key: string; id: string; attempt?: number; sent?: unknown[] },
 ): AttemptHost {
-  const stop = new Stop();
+  const store: Store = {
+    get: async (key) => state.get(key),
+    set: (key, value) => void state.set(key, Uint8Array.from(value)),
+    clear: (key) => void state.delete(key),
+    sync: async () => {},
+  };
   const sent = options.sent ?? [];
+  const request = {
+    id: options.id,
+    target: { service: options.service, key: options.key },
+    attempt: options.attempt ?? 1,
+    attemptCompletedSignal: new AbortController().signal,
+  };
   return {
     key: options.key,
-    namespace: `test/${options.key}`,
-    store: memoryStore(state),
-    stop,
-    request: {
-      id: options.id,
-      attempt: options.attempt ?? 1,
-      headers: new Map(),
-      body: new Uint8Array(),
-      extraArgs: [],
-      attemptCompletedSignal: new AbortController().signal,
-      attemptHeaders: new Map(),
+    request: request as unknown as restate.SessionRequest,
+    stop: new Stop(),
+    store,
+    call: () => {
+      throw new Error('Unexpected RPC in test');
     },
-    async call(target) {
-      throw new Error(`Unexpected RPC in test: ${target.service}/${target.handler}`);
-    },
-    send(target) {
+    send: (target) => {
       sent.push(target);
     },
-    cancel() {},
+    cancel: () => {},
   };
 }
 ```
@@ -79,13 +99,13 @@ test('retry after committed receipt does not double-credit or double-send', asyn
   const sent: unknown[] = [];
 
   // Attempt 1 commits SQL + tx.send
-  const host1 = makeHost(state, { key: 'alice', id: 'inv-1', attempt: 1, sent });
+  const host1 = makeHost(state, { service: wallet.name, key: 'alice', id: 'inv-1', attempt: 1, sent });
   const bal1 = await invoke(wallet, 'credit', host1, { id: 'grant-42', amount: 100 });
   assert.equal(bal1, 100);
   assert.equal(sent.length, 1);
 
   // Attempt 2 retries with the SAME state and SAME invocation ID (simulating crash before response)
-  const host2 = makeHost(state, { key: 'alice', id: 'inv-1', attempt: 2, sent });
+  const host2 = makeHost(state, { service: wallet.name, key: 'alice', id: 'inv-1', attempt: 2, sent });
   const bal2 = await invoke(wallet, 'credit', host2, { id: 'grant-42', amount: 100 });
   assert.equal(bal2, 100);
   assert.equal(sent.length, 1); // Receipt prevented a duplicate commit and send!

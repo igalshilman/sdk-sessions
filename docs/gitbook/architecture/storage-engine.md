@@ -86,7 +86,7 @@ Every worker process shares a single **`PageCache`** powered by `foyer::HybridCa
 
 To guarantee two keys can never collide or interfere in object-store garbage collection (even if a key contains `/`, uppercase characters, or exceeds 128 bytes), `ObjectStoreL1` maps every namespace (`<service>/<key>[/<namedDb>]`) through an injective encoder `segment(ns)`:
 
-- Preserves `[a-z0-9-]`, hex-escapes every other byte as `_xx`, maps empty to `_empty`, and hashes names >128 bytes into `<48-char prefix>_h<sha256>`.
+- Preserves `[a-z0-9-]`, hex-escapes every other byte as `_xx`, maps empty to `_empty`, and hashes escaped segments longer than `MAX_SEGMENT` (`128` bytes) into `<up-to-48-char prefix>_h<sha256>`.
 - Inside `PageCache`, every cache key includes the `Owner`'s random per-process `u64` ID.
 
 ### Lock-free view consistency and writer fencing

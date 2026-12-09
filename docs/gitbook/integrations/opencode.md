@@ -22,10 +22,13 @@ import { ask, messages, type OpenCodeOptions } from '@restatedev/agents/opencode
 import type { Plugin } from '@opencode/plugin';
 import { z } from 'zod';
 
-const books = restate.remote.object<{
-  name: 'books';
-  transfer: (ctx: never, move: { from: number; to: number; amount: number }) => Promise<unknown>;
-}>('books');
+const books =
+  restate.remote.object<
+    restate.VirtualObjectDefinition<
+      'books',
+      { transfer: (ctx: never, move: { from: number; to: number; amount: number }) => Promise<unknown> }
+    >
+  >('books');
 
 const tellerPlugin = (ctx: restate.SessionContext): Plugin.Plugin => ({
   id: 'domain.teller',

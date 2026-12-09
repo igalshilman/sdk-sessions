@@ -72,7 +72,7 @@ execute: async (move) => {
   const idempotencyKey = `${ctx.request.id}:transfer:${move.from}:${move.to}:${move.amount}`;
   // Awaited directly (keeps attempt alive) so OpenCode doesn't ask the model to guess on resume
   const receipt = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
-  return JSON.stringify(receipt);
+  return { content: JSON.stringify(receipt) };
 },
 ```
 

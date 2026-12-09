@@ -26,7 +26,7 @@ pi's `Harness` owns the root conversation in `restate_pi_*` tables and automatic
 1. **The `agent` option only applies when a key's root conversation is first created.** If you deploy a new code release that changes `options.agent.model` (say, upgrading from `gpt-4o-mini` to `gpt-4o`), **existing keys keep using their originally stored agent configuration!** To migrate an existing key's model or system prompt, expose a handler that opens the Harness directly and calls `root.configure(...)`:
 
 ```ts
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { openStorage } from '@restatedev/agents/pi';
 

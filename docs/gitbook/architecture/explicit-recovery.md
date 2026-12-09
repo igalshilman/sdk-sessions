@@ -42,7 +42,7 @@ Every non-span action carries an `ActionTemplate` with `result_id` (`0` means "f
 
 Classic `CoreVM` manages a 5-state replay state machine (`WaitingStart → WaitingReplayEntries → Replaying → Processing → Closed`) with determinism checks, `RunState` tracking, and a single `do_progress` await point.
 
-`CoreExplicitRecoveryVM` strips away replay completely. Its finite state machine has just **four states**:
+`CoreExplicitRecoveryVM` strips away replay completely. Its finite state machine has just **four `State` variants** (`WaitingStart`, `Running`, `InAtomicGroup`, `Closed`), plus terminal `HitShutdown` / `HitError` failure transitions:
 
 ```mermaid
 flowchart LR
@@ -61,7 +61,7 @@ Key architectural consequences:
 3. **Strict `AtomicGroup` sections.** `atomic_group_start()` transitions the VM synchronously into `InAtomicGroup(Attempt, OpenGroup)` — never held across an `await`. Inside the group, only groupable mutations (`SetState`, `ClearState`, `ClearAllState`, `Call`, `CancelInvocation`, `SendSignal`) are accepted, and their pending result handles and `LocalState` changes are buffered inside `OpenGroup` until `atomic_group_end()` commits the group (meaning `atomic_group_abort()` cleanly drops the entire group in `O(|group|)` without polluting VM state). Spans and `HeartbeatMessage` bypass the open group and send immediately.
 4. **The 8 MiB `ATOMIC_GROUP_BUDGET`.** Restate's default maximum message size is 32 MiB; `explicit_recovery::commit` caps each atomic group at **`ATOMIC_GROUP_BUDGET = 8 MiB`**. If a SQLite commit touches more than 8 MiB of pages, `begin_commit()` emits the overflow immutable page chunks _before_ opening the atomic group as unreferenced `RecordLevel::NONE` writes, then places the remaining puts, deletes, updated `v22/head`, and all `tx.send` calls inside the atomic group! Because overflow chunks are unreachable until `v22/head` flips, atomicity is preserved even for huge transactions.
 5. **Catchable `INVALID_INPUT` (`400`) without breaking the attempt.** Malformed inputs (bad invocation ID syntax, empty `idempotencyKey`, invalid signal index) return a `400` error (`is_invalid_input() == true`) without writing a single byte to the wire and without terminating the attempt or poisoning open groups. The JS SDK surfaces this directly as a catchable `TerminalError`.
-6. **Accurate shutdown accounting.** When Restate closes the request stream (`notify_input_closed`), the VM transitions via `HitShutdown`, immediately emits `ShutdownMessage { processed_notifications }` (counting only _runtime-delivered_ notifications handed out by `take_next_notification`), drops any open atomic group, and fails subsequent calls with `ATTEMPT_SHUT_DOWN`.
+6. **Accurate shutdown accounting.** When Restate closes the request stream (`notify_input_closed`), the VM transitions via `HitShutdown`, immediately emits `ShutdownMessage { processed_notifications }` (counting only _runtime-delivered_ notifications handed out by `take_next_notification`), drops any open atomic group, and fails subsequent calls with `codes::SUSPENDED` (which the native addon in `native/src/vm.rs` prefixes with `ATTEMPT_SHUT_DOWN`).
 
 ## Zero-JS-hop `VmStore`: how the native addon connects SQL to the VM
 

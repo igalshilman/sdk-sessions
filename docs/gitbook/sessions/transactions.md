@@ -116,7 +116,6 @@ await ctx.db.execute(`INSERT OR IGNORE INTO orders (id, sku, quantity, status) V
   id,
   input.sku,
   input.quantity,
-  'pending',
 ]);
 
 // Step 2: reserve stock via a keyed RPC (attaches to existing call on retry)

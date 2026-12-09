@@ -15,13 +15,13 @@ Restate's ingress (`:8080`) exposes synchronous, asynchronous, and attach endpoi
 
 ```sh
 # 1. Submit asynchronously with a client-generated idempotency key
-curl -sS localhost:8080/assistant/alice/chat/send \
+curl -sS localhost:8080/langgraph_teller/alice/chat/send \
   -H 'idempotency-key: turn-2026-12-09-001' \
-  --json '{"id":"turn-2026-12-09-001","message":"Draft a Friday plan."}'
+  --json '"Draft a Friday plan."'
 # -> {"invocationId":"inv_1abc...","status":"Accepted"}
 
-# 2. Poll a concurrent view while the turn is running
-curl -sS localhost:8080/assistant/alice/history
+# 2. Poll the concurrent history view while the turn is running
+curl -sS localhost:8080/langgraph_teller/alice/history
 
 # 3. Attach to receive the final answer (even after a page reload)
 curl -sS localhost:8080/restate/invocation/inv_1abc.../attach

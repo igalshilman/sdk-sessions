@@ -21,11 +21,11 @@ await restate.serve(orders, stock, assistant);
 ```ts
 import * as restate from '@restatedev/sessions';
 
-const endpoint = restate.endpoint().withOptions({
-  inactivityTimeout: { minutes: 2 },
+const endpoint = restate
+  .endpoint()
+  .defaultServiceOptions({ inactivityTimeout: { minutes: 2 } })
   // Verify Restate request identity signatures using the native Rust verifier
-  identityKeys: [process.env.RESTATE_IDENTITY_KEY!],
-});
+  .withIdentityV1(process.env.RESTATE_IDENTITY_KEY!);
 
 for (const svc of restate.served([orders, stock, assistant], process.env.RESTATE_SERVE_ONLY)) {
   endpoint.bind(svc);
@@ -54,7 +54,7 @@ await conn.ready;
 The SDK patches `NodeEndpoint` once per process to handle explicit recovery cleanly:
 
 - **Manifest v6 discovery:** `GET /discover` advertises `protocolFamily: EXPLICIT_RECOVERY` (`minVersion: 1, maxVersion: 1`). If you see **HTTP 415** on invocations or discovery failures, verify your Restate server supports explicit recovery and has `RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true` enabled.
-- **Request identity signing (`HTTP 401`):** When `identityKeys` are configured on the endpoint, every request signature is verified inside the native Rust addon (`IdentityVerifier`) before dispatch; invalid signatures return `401` without quoting sensitive headers.
+- **Request identity signing (`HTTP 401`):** When `withIdentityV1(...)` keys are configured on the endpoint, every request signature is verified inside the native Rust addon (`Identity` / `verify_identity`) before dispatch; invalid signatures return `401` without quoting sensitive headers.
 - **Zero-error rolling deploys (`SIGTERM` → `goAway`):** On `SIGTERM`, the endpoint immediately marks itself draining (answering new invocations with **HTTP 503** so Restate routes them to healthy pods) and invokes `goAway()`, which sends an unasked `ShutdownMessage` for every live attempt and closes its stream. Restate seamlessly restarts those invocations on another worker **without incrementing their retry counter or logging failures**!
 
 ## Configuring storage: `PageCache` and L1 Object Store

@@ -22,10 +22,13 @@ import { ToolNode } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
 
-const books = restate.remote.object<{
-  name: 'books';
-  transfer: (ctx: never, move: { from: number; to: number; amount: number }) => Promise<unknown>;
-}>('books');
+const books =
+  restate.remote.object<
+    restate.VirtualObjectDefinition<
+      'books',
+      { transfer: (ctx: never, move: { from: number; to: number; amount: number }) => Promise<unknown> }
+    >
+  >('books');
 
 // 1. Define tools at module scope — pull ctx dynamically via sessionContext(config)
 const transfer = tool(

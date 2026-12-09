@@ -35,7 +35,7 @@ Right before compressing dirty pages on commit, `KvIo::flush_into()` runs **`tid
 
 ### Read-only views in RAM
 
-When a view opens via `Open::reader()`, `VmStore` sets `reader = true`, `State` never flushes, and `PRAGMA query_only = 1` blocks write statements at parse/execution time. Ephemeral schema initialization on untouched keys stays strictly inside `KvIo`'s private RAM overlay and disappears when the view finishes.
+When a view opens via `Open::reader()`, `VmStore` sets `reader = true` and `State` never flushes, while the JS session layer (`packages/sessions/src/session.ts`) executes `PRAGMA query_only = 1` on the connection to reject write statements at parse/execution time. Ephemeral schema initialization on untouched keys stays strictly inside `KvIo`'s private RAM overlay and disappears when the view finishes.
 
 ## The commit path: fusing SQL, records, `tx.send`, and spans
 
