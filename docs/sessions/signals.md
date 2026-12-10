@@ -66,6 +66,12 @@ curl localhost:8080/restate/invocation/inv_…/attach     # the count, once thre
 Restate's admin API sends a signal too, with the payload as its body:
 `curl localhost:9070/invocations/inv_…/signals/vote --json '{"voter": "dave", "choice": "sushi"}'`.
 
+|            | The key's database (`ctx.db`)                       | Invocation storage (`ctx.invocation.storage`) |
+| ---------- | --------------------------------------------------- | --------------------------------------------- |
+| Belongs to | the key: every invocation of it, handlers and views | one invocation, and every attempt of it       |
+| Ends       | never: it is the key's state                        | with the invocation                           |
+| Holds      | tables, written in transactions                     | JSON values by name                           |
+
 ## What happens
 
 ```mermaid
@@ -101,6 +107,9 @@ sequenceDiagram
   leaves the row without the position, and the next attempt reads that signal again: `collect` keys its row by the
   voter, so the second insert does nothing. Work that is a database write can keep its position in a table of its own
   instead, in the same transaction: then the two are one commit.
+- The index is an integer from 0 to 2^32−1; another rejects with a `TerminalError` of code 400.
+- Send a signal from another key or service, not from a handler of the waiting invocation's own
+  key: that handler waits in the key's queue until the waiting invocation ends, which waits for the signal.
 - A payload is read as JSON, whatever the handler's `serde` option. A signal that carries nothing reads as
   `undefined`; one that carries a failure rejects `readAt` with its `TerminalError`.
 
@@ -126,7 +135,7 @@ sequenceDiagram
   actions. Values are read and written as JSON, whatever the handler's `serde` option.
 - Every attempt of the invocation finds it. Another invocation, of the same key or not, does not, and it ends with the
   invocation. It is not part of the key's database.
-- A view has no `ctx.invocation`. On an attempt not served by Restate (a test's host, see [testing](testing.md)), its
+- A view has no `ctx.invocation`. On an attempt not served by Restate (a test's host, see [testing](../applications/testing.md)), its
   calls throw a `TerminalError`.
 
 ## Exactly

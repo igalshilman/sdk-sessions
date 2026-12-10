@@ -6,7 +6,7 @@
  * timer, and commits the payment with a send that ships the order later.
  *
  *   node basic/orders.ts
- *   # Restate, in another terminal, from its image: docs/getting-started.md, "Run it"
+ *   # Restate, in another terminal, from its image: docs/start/first-session.md, "Run it"
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/orders/alice/place --json '{"sku": "kettle", "qty": 1}'   # "paid"
  *   curl localhost:8080/orders/alice/list         # the order, paid; shipped 30 seconds later
@@ -71,6 +71,7 @@ interface Order {
   qty: number;
 }
 
+// #region place
 async function place(ctx: restate.SessionContext, { sku, qty }: Order) {
   // The same on every attempt of this invocation: the order's id.
   const id = ctx.request.id;
@@ -97,6 +98,7 @@ async function place(ctx: restate.SessionContext, { sku, qty }: Order) {
   );
   return 'paid';
 }
+// #endregion
 
 async function ship(ctx: restate.SessionContext, id: string) {
   await ctx.db.execute("UPDATE orders SET status = 'shipped' WHERE id = ?", [id]);
