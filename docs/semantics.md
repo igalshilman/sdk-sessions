@@ -1339,15 +1339,18 @@ Breaks: T-14, U-3. Notice: `pi.test.ts`. Read:
 **A-17.** `Harness.open` counts a restart of every task it finds running
 (`restartLimit`, default 5, ends a task cut off that often) but runs none: pi's
 scheduler opens paused, and runs them once something resumes it (a submit, a
-wait, an abort, a signal). A read-only Harness resumes nothing. When a resumed
-run fails with `model_error`, `settings.afterFailedRun` (default `'keep'`)
-decides the inputs queued behind it: `'continue'` starts the next run with them,
-and `'withdraw'` settles them `unanswered` with reason `run_failed`. Breaks:
-T-12, U-3. Notice: `pi.test.ts`. Read: `@earendil-works/pi-durable@1.8.0`
+wait, an abort, a signal). A read-only Harness resumes nothing. When a run
+fails (pi's reasons `model_error`, `no_model`, `interrupted`, `restart_limit`,
+`nothing_to_answer` and `turn_limit`), `settings.afterFailedRun` (pi's default
+`'keep'`) decides the inputs queued behind it: `'keep'` leaves them queued until
+the next input, `'continue'` starts the next run with them, and `'withdraw'`
+settles them `unanswered` with reason `run_failed`. Breaks: T-12, U-3. Notice:
+`pi.test.ts`. Read: `@earendil-works/pi-durable@1.8.0`
 `dist/harness/scheduler.js` `restarts`; `@earendil-works/pi-durable@1.8.0`
 `dist/harness/agent.js` `DEFAULT_RESTART_LIMIT`, `resolveSettings`;
-`@earendil-works/pi-durable@1.8.0` `dist/harness/generation.js`
-`prepareFailure`, `endFailedRun`.
+`@earendil-works/pi-durable@1.8.0` `dist/harness/types.d.ts`
+`HarnessSettings.afterFailedRun`; `@earendil-works/pi-durable@1.8.0`
+`dist/harness/generation.js` `prepareFailure`, `endFailedRun`.
 
 **A-18.** pi charges a model request cut off by a restart as a failed attempt of
 `settings.retry` (default 3 retries from a base delay of 2 s), as it does a
